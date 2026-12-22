@@ -108,6 +108,14 @@ fn job(s: &Snapshot) -> &LibraryJob {
     s.library.job.as_ref().unwrap()
 }
 
+/// A state from before the command may still arrive, with an old job or none.
+fn under_way(s: &Snapshot) -> bool {
+    s.library
+        .job
+        .as_ref()
+        .is_some_and(|j| j.state == LibraryJobState::Running && !j.current.is_empty())
+}
+
 fn over(s: &Snapshot) -> bool {
     s.library.job.as_ref().is_some_and(|j| {
         matches!(
@@ -550,7 +558,7 @@ fn stopping_signing_out_and_closing_end_a_job_cleanly() {
     let mut bench = Bench::new(two_chapters);
     let start = || Command::StartBackup(vec!["m1".into()]);
     bench.set(|w| w.library.download_delay = Duration::from_millis(200));
-    bench.after(start(), |s| !job(s).current.is_empty());
+    bench.after(start(), under_way);
     // A second job is ignored while one runs.
     bench.send(Command::StartOptimize(vec!["m1".into()]));
     let s = bench.after(Command::StopLibraryJob, over);
@@ -560,13 +568,13 @@ fn stopping_signing_out_and_closing_end_a_job_cleanly() {
     );
     bench.wait(settled);
 
-    bench.after(start(), |s| !job(s).current.is_empty());
+    bench.after(start(), under_way);
     let s = bench.after(Command::SignOut, |s| !s.library.loaded);
     assert!(s.library.job.is_none());
     bench.set(|w| w.approved = true);
     bench.after(Command::SignIn, settled);
 
-    bench.after(start(), |s| !job(s).current.is_empty());
+    bench.after(start(), under_way);
     let closing = Instant::now();
     bench.engine = None;
     assert!(closing.elapsed() < Duration::from_secs(5));

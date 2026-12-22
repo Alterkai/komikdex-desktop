@@ -1,0 +1,142 @@
+//! [`Engine`] backed by the real server: one task owns all state, and everything
+//! slow runs beside it and reports back as a message.
+
+use std::fs::{File, TryLockError};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use url::Url;
+
+use crate::api::{Api, Timing};
+use crate::auth::{self, TokenStore};
+use crate::engine::actor::{Actor, Msg};
+use crate::engine::publish::Publisher;
+use crate::engine::{Command, Engine, OnChange, Snapshot};
+use crate::error::{Error, Result};
+use crate::process::ProcessOptions;
+
+pub type OpenBrowser = Arc<dyn Fn(&Url) + Send + Sync>;
+
+/// Waits, shortened by tests.
+#[derive(Debug, Clone, Copy)]
+pub struct Delays {
+    pub api: Timing,
+    /// Pause before each title search.
+    pub search_debounce: Duration,
+    /// First wait after losing the connection; doubles up to `reconnect_max`.
+    pub reconnect_min: Duration,
+    pub reconnect_max: Duration,
+    /// Shortest time between two change notifications.
+    pub notify: Duration,
+}
+
+impl Default for Delays {
+    fn default() -> Self {
+        Self {
+            api: Timing::default(),
+            search_debounce: Duration::from_millis(300),
+            reconnect_min: Duration::from_secs(30),
+            reconnect_max: Duration::from_secs(5 * 60),
+            notify: Duration::from_millis(50),
+        }
+    }
+}
+
+pub struct Config {
+    pub api_base: String,
+    /// Holds the database, processed pages and locks.
+    pub data_dir: PathBuf,
+    pub token_store: Box<dyn TokenStore>,
+    pub process: ProcessOptions,
+    pub open_browser: OpenBrowser,
+    pub delays: Delays,
+}
+
+impl Config {
+    /// The settings of the real app: the system's credential store and browser.
+    pub fn new(api_base: &str, data_dir: PathBuf) -> Result<Self> {
+        let api = Api::new(api_base, None)?;
+        Ok(Self {
+            api_base: api_base.to_string(),
+            token_store: auth::default_token_store(&data_dir, api.base()),
+            data_dir,
+            process: ProcessOptions::default(),
+            open_browser: Arc::new(auth::open_browser),
+            delays: Delays::default(),
+        })
+    }
+}
+
+/// Dropping it stops the upload in progress, which continues at the next start.
+pub struct RealEngine {
+    commands: mpsc::UnboundedSender<Msg>,
+    publisher: Publisher,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// Held for as long as the engine owns the queue.
+fn lock_instance(data_dir: &std::path::Path) -> Result<File> {
+    std::fs::create_dir_all(data_dir)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join("instance.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::AlreadyRunning),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+impl RealEngine {
+    /// Fails with a message for the person, e.g. when the app is already open.
+    pub fn start(config: Config, on_change: OnChange) -> Result<Self> {
+        let lock = lock_instance(&config.data_dir)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("kdx-engine-worker")
+            .enable_all()
+            .build()?;
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let publisher = Publisher::default();
+        let notify = config.delays.notify;
+        let actor = Actor::new(config, commands.clone(), publisher.clone(), lock)?;
+        publisher.deliver(on_change, notify)?;
+        let thread = std::thread::Builder::new()
+            .name("kdx-engine".into())
+            .spawn(move || {
+                runtime.block_on(actor.run(inbox));
+                runtime.shutdown_timeout(Duration::from_secs(2));
+            })?;
+        Ok(Self {
+            commands,
+            publisher,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Engine for RealEngine {
+    fn send(&self, command: Command) {
+        // Only fails once the engine is stopping.
+        let _ = self.commands.send(Msg::Command(command));
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        self.publisher.latest()
+    }
+}
+
+impl Drop for RealEngine {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Msg::Shutdown);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        self.publisher.stop();
+    }
+}

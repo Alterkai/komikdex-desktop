@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use serde_json::{Value, json};
 
 /// How the next finalize request behaves; `Normal` once the queue is empty.
+#[allow(dead_code)] // Each test binary uses some of these.
 pub enum Finalize {
     Normal,
     /// Fails without creating anything.
@@ -57,6 +59,18 @@ pub struct World {
     pub rules_always_change: bool,
     pub job_stays_pending: bool,
     pub token_leaked: bool,
+    /// (id, title, alternative titles as the server would send them)
+    pub manga: Vec<(String, String, Value)>,
+    pub groups: Vec<(i64, String)>,
+    pub searches: Vec<String>,
+    /// Every request fails as behind a broken gateway.
+    pub offline: bool,
+    /// The token stops working until someone signs in again.
+    pub revoked: bool,
+    /// The person approved the sign-in in the browser.
+    pub approved: bool,
+    pub device_name: String,
+    pub logouts: usize,
     jobs: Vec<Job>,
     presigned: HashMap<String, u64>,
     next_key: usize,
@@ -113,17 +127,19 @@ fn fail(status: u16, message: &str) -> Response {
     (StatusCode::from_u16(status).unwrap(), axum::Json(body)).into_response()
 }
 
-fn authorized(headers: &HeaderMap) -> bool {
-    headers
-        .get("authorization")
-        .is_some_and(|v| v == "Bearer kdxd_test")
+fn authorized(world: &World, headers: &HeaderMap) -> bool {
+    !world.revoked
+        && headers
+            .get("authorization")
+            .is_some_and(|v| v == "Bearer kdxd_test")
 }
 
 async fn rules(State(world): State<Shared>, headers: HeaderMap) -> Response {
-    if !authorized(&headers) {
+    let world = world.lock().unwrap();
+    if !authorized(&world, &headers) {
         return fail(401, "Unauthorized");
     }
-    let version = world.lock().unwrap().rules_version;
+    let version = world.rules_version;
     let mut rules = json!(komikdex_core::rules::ImageRules::default());
     rules["version"] = json!(format!("v{version}"));
     ok(200, rules)
@@ -146,7 +162,7 @@ async fn presign(
     axum::Json(body): axum::Json<Value>,
 ) -> Response {
     let mut world = world.lock().unwrap();
-    if !authorized(&headers) || world.presigns_before_401 == Some(0) {
+    if !authorized(&world, &headers) || world.presigns_before_401 == Some(0) {
         return fail(401, "Unauthorized");
     }
     if let Some(left) = &mut world.presigns_before_401 {
@@ -210,7 +226,7 @@ async fn finalize(
     let hang;
     let response = {
         let mut world = world.lock().unwrap();
-        if !authorized(&headers) {
+        if !authorized(&world, &headers) {
             return fail(401, "Unauthorized");
         }
         world.finalize_count += 1;
@@ -289,11 +305,102 @@ async fn job(State(world): State<Shared>, Path(id): Path<String>) -> Response {
     ok(200, data)
 }
 
+async fn search(
+    State(world): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    let text = query["search"].to_lowercase();
+    world.searches.push(query["search"].clone());
+    // Loose, like the real search: any word is enough.
+    let found: Vec<Value> = world
+        .manga
+        .iter()
+        .filter(|(_, title, alternative)| {
+            let haystack = format!("{title} {alternative}").to_lowercase();
+            text.split_whitespace().any(|word| haystack.contains(word))
+        })
+        .map(|(id, title, alternative)| {
+            json!({"id": id, "title": title, "alternativeTitles": alternative})
+        })
+        .collect();
+    ok(200, json!({ "data": found }))
+}
+
+async fn my_groups(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    let world = world.lock().unwrap();
+    if !authorized(&world, &headers) {
+        return fail(401, "Unauthorized");
+    }
+    let groups: Vec<Value> = world
+        .groups
+        .iter()
+        .map(|(id, name)| json!({"id": id, "slug": "g", "name": name}))
+        .collect();
+    ok(200, json!(groups))
+}
+
+fn user() -> Value {
+    json!({"id": 1, "username": "budi", "displayName": "Budi"})
+}
+
+async fn me(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&world.lock().unwrap(), &headers) {
+        return fail(401, "Unauthorized");
+    }
+    ok(
+        200,
+        json!({"user": user(), "device": {"id": 1, "name": "PC"}}),
+    )
+}
+
+async fn logout(State(world): State<Shared>) -> Response {
+    world.lock().unwrap().logouts += 1;
+    ok(200, json!({}))
+}
+
+async fn login_start(State(world): State<Shared>, axum::Json(body): axum::Json<Value>) -> Response {
+    let mut world = world.lock().unwrap();
+    world.device_name = body["deviceName"].as_str().unwrap().to_string();
+    ok(
+        201,
+        json!({
+            "deviceCode": "device", "userCode": "ABCD-1234",
+            "verifyUrl": format!("{}/verify", world.base),
+            "expiresIn": 600, "interval": 1,
+        }),
+    )
+}
+
+async fn login_poll(State(world): State<Shared>) -> Response {
+    let mut world = world.lock().unwrap();
+    if !world.approved {
+        return ok(200, json!({"status": "pending"}));
+    }
+    world.revoked = false;
+    ok(
+        200,
+        json!({"status": "approved", "token": "kdxd_test", "user": user()}),
+    )
+}
+
+async fn outage(State(world): State<Shared>, request: Request, next: Next) -> Response {
+    if world.lock().unwrap().offline {
+        return fail(503, "maintenance");
+    }
+    next.run(request).await
+}
+
 pub async fn serve() -> (Shared, String) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let world = Shared::default();
-    world.lock().unwrap().base = base.clone();
+    {
+        let mut world = world.lock().unwrap();
+        world.base = base.clone();
+        world.manga = vec![("m1".into(), "Judul Manga".into(), Value::Null)];
+        world.groups = vec![(5, "Grup Lima".into())];
+    }
     let app = Router::new()
         .route("/uploads/rules", get(rules))
         .route("/chapters/by-manga/{id}", get(chapters))
@@ -301,6 +408,13 @@ pub async fn serve() -> (Shared, String) {
         .route("/chapters/finalize", post(finalize))
         .route("/chapters/finalize-jobs/{id}", get(job))
         .route("/storage/{*key}", put(store))
+        .route("/manga", get(search))
+        .route("/groups/mine", get(my_groups))
+        .route("/desktop/me", get(me))
+        .route("/desktop/logout", post(logout))
+        .route("/desktop/login/start", post(login_start))
+        .route("/desktop/login/poll", post(login_poll))
+        .layer(middleware::from_fn_with_state(world.clone(), outage))
         .with_state(world.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (world, base)

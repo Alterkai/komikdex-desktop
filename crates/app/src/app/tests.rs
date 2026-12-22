@@ -9,6 +9,9 @@ use slint::{Model, SharedString};
 use super::*;
 use crate::headless;
 
+#[path = "library_tests.rs"]
+mod library;
+
 #[derive(Default)]
 struct Recorder {
     snapshot: Mutex<Snapshot>,
@@ -75,6 +78,8 @@ impl Harness {
         headless::settle();
         let harness = Self { controller, engine };
         harness.draw();
+        // Signing in already asked for the library.
+        harness.take();
         harness
     }
 

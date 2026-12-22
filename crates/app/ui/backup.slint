@@ -1,0 +1,144 @@
+import { Theme } from "theme.slint";
+import { State, Actions, LibraryState } from "state.slint";
+import { Button, ButtonKind, Surface, Muted, Label } from "components.slint";
+import { Column, WaitingForList, StaleWarning, JobPanel, PickList } from "library.slint";
+
+component Restore inherits VerticalLayout {
+    spacing: 8px;
+    Rectangle {
+        height: 1px;
+        background: Theme.border;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Label {
+                text: "Chapter yang hilang di situs ditaruh di halaman Unggah untuk kamu cek dulu.";
+                color: Theme.text-secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+        Button {
+            text: "Pulihkan dari cadangan";
+            enabled: !State.job-running;
+            clicked => { Actions.restore-backup(false); }
+        }
+        if State.backup-folder != "": Button {
+            kind: ButtonKind.ghost;
+            text: "Folder lain…";
+            label: "Pulihkan dari cadangan di folder lain";
+            enabled: !State.job-running;
+            clicked => { Actions.restore-backup(true); }
+        }
+    }
+}
+
+export component BackupPage inherits Column {
+    if State.library-state != LibraryState.ready: WaitingForList { }
+    if State.library-state == LibraryState.ready && State.library-error != "": StaleWarning { }
+
+    if State.library-state == LibraryState.ready && State.backup-folder == "": Surface {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: center;
+            padding: 32px;
+            spacing: 14px;
+            Label {
+                text: "Simpan salinan chapter di komputermu";
+                font-size: 24px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Label {
+                text: "Kalau situs bermasalah, chaptermu tetap aman.";
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Button {
+                    text: "Pilih folder cadangan";
+                    kind: ButtonKind.primary;
+                    height: 44px;
+                    font-size: 16px;
+                    clicked => { Actions.choose-backup-folder(); }
+                }
+            }
+        }
+    }
+
+    if State.library-state == LibraryState.ready && State.backup-folder != "": HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Muted { text: "Folder cadangan"; }
+            Rectangle {
+                height: path.preferred-height;
+                path := Label {
+                    width: 100%;
+                    text: State.backup-folder;
+                    overflow: elide;
+                }
+                Tooltip { text: @markdown("\{State.backup-folder-full}"); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Ganti";
+                label: "Ganti folder cadangan";
+                enabled: !State.job-running;
+                clicked => { Actions.choose-backup-folder(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Buka folder";
+                clicked => { Actions.open-backup-folder(); }
+            }
+        }
+    }
+    if State.library-state == LibraryState.ready && State.backup-folder != "" && State.backup-summary != "": Label {
+        text: State.backup-summary;
+        font-size: 16px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    if State.library-state == LibraryState.ready && State.backup-job.shown: JobPanel {
+        job: State.backup-job;
+        page: 1;
+    }
+    if State.library-state == LibraryState.ready && State.backup-folder != "": PickList {
+        page: 1;
+        rows: State.backup-rows;
+        searchable: State.backup-searchable;
+        search: State.backup-search;
+        all: State.backup-all;
+        empty: State.backup-empty;
+    }
+    if State.library-state == LibraryState.ready && State.backup-folder != "" && !State.backup-job.running: HorizontalLayout {
+        height: 40px;
+        spacing: 12px;
+        Button {
+            height: 40px;
+            kind: ButtonKind.primary;
+            text: State.backup-button;
+            enabled: State.backup-ready;
+            clicked => { Actions.start-job(1); }
+        }
+        Muted {
+            text: State.backup-hint;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+    }
+    if State.library-state == LibraryState.ready: Restore { }
+}

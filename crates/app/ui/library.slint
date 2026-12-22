@@ -1,0 +1,276 @@
+// The pieces the backup page and the smaller-images page share.
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { State, Actions, LibraryState, MangaRow, JobView } from "state.slint";
+import { Button, ButtonKind, TextField, CheckBox, ProgressBar, Surface, Muted, Label } from "components.slint";
+
+// The page in one column, in the middle of a wide window.
+export component Column inherits Rectangle {
+    in property <length> widest: 880px;
+    VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        width: min(root.width - 32px, root.widest);
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 10px;
+        @children
+    }
+}
+
+// Shown until the first answer from the website.
+export component WaitingForList inherits Surface {
+    vertical-stretch: 1;
+    VerticalLayout {
+        alignment: center;
+        padding: 32px;
+        spacing: 12px;
+        Label {
+            text: State.library-state == LibraryState.failed ? "Daftar chapter belum bisa dimuat"
+                : "Memuat daftar chapter…";
+            font-size: 18px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if State.library-state == LibraryState.failed: Label {
+            text: State.library-error;
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if State.library-state == LibraryState.failed: HorizontalLayout {
+            alignment: center;
+            Button {
+                text: "Coba lagi";
+                kind: ButtonKind.primary;
+                clicked => { Actions.reload-library(); }
+            }
+        }
+    }
+}
+
+// A later refresh that failed; what was loaded before stays usable.
+export component StaleWarning inherits Rectangle {
+    background: Theme.warning-tint;
+    border-radius: Theme.radius;
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        spacing: 12px;
+        Label {
+            text: "Daftar belum bisa diperbarui: " + State.library-error;
+            color: Theme.warning;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Coba lagi";
+            label: "Coba muat daftar lagi";
+            clicked => { Actions.reload-library(); }
+        }
+    }
+}
+
+export component JobPanel inherits Surface {
+    in property <JobView> job;
+    in property <int> page;
+    vertical-stretch: 0;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 12px;
+            Label {
+                text: root.job.title;
+                font-size: 16px;
+                font-weight: 700;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            if root.job.running: Button {
+                text: "Hentikan";
+                clicked => { Actions.stop-job(); }
+            }
+        }
+        if root.job.current != "": Label {
+            text: root.job.current;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+        if root.job.waiting != "": Label {
+            text: root.job.waiting;
+            color: Theme.warning;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.job.running: ProgressBar {
+            value: root.job.progress;
+            label: root.job.title;
+        }
+        if root.job.amount != "": Label {
+            text: root.job.amount;
+            color: Theme.text-secondary;
+        }
+        if root.job.failed != "": HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Label {
+                text: root.job.failed;
+                color: Theme.danger;
+                font-weight: 600;
+            }
+            Button {
+                kind: ButtonKind.ghost;
+                text: root.job.expanded ? "Sembunyikan" : "Lihat alasannya";
+                trailing-icon: root.job.expanded ? @image-url("icons/chevron-up.svg")
+                    : @image-url("icons/chevron.svg");
+                clicked => { Actions.toggle-failures(root.page); }
+            }
+            if root.job.can-retry: Button {
+                text: "Coba lagi";
+                label: "Coba lagi chapter yang gagal";
+                clicked => { Actions.retry-job(root.page); }
+            }
+        }
+        if root.job.expanded: Rectangle {
+            background: Theme.canvas;
+            border-radius: Theme.radius;
+            height: min(reasons.preferred-height + 20px, 96px);
+            ScrollView {
+                x: 10px;
+                y: 10px;
+                width: parent.width - 20px;
+                height: parent.height - 20px;
+                content-height: reasons.preferred-height;
+                reasons := Text {
+                    width: parent.visible-width;
+                    text: root.job.failures;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+component PickRow inherits Rectangle {
+    in property <MangaRow> item;
+    in property <int> page;
+    callback focused;
+
+    height: 40px;
+    background: touch.has-hover ? Theme.surface-2 : transparent;
+    // Under the check box, so a click anywhere on the row ticks it.
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Actions.tick-manga(root.page, root.item.key); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            CheckBox {
+                checked: root.item.ticked;
+                label: (root.page == 1 ? "Simpan " : "Perkecil ") + root.item.title + ", " + root.item.note;
+                toggled => { Actions.tick-manga(root.page, root.item.key); }
+                focused => { root.focused(); }
+            }
+        }
+        Label {
+            text: root.item.title;
+            horizontal-stretch: 1;
+            min-width: 60px;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Label {
+            text: root.item.note;
+            font-size: 13px;
+            color: root.item.done ? Theme.success : Theme.text-secondary;
+            accessible-role: none;
+        }
+    }
+}
+
+export component PickList inherits Surface {
+    in property <int> page;
+    in property <[MangaRow]> rows;
+    in property <bool> searchable;
+    in property <string> search;
+    in property <bool> all;
+    in property <string> empty;
+
+    vertical-stretch: 1;
+    min-height: 130px;
+    VerticalLayout {
+        padding-top: 2px;
+        padding-bottom: 2px;
+        if root.rows.length > 0 || root.searchable: HorizontalLayout {
+            height: 46px;
+            padding: 6px;
+            padding-left: 10px;
+            spacing: 8px;
+            CheckBox {
+                checked: root.all;
+                enabled: root.rows.length > 0;
+                label: "Pilih semua";
+                toggled => { Actions.tick-all(root.page); }
+            }
+            Label {
+                text: "Pilih semua";
+                color: Theme.text-secondary;
+                accessible-role: none;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Actions.tick-all(root.page); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.searchable: TextField {
+                height: 34px;
+                width: 260px;
+                horizontal-stretch: 0;
+                key: "search";
+                value: root.search;
+                placeholder: "Cari judul";
+                label: "Cari judul manga";
+                edited(t) => { Actions.search-mangas(root.page, t); }
+            }
+        }
+        if root.rows.length > 0 || root.searchable: Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+        if root.empty != "": VerticalLayout {
+            alignment: center;
+            padding: 24px;
+            vertical-stretch: 1;
+            Label {
+                text: root.empty;
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        list := ListView {
+            property <int> last-focused;
+            // Keeps the next row on screen too, so Tab and Shift+Tab can reach it.
+            function reveal(index: int) {
+                self.ensure-row-visible(
+                    clamp(index >= self.last-focused ? index + 1 : index - 1, 0, root.rows.length - 1),
+                    ScrollBehavior.instant);
+                self.last-focused = index;
+            }
+            visible: root.empty == "";
+            for item[index] in root.rows: PickRow {
+                item: item;
+                page: root.page;
+                focused => { list.reveal(index); }
+            }
+        }
+    }
+}

@@ -130,8 +130,8 @@ fn job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
         chapters_done: 4,
         chapters_total: 14,
         current: "Judul A · Chapter 12".into(),
-        pages_done: 19,
-        pages_total: 38,
+        pages_done: 171,
+        pages_total: 532,
         bytes: 1_288_490_189,
         failures: Vec::new(),
     }
@@ -143,9 +143,9 @@ fn a_running_job_says_where_it_is() {
     let view = job_view(&running, false, false);
     assert!(view.shown && view.running);
     assert_eq!(view.title, "Menyimpan 5 dari 14 chapter");
-    assert_eq!(view.current, "Judul A · Chapter 12 · halaman 19 dari 38");
-    assert_eq!(view.amount, "Sudah disalin 1,2 GB");
-    assert!((view.progress - 4.5 / 14.0).abs() < 1e-6);
+    assert_eq!(view.current, "Judul A · Chapter 12");
+    assert_eq!(view.amount, "171 dari 532 halaman · Sudah disalin 1,2 GB");
+    assert!((view.progress - 171.0 / 532.0).abs() < 1e-6);
     assert_eq!(view.waiting, "");
 
     let waiting = job(
@@ -155,7 +155,7 @@ fn a_running_job_says_where_it_is() {
     let view = job_view(&waiting, false, false);
     assert!(view.running);
     assert_eq!(view.title, "Memperkecil 5 dari 14 chapter");
-    assert_eq!(view.amount, "Sudah menghemat 1,2 GB");
+    assert_eq!(view.amount, "171 dari 532 halaman · Sudah menghemat 1,2 GB");
     assert_eq!(view.waiting, "Menunggu unggahan selesai");
 }
 
@@ -170,6 +170,9 @@ fn a_finished_job_counts_successes_and_keeps_the_failures_folded() {
     let view = job_view(&done, false, true);
     assert_eq!(view.title, "Selesai. 13 chapter tersimpan.");
     assert!(!view.running && view.can_retry && !view.expanded);
+    // Pages were missing, but nothing is left to do.
+    assert_eq!(view.progress, 1.0);
+    assert_eq!(view.amount, "Sudah disalin 1,2 GB");
     assert_eq!(view.failed, "1 chapter gagal");
     assert_eq!(view.current, "");
     assert_eq!(

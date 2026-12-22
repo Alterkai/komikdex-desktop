@@ -245,22 +245,24 @@ impl Optimize<'_> {
                 unconfirmed: None,
             };
             let done = self.chapter(&mut chapter, &work, &budget).await;
+            let done = match done {
+                Err(Failed::Chapter(message)) => {
+                    chapter.failures.push(message);
+                    Ok(())
+                }
+                Err(Failed::Job(error)) => Err(error),
+                Ok(()) => Ok(()),
+            };
+            // One failure per chapter, whatever went wrong in it.
             if !chapter.failures.is_empty() {
                 job.report(Report::Failure {
-                    chapter: name.clone(),
+                    chapter: name,
                     message: chapter.failures.join("\n"),
                 });
             }
-            match done {
-                Ok(()) => {}
-                Err(Failed::Chapter(message)) => job.report(Report::Failure {
-                    chapter: name,
-                    message,
-                }),
-                Err(Failed::Job(error)) => {
-                    result = Err(error);
-                    break;
-                }
+            if let Err(error) = done {
+                result = Err(error);
+                break;
             }
             job.connected();
             job.report(Report::ChapterDone);

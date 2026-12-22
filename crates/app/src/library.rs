@@ -211,15 +211,16 @@ pub fn running(job: &LibraryJob) -> bool {
     )
 }
 
-/// How much of a job is done, counting the pages of the current chapter.
+/// How much of a job is done. Pages that could not be had are never counted,
+/// so finished chapters say more when they are ahead.
 pub fn progress(job: &LibraryJob) -> f32 {
-    let page = if job.pages_total == 0 {
-        0.0
-    } else {
-        job.pages_done as f32 / job.pages_total as f32
-    };
-    let total = job.chapters_total.max(1) as f32;
-    ((job.chapters_done as f32 + page.min(1.0)) / total).min(1.0)
+    let share = |done: usize, total: usize| done as f32 / total.max(1) as f32;
+    // The last page may still be waiting for the others of its chapter.
+    let pages = share(job.pages_done, job.pages_total);
+    pages.min(1.0).max(share(
+        job.chapters_done.min(job.chapters_total),
+        job.chapters_total,
+    ))
 }
 
 pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
@@ -241,23 +242,26 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
         LibraryJobState::Finished => format!("Selesai. {succeeded} chapter {done_word}."),
         LibraryJobState::Stopped => format!("Dihentikan. {succeeded} chapter {done_word}."),
     };
-    let mut current = String::new();
-    if running && !job.current.is_empty() {
-        current.clone_from(&job.current);
-        if job.pages_total > 0 {
-            current += &format!(" · halaman {} dari {}", job.pages_done, job.pages_total);
-        }
-    }
+    let current = if running { &*job.current } else { "" };
     let waiting = match &job.state {
         LibraryJobState::Waiting(what) if what.is_empty() => "Menunggu sebentar",
         LibraryJobState::Waiting(what) => what,
         _ => "",
     };
-    let amount = match job.kind {
-        _ if job.bytes == 0 => String::new(),
-        LibraryJobKind::Backup => format!("Sudah disalin {}", size_words(job.bytes)),
-        LibraryJobKind::Optimize => format!("Sudah menghemat {}", size_words(job.bytes)),
-    };
+    let mut amount = Vec::new();
+    if running && job.pages_total > 0 {
+        amount.push(format!(
+            "{} dari {} halaman",
+            job.pages_done, job.pages_total
+        ));
+    }
+    if job.bytes > 0 {
+        let size = size_words(job.bytes);
+        amount.push(match job.kind {
+            LibraryJobKind::Backup => format!("Sudah disalin {size}"),
+            LibraryJobKind::Optimize => format!("Sudah menghemat {size}"),
+        });
+    }
     let failed = match job.failures.len() {
         0 => String::new(),
         n => format!("{n} chapter gagal"),
@@ -278,7 +282,7 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
         title: title.into(),
         current: current.into(),
         waiting: waiting.into(),
-        amount: amount.into(),
+        amount: amount.join(" · ").into(),
         progress: progress(job),
         can_retry: can_retry && !running && !job.failures.is_empty(),
         expanded: expanded && !job.failures.is_empty(),

@@ -230,6 +230,7 @@ pub struct LibraryJob {
     pub chapters_total: usize,
     /// Such as "Judul Manga · Chapter 12".
     pub current: String,
+    /// Of all its chapters together.
     pub pages_done: usize,
     pub pages_total: usize,
     /// Backup: bytes copied. Optimise: bytes saved.

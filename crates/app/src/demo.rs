@@ -211,8 +211,8 @@ fn library_job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
         chapters_done: 4,
         chapters_total: 17,
         current: "Dungeon Meshi · Chapter 41".into(),
-        pages_done: 19,
-        pages_total: 38,
+        pages_done: 171,
+        pages_total: 646,
         bytes: 1_288_490_189,
         failures: Vec::new(),
     }
@@ -464,8 +464,7 @@ impl Demo {
         }
         job.bytes += 410_000;
         job.pages_done += 1;
-        if job.pages_done > job.pages_total {
-            job.pages_done = 0;
+        if job.pages_done.is_multiple_of(38) {
             job.chapters_done += 1;
         }
         if job.chapters_done >= job.chapters_total {

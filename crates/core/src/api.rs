@@ -60,8 +60,19 @@ impl Timing {
 #[serde(rename_all = "camelCase")]
 pub struct User {
     pub id: i64,
-    pub username: String,
+    /// Older accounts may have none.
+    pub username: Option<String>,
     pub display_name: Option<String>,
+}
+
+impl User {
+    pub fn label(&self) -> &str {
+        [&self.display_name, &self.username]
+            .into_iter()
+            .flatten()
+            .find(|name| !name.trim().is_empty())
+            .map_or("akunmu", |name| name)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -405,3 +405,21 @@ async fn pages_changed_after_finalize_are_not_reported_as_uploaded() {
     assert!(matches!(error, Error::DuplicateChapter(_)), "{error:?}");
     assert!(bench.work_dirs().is_empty());
 }
+
+// Setting a directory's time needs special flags on Windows.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn work_of_abandoned_uploads_is_deleted() {
+    let bench = Bench::new(1).await;
+    let work = bench.data.path().join("work");
+    for (name, days) in [("old", 15), ("recent", 13)] {
+        let dir = work.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("0000-000.webp"), b"x").unwrap();
+        let at = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
+        std::fs::File::open(&dir).unwrap().set_modified(at).unwrap();
+    }
+    bench.upload().await.unwrap();
+    assert!(!work.join("old").exists());
+    assert!(work.join("recent").exists());
+}

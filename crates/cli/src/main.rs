@@ -200,7 +200,7 @@ async fn run(cli: Cli, cancel: CancellationToken) -> Result<(), Failure> {
                 &cancel,
             )
             .await?;
-            println!("Berhasil masuk sebagai {}.", user.username);
+            println!("Berhasil masuk sebagai {}.", user.label());
         }
         Command::Keluar => {
             let (api, store) = connect(&cli.api)?;
@@ -219,7 +219,7 @@ async fn run(cli: Cli, cancel: CancellationToken) -> Result<(), Failure> {
         Command::Status => {
             let api = signed_in(&cli.api)?;
             let me = guard(&cancel, api.me()).await?;
-            println!("Masuk sebagai {} ({}).", me.user.username, me.device.name);
+            println!("Masuk sebagai {} ({}).", me.user.label(), me.device.name);
         }
         Command::Grup => {
             let api = signed_in(&cli.api)?;

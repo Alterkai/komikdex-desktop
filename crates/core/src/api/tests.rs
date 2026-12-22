@@ -197,3 +197,14 @@ async fn presigned_uploads_carry_no_token() {
     assert_eq!(request.headers["content-length"], "5");
     assert_eq!(request.body, b"12345");
 }
+
+#[test]
+fn an_account_without_a_username_can_sign_in() {
+    let answer = r#"{"status":"approved","token":"kdxd_x",
+        "user":{"id":1,"username":null,"displayName":null}}"#;
+    let poll: LoginPoll = serde_json::from_str(answer).unwrap();
+    let LoginPoll::Approved { user, .. } = poll else {
+        panic!("not approved");
+    };
+    assert_eq!(user.label(), "akunmu");
+}

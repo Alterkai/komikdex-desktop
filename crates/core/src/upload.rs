@@ -4,7 +4,7 @@ mod store;
 
 use std::fs::{File, TryLockError};
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{StreamExt, stream};
 use tokio::time::{Instant, sleep};
@@ -23,6 +23,8 @@ const BATCH: usize = 50;
 const PARALLEL_PUTS: usize = 4;
 /// The server deletes staged files after 48 hours.
 const KEY_LIFETIME_SECS: u64 = 24 * 60 * 60;
+/// Processed pages of an upload nobody continued are deleted after this long.
+const WORK_LIFETIME: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const PRESIGN_ROUNDS: usize = 3;
 const EXISTENCE_CHECKS: usize = 3;
 
@@ -89,6 +91,7 @@ impl Uploader<'_> {
             &request.number.to_string(),
         ]);
         let _lock = self.lock(&id)?;
+        self.sweep_work();
         let run = Run {
             request,
             id,
@@ -171,6 +174,22 @@ impl Uploader<'_> {
 
     fn work_root(&self) -> PathBuf {
         self.data_dir.join("work")
+    }
+
+    /// Only the files go: an upload that is continued later processes them again.
+    fn sweep_work(&self) {
+        let Ok(entries) = std::fs::read_dir(self.work_root()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > WORK_LIFETIME));
+            if old {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
     }
 
     fn lock(&self, id: &str) -> Result<File> {

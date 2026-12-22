@@ -84,7 +84,7 @@ async fn polls_through_blips_until_approved_then_stores_the_token() {
     .await;
     let api = api(&server);
     let out = run(&api, &CancellationToken::new()).await;
-    assert_eq!(out.result.unwrap().username, "budi");
+    assert_eq!(out.result.unwrap().label(), "budi");
     assert_eq!(out.stored, Some(Secret::new("kdxd_new")));
     assert_eq!(out.codes, ["BCDF-GHJK"]);
     assert_eq!(out.opened.len(), 1);

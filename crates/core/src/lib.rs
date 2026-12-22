@@ -3,8 +3,11 @@
 mod error;
 mod events;
 pub mod pages;
+pub mod process;
 pub mod rules;
 mod secret;
+#[cfg(test)]
+mod test_images;
 
 pub use error::{Error, PageFailure, Result};
 pub use events::{Event, Events, no_events};

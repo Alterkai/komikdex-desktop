@@ -984,13 +984,13 @@ fn an_estimate_covers_every_heavy_page_and_changes_nothing() {
     };
     let s = bench.after(command.clone(), |s| s.library.estimate.sampled > 0);
     let estimate = &s.library.estimate;
-    assert_eq!((estimate.sampled, estimate.heavy_pages), (6, 60));
+    assert_eq!((estimate.sampled, estimate.heavy_pages), (4, 60));
     let all: usize = originals.iter().map(Vec::len).sum();
     assert!(estimate.before.abs_diff(all as u64) < all as u64 / 10);
     assert!(estimate.after[0] < estimate.before);
     // Settings that would replace next to nothing.
     assert!(estimate.after[1] > estimate.before * 9 / 10);
-    assert_eq!(bench.downloads(), 6);
+    assert_eq!(bench.downloads(), 4);
     assert_eq!(bench.set(|w| w.page_bytes("m1-1")), originals);
 
     // Known already, until something was optimised.

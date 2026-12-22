@@ -35,14 +35,14 @@ impl From<Error> for Failure {
     }
 }
 
-struct Picture {
-    pixels: Vec<u8>,
-    width: u32,
-    height: u32,
+pub(super) struct Picture {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// The upright picture as RGB.
-fn decode(data: &[u8]) -> Option<Picture> {
+pub(super) fn decode(data: &[u8]) -> Option<Picture> {
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .ok()?;

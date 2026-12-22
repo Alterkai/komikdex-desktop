@@ -70,7 +70,8 @@ pub struct RemotePage {
 pub struct Replacement {
     pub index: usize,
     pub entry: String,
-    pub key: String,
+    /// One file, or the slices of a long strip from top to bottom.
+    pub keys: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,7 +171,7 @@ impl Api {
                 status: code,
                 message: body
                     .message
-                    .unwrap_or_else(|| format!("Server menolak permintaan ({code}).")),
+                    .unwrap_or_else(|| format!("Situs menolak permintaan ({code}).")),
                 code: body.code,
                 retry_after: body.retry_after,
             }),

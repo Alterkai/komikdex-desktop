@@ -1,7 +1,8 @@
 //! The two library pages, driven through the real window.
 
 use komikdex_core::engine::{
-    Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizedChapter,
+    Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizeFormat,
+    OptimizeSettings, OptimizedChapter,
 };
 
 use super::*;
@@ -100,7 +101,7 @@ fn a_backup_can_be_tried_again_with_the_same_mangas() {
     failed.mangas[0].backed_up = 3;
     let mut done = job(LibraryJobKind::Backup, LibraryJobState::Finished);
     done.failures = vec![komikdex_core::engine::LibraryFailure {
-        chapter: "A · Chapter 2".into(),
+        chapter: "A chapter 2".into(),
         message: "Gagal.".into(),
     }];
     failed.job = Some(done);
@@ -118,7 +119,7 @@ fn making_images_smaller_is_confirmed_the_first_time_only() {
     actions(&harness).invoke_tick_manga(2, "a".into());
     actions(&harness).invoke_start_job(2);
     assert_eq!(harness.take(), []);
-    assert_eq!(state(&harness).get_confirm_title(), "Perkecil 40 gambar?");
+    assert_eq!(state(&harness).get_confirm_title(), "Optimalkan 40 gambar?");
     actions(&harness).invoke_confirmed();
     let start = Command::StartOptimize(vec!["a".into()]);
     assert_eq!(harness.take(), std::slice::from_ref(&start));
@@ -220,4 +221,58 @@ fn a_thousand_mangas_are_listed_and_ticked_by_keyboard() {
     actions(&harness).invoke_search_mangas(1, "0999".into());
     harness.draw();
     assert_eq!(state(&harness).get_backup_rows().row_count(), 1);
+}
+
+#[test]
+fn settings_are_tried_and_saved_from_the_dialog() {
+    let harness = Harness::new(with(library()));
+    harness.controller.shortcut(2);
+    harness.take();
+    actions(&harness).invoke_open_settings();
+    let state = state(&harness);
+    assert_eq!((state.get_opt_quality(), state.get_opt_saving()), (82, 1));
+    assert!(state.get_opt_auto() && state.get_opt_preset() == 1);
+    let tries = crate::library::PRESETS.iter().map(|p| p.1).collect();
+    let mangas = vec!["a".into()];
+    assert_eq!(
+        harness.take(),
+        [Command::EstimateOptimize { mangas, tries }]
+    );
+    actions(&harness).invoke_choose_preset(0);
+    assert_eq!((state.get_opt_quality(), state.get_opt_preset()), (65, 0));
+    // The controls start from the choice made.
+    actions(&harness).invoke_set_auto(false);
+    assert_eq!((state.get_opt_quality(), state.get_opt_width()), (65, 2));
+    state.set_opt_saving(1);
+    state.set_opt_format(1);
+    state.set_opt_quality(60);
+    state.set_opt_width(2);
+    state.set_opt_gray(3);
+    actions(&harness).invoke_settings_edited();
+    actions(&harness).invoke_preview_settings(false);
+    actions(&harness).invoke_preview_settings(true);
+    actions(&harness).invoke_save_settings();
+    let settings = OptimizeSettings {
+        format: OptimizeFormat::WebpLossless,
+        quality: 60,
+        max_width: 1600,
+        grays: 16,
+        ..Default::default()
+    };
+    // Nothing is ticked, so it looks at the manga with most to do.
+    let preview = |nth| Command::PreviewOptimize {
+        mangas: vec!["a".into()],
+        settings,
+        nth,
+    };
+    assert_eq!(
+        harness.take(),
+        [
+            preview(0),
+            preview(1),
+            Command::SetOptimizeSettings(settings)
+        ]
+    );
+    actions(&harness).invoke_reset_settings();
+    assert_eq!((state.get_opt_quality(), state.get_opt_preset()), (82, 1));
 }

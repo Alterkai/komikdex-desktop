@@ -1,37 +1,31 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, JobView } from "state.slint";
+import { State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView } from "state.slint";
 import { Button, ButtonKind, Surface, Logo, Wordmark, Label, Muted } from "components.slint";
 import { SignInScreen } from "signin.slint";
 import { DraftsPane } from "drafts.slint";
 import { QueuePane } from "queue.slint";
 import { BackupPage } from "backup.slint";
 import { SlimPage } from "slim.slint";
+import { SettingsDialog } from "settings.slint";
 import { ConfirmDialog, SearchDialog, AboutDialog, Menu } from "dialogs.slint";
 
-export { State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, JobView }
+export { State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
         alignment: center;
         spacing: 14px;
         padding: 32px;
-        HorizontalLayout {
-            alignment: center;
-            Logo {
-                height: 56px;
-                opacity: 0.55;
-            }
-        }
         Label {
             text: State.scanning ? "Membaca folder…" : "Seret folder chapter ke sini";
-            font-size: 24px;
+            font-size: 20px;
             font-weight: 700;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
         Label {
-            text: "Boleh satu chapter, atau folder manga yang berisi banyak chapter.";
+            text: "Bisa folder satu chapter, atau folder manga yang isinya banyak chapter.";
             color: Theme.text-secondary;
             horizontal-alignment: center;
             wrap: word-wrap;
@@ -50,7 +44,7 @@ component EmptyDrop inherits Surface {
     }
 }
 
-// The current page is bold, filled and underlined.
+// The current page is underlined.
 component PageTab inherits Rectangle {
     in property <int> page;
     in property <string> name;
@@ -64,9 +58,10 @@ component PageTab inherits Rectangle {
         Button {
             kind: ButtonKind.ghost;
             selected: root.current;
-            bold: root.current;
+            bare: true;
+            text-color: root.current ? Theme.text : Theme.text-secondary;
             text: root.badge == "" ? root.name
-                : root.badge == "•" ? root.name + " •" : root.name + " · " + root.badge;
+                : root.badge == "•" ? root.name + "…" : root.name + " " + root.badge;
             label: root.badge == "" ? root.name
                 : root.badge == "•" ? root.name + ", sedang berjalan"
                 : root.name + ", sedang berjalan " + root.badge;
@@ -75,10 +70,9 @@ component PageTab inherits Rectangle {
     }
     if root.current: Rectangle {
         x: 6px;
-        y: parent.height - 4px;
+        y: parent.height - 2px;
         width: parent.width - 12px;
-        height: 4px;
-        border-radius: 2px;
+        height: 2px;
         background: Theme.blue-text;
     }
 }
@@ -176,12 +170,14 @@ export component AppWindow inherits Window {
     public function open-search() { search.show(); }
     public function close-search() { search.close(); }
     public function open-confirm() { confirm.show(); }
+    public function open-settings() { settings.show(); }
     public function open-about() { about.show(); }
     public function close-popups() {
         menu.close();
         search.close();
         confirm.close();
         about.close();
+        settings.close();
     }
 
     if State.screen != Screen.main: SignInScreen { }
@@ -219,7 +215,7 @@ export component AppWindow inherits Window {
                     }
                     if State.can-optimize: PageTab {
                         page: 2;
-                        name: "Hemat ruang";
+                        name: "Optimasi";
                         badge: State.slim-badge;
                     }
                 }
@@ -247,7 +243,7 @@ export component AppWindow inherits Window {
                 padding-right: 16px;
                 spacing: 12px;
                 Label {
-                    text: "Perhatian: " + State.notice;
+                    text: State.notice;
                     color: Theme.warning;
                     wrap: word-wrap;
                     horizontal-stretch: 1;
@@ -296,7 +292,7 @@ export component AppWindow inherits Window {
             spacing: 8px;
             Label {
                 text: "Lepaskan untuk menambah";
-                font-size: 28px;
+                font-size: 24px;
                 font-weight: 700;
                 horizontal-alignment: center;
             }
@@ -350,6 +346,19 @@ export component AppWindow inherits Window {
                 confirm.close();
                 Actions.confirmed();
             }
+        }
+    }
+
+    settings := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        SettingsDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => { settings.close(); }
         }
     }
 

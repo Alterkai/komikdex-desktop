@@ -1,0 +1,304 @@
+//! Tries the optimise settings on one page, to be looked at before a chapter is
+//! touched.
+
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::Arc;
+
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageReader};
+use tokio_util::sync::CancellationToken;
+
+use crate::api::{Api, LibraryChapter};
+use crate::engine::{OptimizeSettings, Sample, SampleSide};
+use crate::error::Error;
+use crate::library::label;
+use crate::library::optimize::{Converted, is_heavy, is_worth, shrink};
+use crate::process::{self, Budget, Layout};
+use crate::rules::ImageRules;
+use crate::secret::Secret;
+
+const CROP: (u32, u32) = (320, 400);
+/// Places looked at for the busiest part of a page, across and down.
+const PLACES: (u32, u32) = (3, 7);
+
+#[derive(Debug)]
+pub(crate) enum Failure {
+    /// Words for the person.
+    Says(&'static str),
+    Error(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Error(error)
+    }
+}
+
+struct Picture {
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+/// The upright picture as RGB.
+fn decode(data: &[u8]) -> Option<Picture> {
+    let mut reader = ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    reader.no_limits();
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    let rgb = image.into_rgb8();
+    Some(Picture {
+        width: rgb.width(),
+        height: rgb.height(),
+        pixels: rgb.into_raw(),
+    })
+}
+
+/// The slices of a page under each other again.
+fn join(files: &[Vec<u8>]) -> Option<Picture> {
+    let (first, rest) = files.split_first()?;
+    let mut whole = decode(first)?;
+    for file in rest {
+        let slice = decode(file)?;
+        whole.height += slice.height;
+        whole.pixels.extend(slice.pixels);
+    }
+    Some(whole)
+}
+
+impl Picture {
+    fn crop(&self, (left, top): (u32, u32), (width, height): (u32, u32)) -> Vec<u8> {
+        let row = self.width as usize * 3;
+        let mut out = Vec::with_capacity((width * height * 3) as usize);
+        for y in top..top + height {
+            let start = y as usize * row + left as usize * 3;
+            out.extend_from_slice(&self.pixels[start..start + width as usize * 3]);
+        }
+        out
+    }
+
+    /// Where the crop shows most detail; margins and flat skies say nothing.
+    fn busiest(&self, size: (u32, u32)) -> (u32, u32) {
+        let place = |free: u32, at: u32, of: u32| {
+            (u64::from(free) * u64::from(at) / u64::from(of - 1)) as u32
+        };
+        let mut best = (0, (0, 0));
+        for down in 0..PLACES.1 {
+            for across in 0..PLACES.0 {
+                let at = (
+                    place(self.width - size.0, across, PLACES.0),
+                    place(self.height - size.1, down, PLACES.1),
+                );
+                let detail = self.detail(at, size);
+                if detail > best.0 {
+                    best = (detail, at);
+                }
+            }
+        }
+        best.1
+    }
+
+    fn detail(&self, (left, top): (u32, u32), (width, height): (u32, u32)) -> u64 {
+        let row = self.width as usize * 3;
+        (top..top + height)
+            .step_by(4)
+            .map(|y| {
+                let start = y as usize * row + left as usize * 3;
+                let line = &self.pixels[start..start + width as usize * 3];
+                line.iter()
+                    .zip(line.iter().skip(3))
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum::<u64>()
+            })
+            .sum()
+    }
+}
+
+/// Both sides of `data` under `settings`, cut from the same place.
+fn compare(
+    page: String,
+    data: &[u8],
+    rules: &ImageRules,
+    settings: OptimizeSettings,
+    budget: &Budget,
+    cancel: &CancellationToken,
+) -> std::result::Result<Sample, Failure> {
+    let small = match shrink(data, rules, &settings, budget, cancel)? {
+        Converted::Smaller(small) => small,
+        Converted::NotWorth => {
+            return Err(Failure::Says(
+                "Halaman ini dibiarkan apa adanya. Coba halaman lain.",
+            ));
+        }
+        Converted::Unreadable => {
+            return Err(Failure::Says(
+                "Gambar halaman ini tidak bisa dibaca. Coba halaman lain.",
+            ));
+        }
+    };
+    let unreadable = Failure::Says("Gambar halaman ini tidak bisa dibaca. Coba halaman lain.");
+    let (Some(old), Some(mut new)) = (decode(data), join(&small)) else {
+        return Err(unreadable);
+    };
+    let (width, height) = (new.width, new.height);
+    if (width, height) != (old.width, old.height) {
+        // Shown as large as before, so that lost detail can be seen.
+        let to = (old.width, old.height);
+        let Ok(pixels) = process::resize(new.pixels, Layout::Rgb, (width, height), to) else {
+            return Err(unreadable);
+        };
+        new = Picture {
+            pixels,
+            width: to.0,
+            height: to.1,
+        };
+    }
+    let bytes = small.iter().map(Vec::len).sum();
+    let size = (CROP.0.min(old.width), CROP.1.min(old.height));
+    let at = old.busiest(size);
+    let side = |picture: &Picture, bytes: usize, width, height| SampleSide {
+        bytes: bytes as u64,
+        width,
+        height,
+        crop_width: size.0,
+        crop_height: size.1,
+        crop: picture.crop(at, size),
+    };
+    Ok(Sample {
+        page,
+        settings,
+        before: side(&old, data.len(), old.width, old.height),
+        after: side(&new, bytes, width, height),
+        replaces: is_worth(data.len(), &small, rules, &settings),
+        slices: small.len(),
+    })
+}
+
+/// Downloads a page by way of `file`.
+pub(super) async fn fetch(
+    api: &Api,
+    url: &Secret,
+    file: &Path,
+) -> std::result::Result<Vec<u8>, Failure> {
+    match api.get_page(url, file).await {
+        Ok(_) => {}
+        Err(Error::Storage(404)) => {
+            return Err(Failure::Says(
+                "File halaman ini tidak ada di penyimpanan. Coba halaman lain.",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let data = std::fs::read(file).map_err(Error::Io)?;
+    let _ = std::fs::remove_file(file);
+    Ok(data)
+}
+
+/// The `nth` page to look at, going through the chapters before going deeper
+/// into one. Starts in the middle: first pages are often covers.
+pub(crate) async fn run(
+    api: &Api,
+    // With the titles of their mangas.
+    chapters: Vec<(String, LibraryChapter)>,
+    settings: OptimizeSettings,
+    nth: usize,
+    work: &Path,
+    cancel: CancellationToken,
+) -> std::result::Result<Sample, Failure> {
+    const NOTHING: Failure = Failure::Says("Tidak ada halaman yang bisa dicoba.");
+    let Some((manga, chapter)) = chapters.get(nth % chapters.len().max(1)) else {
+        return Err(NOTHING);
+    };
+    let detail = api.library_chapter(&chapter.id).await?;
+    let heavy: Vec<_> = detail
+        .pages
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| is_heavy(&p.entry))
+        .filter_map(|(i, p)| Some((i, p.url.as_ref()?)))
+        .collect();
+    let round = nth / chapters.len();
+    let Some(&(index, url)) = heavy.get((heavy.len() / 2 + round) % heavy.len().max(1)) else {
+        return Err(NOTHING);
+    };
+    let rules = api.rules().await?;
+    std::fs::create_dir_all(work).map_err(Error::Io)?;
+    let data = fetch(api, url, &work.join("page")).await?;
+    let page = format!("{}, halaman {}", label(manga, chapter.number), index + 1);
+    let sample = tokio::task::spawn_blocking(move || {
+        let _priority = process::LowPriority::new();
+        // One page at a time, so it may take what it needs.
+        let budget = Budget::new(u64::MAX);
+        compare(page, &data, &rules, settings, &budget, &cancel)
+    });
+    sample
+        .await
+        .map_err(|e| Error::Io(std::io::Error::other(e)))?
+}
+
+pub(crate) type Outcome = std::result::Result<Arc<Sample>, Failure>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_images::{jpeg, png, webp, with_orientation};
+
+    fn sample(data: &[u8], settings: OptimizeSettings) -> std::result::Result<Sample, Failure> {
+        let (budget, cancel) = (Budget::new(1 << 30), CancellationToken::new());
+        compare(
+            String::new(),
+            data,
+            &ImageRules::default(),
+            settings,
+            &budget,
+            &cancel,
+        )
+    }
+
+    #[test]
+    fn both_sides_show_the_same_part_at_the_same_size() {
+        let settings = OptimizeSettings {
+            max_width: 400,
+            ..Default::default()
+        };
+        let s = sample(&png(800, 1200), settings).unwrap();
+        assert_eq!((s.before.width, s.before.height), (800, 1200));
+        assert_eq!((s.after.width, s.after.height), (400, 600));
+        assert_eq!((s.before.crop_width, s.before.crop_height), CROP);
+        assert_eq!(s.before.crop.len(), s.after.crop.len());
+        let off: u64 = (s.before.crop.iter().zip(&s.after.crop))
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        assert!(off / (s.before.crop.len() as u64) < 4, "{off}");
+    }
+
+    #[test]
+    fn a_strip_is_compared_whole() {
+        let s = sample(&png(400, 2000), OptimizeSettings::default()).unwrap();
+        assert_eq!((s.after.width, s.after.height, s.slices), (400, 2000, 4));
+        assert!(s.replaces);
+    }
+
+    #[test]
+    fn a_small_and_a_turned_page_fit() {
+        let s = sample(&jpeg(100, 60), OptimizeSettings::default()).unwrap();
+        assert_eq!((s.after.crop_width, s.after.crop_height), (100, 60));
+        let turned = with_orientation(jpeg(600, 400), 6);
+        let s = sample(&turned, OptimizeSettings::default()).unwrap();
+        assert_eq!((s.before.width, s.before.height), (400, 600));
+        assert_eq!((s.after.width, s.after.height), (400, 600));
+    }
+
+    #[test]
+    fn says_when_there_is_nothing_to_compare() {
+        for data in [webp(400, 400), b"rusak".to_vec()] {
+            let failed = sample(&data, OptimizeSettings::default());
+            assert!(matches!(failed, Err(Failure::Says(_))));
+        }
+    }
+}

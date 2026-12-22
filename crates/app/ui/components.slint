@@ -23,6 +23,8 @@ export component Button inherits Rectangle {
     in property <image> trailing-icon;
     in property <bool> selected;
     in property <bool> bold;
+    // Marked by its surroundings instead of a fill.
+    in property <bool> bare;
     in property <string> label: text;
     in property <length> font-size: 14px;
     in property <color> text-color: !enabled ? Theme.text-muted
@@ -45,7 +47,7 @@ export component Button inherits Rectangle {
     border-color: Theme.border-strong;
     background: kind == ButtonKind.primary
         ? (!enabled ? Theme.surface-2 : touch.has-hover ? Theme.blue-hover : Theme.blue)
-        : root.selected ? Theme.surface-3
+        : root.selected && !root.bare ? Theme.surface-3
         : (!enabled ? transparent : touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : transparent);
 
     accessible-role: button;
@@ -274,6 +276,109 @@ export component ProgressBar inherits Rectangle {
     }
 }
 
+// One of a few; the chosen one is filled.
+export component Choice inherits HorizontalLayout {
+    in property <string> label;
+    in property <[string]> options;
+    in property <int> selected;
+    callback chosen(int);
+    accessible-role: groupbox;
+    accessible-label: root.label;
+    spacing: 4px;
+    alignment: start;
+    for option[index] in root.options: Button {
+        height: 32px;
+        text: option;
+        label: root.label + ": " + option;
+        selected: index == root.selected;
+        border-color: self.selected ? Theme.blue-text : Theme.border-strong;
+        clicked => { root.chosen(index); }
+    }
+}
+
+// Whole numbers; arrows move by one, Page Up and Page Down by ten.
+export component Slider inherits Rectangle {
+    in property <string> label;
+    in property <int> minimum;
+    in property <int> maximum: 100;
+    in property <int> value;
+    callback changed-to(int);
+
+    property <float> part: (root.value - root.minimum) / max(1, root.maximum - root.minimum);
+    function go(to: int) {
+        if clamp(to, root.minimum, root.maximum) != root.value {
+            root.changed-to(clamp(to, root.minimum, root.maximum));
+        }
+    }
+
+    height: 28px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.go(root.value + 1); }
+    accessible-action-decrement => { root.go(root.value - 1); }
+
+    Rectangle {
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.surface-3;
+        Rectangle {
+            x: 0px;
+            width: thumb.x + thumb.width / 2;
+            border-radius: 2px;
+            background: Theme.blue;
+        }
+    }
+    thumb := Rectangle {
+        x: (parent.width - self.width) * root.part;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: touch.has-hover || touch.pressed ? Theme.blue-text : Theme.text;
+        border-width: scope.has-focus ? 3px : 0px;
+        border-color: Theme.blue-text;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        function follow() {
+            root.go(root.minimum + round(clamp((self.mouse-x - 8px) / (self.width - 16px), 0, 1)
+                * (root.maximum - root.minimum)));
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                scope.focus();
+                self.follow();
+            }
+        }
+        moved => { self.follow(); }
+    }
+    scope := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.go(root.value - 1);
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.go(root.value + 1);
+                return accept;
+            }
+            if event.text == Key.PageDown {
+                root.go(root.value - 10);
+                return accept;
+            }
+            if event.text == Key.PageUp {
+                root.go(root.value + 10);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
 export component Surface inherits Rectangle {
     background: Theme.surface-1;
     border-color: Theme.border;
@@ -288,7 +393,7 @@ export component Label inherits Text {
 
 export component Muted inherits Text {
     color: Theme.text-muted;
-    font-size: 12px;
+    font-size: 13px;
     vertical-alignment: center;
 }
 

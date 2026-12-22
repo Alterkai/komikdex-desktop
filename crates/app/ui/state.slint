@@ -59,6 +59,12 @@ export struct MangaRow {
     ticked: bool,
 }
 
+export struct PresetRow {
+    name: string,
+    note: string,
+    gain: string,
+}
+
 export struct RecentRow {
     key: string,
     heading: string,
@@ -126,7 +132,7 @@ export global State {
     in property <bool> search-failed;
     in property <string> search-caption;
 
-    // 0 uploads, 1 backup, 2 smaller images.
+    // 0 uploads, 1 backup, 2 optimising.
     in-out property <int> page: 0;
     in property <string> upload-badge;
     in property <string> backup-badge;
@@ -162,6 +168,33 @@ export global State {
     in property <JobView> slim-job;
     in property <[RecentRow]> recent;
     in property <int> recent-count;
+
+    // What the settings dialog holds until it is saved.
+    in property <string> settings-summary;
+    // The ready-made choices, or every setting by itself.
+    in-out property <bool> opt-auto: true;
+    in property <[PresetRow]> opt-presets;
+    in property <int> opt-preset;
+    in property <string> estimate-note;
+    in-out property <int> opt-format;
+    in-out property <int> opt-quality: 82;
+    in property <int> opt-quality-min: 30;
+    in property <[string]> opt-grays;
+    in-out property <int> opt-gray;
+    in property <[string]> opt-widths;
+    in-out property <int> opt-width;
+    in property <[string]> opt-savings;
+    in-out property <int> opt-saving;
+
+    in property <bool> preview-shown;
+    in property <bool> preview-busy;
+    in property <bool> preview-ready;
+    in property <string> preview-page;
+    in property <string> preview-note;
+    in property <image> preview-before;
+    in property <string> preview-before-size;
+    in property <image> preview-after;
+    in property <string> preview-after-size;
 
     in property <string> confirm-title;
     in property <string> confirm-body;
@@ -212,6 +245,14 @@ export global Actions {
     callback toggle-failures(page: int);
     callback restore-backup(choose: bool);
     callback restore-images(key: string);
+
+    callback open-settings();
+    callback settings-edited();
+    callback set-auto(auto: bool);
+    callback choose-preset(index: int);
+    callback reset-settings();
+    callback save-settings();
+    callback preview-settings(another: bool);
 
     callback confirmed();
 }

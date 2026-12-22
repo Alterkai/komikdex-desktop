@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use komikdex_core::PageFailure;
 use komikdex_core::engine::{
-    Account, ChapterId, Command, Draft, Engine, GroupRef, Library, LibraryFailure, LibraryJob,
-    LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
-    OptimizedChapter, Problem, Queued, QueuedState, Snapshot,
+    Account, ChapterId, Command, Draft, Engine, Estimate, GroupRef, Library, LibraryFailure,
+    LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
+    OptimizeSettings, OptimizedChapter, Problem, Queued, QueuedState, Sample, SampleSide, Snapshot,
 };
 
 const TICK: Duration = Duration::from_millis(120);
@@ -204,13 +204,48 @@ fn sample_library() -> Library {
     }
 }
 
+/// Screentone, line art and noise, with some of it gone afterwards.
+fn sample(settings: OptimizeSettings) -> Sample {
+    let (crop_width, crop_height) = (320, 400);
+    let side = |bytes, step: u32| SampleSide {
+        bytes,
+        width: 1600,
+        height: 2400,
+        crop_width,
+        crop_height,
+        crop: (0..crop_width * crop_height)
+            .flat_map(|i| {
+                let (x, y) = (i % crop_width, i / crop_width);
+                let dot = (x % 6).abs_diff(3) + (y % 6).abs_diff(3) < 3 && (x + y) % 300 < 150;
+                let line = x.abs_diff(y * 3 / 4) < 3 || x.abs_diff(300 - y / 2) < 2;
+                let shade = 235 - (y / 8 + (x * 7 + y * 13) % 11) / step * step;
+                [if line {
+                    20
+                } else if dot {
+                    90
+                } else {
+                    shade as u8
+                }; 3]
+            })
+            .collect(),
+    };
+    Sample {
+        page: "Frieren: Beyond Journey's End chapter 117, halaman 9".into(),
+        settings,
+        before: side(1_310_000, 1),
+        after: side(338_000, 6),
+        replaces: true,
+        slices: 1,
+    }
+}
+
 fn library_job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
     LibraryJob {
         kind,
         state,
         chapters_done: 4,
         chapters_total: 17,
-        current: "Dungeon Meshi · Chapter 41".into(),
+        current: "Dungeon Meshi chapter 41".into(),
         pages_done: 171,
         pages_total: 646,
         bytes: 1_288_490_189,
@@ -260,11 +295,11 @@ fn library_scene(name: &str) -> Library {
             job.chapters_done = 15;
             job.failures = vec![
                 LibraryFailure {
-                    chapter: "Blue Lock · Chapter 12".into(),
+                    chapter: "Blue Lock chapter 12".into(),
                     message: "Ada halaman yang tidak bisa diunduh.".into(),
                 },
                 LibraryFailure {
-                    chapter: "Dungeon Meshi · Chapter 7".into(),
+                    chapter: "Dungeon Meshi chapter 7".into(),
                     message: "Ruang di komputer tidak cukup.".into(),
                 },
             ];
@@ -572,6 +607,26 @@ impl Demo {
                     LibraryJobKind::Optimize,
                     LibraryJobState::Running,
                 ));
+            }
+            Command::SetOptimizeSettings(settings) => snapshot.library.settings = settings,
+            Command::PreviewOptimize { settings, .. } => {
+                snapshot.library.preview.sample = Some(Arc::new(sample(settings)));
+            }
+            Command::EstimateOptimize { mangas, tries } => {
+                let heavy = |m: &&LibraryManga| mangas.contains(&m.id);
+                let library = &mut snapshot.library;
+                let pages = library.mangas.iter().filter(heavy);
+                let heavy_pages = pages.map(|m| m.heavy_pages).sum::<usize>();
+                let before = heavy_pages as u64 * 1_310_000;
+                library.estimate = Estimate {
+                    after: vec![before * 17 / 100, before * 29 / 100, before * 46 / 100],
+                    mangas,
+                    tries,
+                    heavy_pages,
+                    sampled: 6,
+                    before,
+                    ..Default::default()
+                };
             }
             Command::StopLibraryJob => {
                 if let Some(job) = &mut snapshot.library.job {

@@ -500,7 +500,7 @@ impl Uploader<'_> {
             Waited::Gone => {
                 run.store.reset_uploads(&run.id)?;
                 Err(Error::JobFailed {
-                    message: "Server tidak menemukan proses upload-nya.".into(),
+                    message: "Situs tidak menemukan proses unggahannya.".into(),
                     pages: Vec::new(),
                 })
             }

@@ -1,14 +1,15 @@
-//! The backup page and the smaller-images page: from the engine's [`Library`]
+//! The backup page and the optimising page: from the engine's [`Library`]
 //! to rows and words. Pure, like [`crate::view`].
 
 use std::collections::HashSet;
 
 use komikdex_core::engine::{
-    Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizedChapter,
+    Estimate, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizeFormat,
+    OptimizeSettings, OptimizedChapter, SampleSide,
 };
 
 use crate::view::size_words;
-use crate::{JobView, LibraryState, MangaRow, RecentRow};
+use crate::{JobView, LibraryState, MangaRow, PresetRow, RecentRow};
 
 pub const BACKUP: i32 = 1;
 pub const SLIM: i32 = 2;
@@ -90,7 +91,7 @@ pub struct PageView {
     pub hint: &'static str,
     /// Backup: "120 dari 134 chapter sudah tersimpan".
     pub summary: String,
-    /// Smaller images: "56 manga sudah ringan".
+    /// Smaller images: "56 manga lain tidak punya …".
     pub light: String,
     /// What the main button starts.
     pub start: Vec<String>,
@@ -174,21 +175,21 @@ pub fn slim(library: &Library, choices: &Choices) -> PageView {
         .collect();
     mangas.sort_by_key(|manga| std::cmp::Reverse(manga.heavy_pages));
     fill_rows(&mut view, SLIM, &mangas, choices, |manga| {
-        format!("{} gambar bisa diperkecil", manga.heavy_pages)
+        format!("{} gambar JPG/PNG", manga.heavy_pages)
     });
 
-    view.button = "Perkecil gambar".into();
+    view.button = "Optimalkan gambar".into();
     if mangas.is_empty() {
         view.empty = if library.mangas.is_empty() {
             "Belum ada chapter di situs."
         } else {
-            "Semua gambar sudah ringan."
+            "Semua gambar sudah WebP atau sudah pernah dicoba."
         };
         return view;
     }
     let light = library.mangas.len() - mangas.len();
     if light > 0 {
-        view.light = format!("{light} manga sudah ringan");
+        view.light = format!("{light} manga lain tidak punya gambar yang perlu dioptimalkan");
     }
     for manga in &mangas {
         if choices.is_ticked(SLIM, &manga.id) {
@@ -197,11 +198,161 @@ pub fn slim(library: &Library, choices: &Choices) -> PageView {
         }
     }
     if view.images > 0 {
-        view.button = format!("Perkecil {} gambar", view.images);
+        view.button = format!("Optimalkan {} gambar", view.images);
     } else {
-        view.hint = "Centang dulu manga yang mau diperkecil.";
+        view.hint = "Centang dulu manga yang mau dioptimalkan.";
     }
     view
+}
+
+/// The widths offered in the settings; 0 is the website's own limit.
+pub const WIDTHS: [u32; 4] = [0, 2000, 1600, 1200];
+pub const SAVINGS: [u8; 3] = [10, 25, 40];
+/// Shades of gray offered for black and white pages; 0 leaves them alone.
+pub const GRAYS: [u16; 5] = [0, 256, 32, 16, 8];
+
+/// The ready-made choices, from the smallest files to the best pictures.
+pub const PRESETS: [(&str, OptimizeSettings); 3] = [
+    (
+        "Agresif",
+        OptimizeSettings {
+            format: OptimizeFormat::Webp,
+            quality: 65,
+            grays: 16,
+            max_width: 1600,
+            min_saving: 10,
+        },
+    ),
+    (
+        "Seimbang",
+        OptimizeSettings {
+            format: OptimizeFormat::Webp,
+            quality: 82,
+            grays: 32,
+            max_width: 0,
+            min_saving: 25,
+        },
+    ),
+    (
+        "Kualitas",
+        OptimizeSettings {
+            format: OptimizeFormat::Webp,
+            quality: 90,
+            grays: 0,
+            max_width: 0,
+            min_saving: 25,
+        },
+    ),
+];
+
+pub fn preset_of(settings: &OptimizeSettings) -> Option<usize> {
+    PRESETS.iter().position(|(_, preset)| preset == settings)
+}
+
+/// What each preset would leave, such as "Hemat sekitar 72%, 1,1 GB jadi 310 MB".
+pub fn preset_rows(estimate: &Estimate) -> Vec<PresetRow> {
+    let notes = [
+        "File paling kecil, lebar maksimal 1600 px",
+        "File kecil, bedanya hampir tidak kelihatan",
+        "Paling dekat dengan aslinya",
+    ];
+    let row = |(i, note): (usize, &str)| {
+        let gain = match estimate.after.get(i) {
+            _ if estimate.busy => "Menghitung…".into(),
+            None => String::new(),
+            Some(&after) => {
+                let saved = estimate.before.saturating_sub(after);
+                match saved * 100 / estimate.before.max(1) {
+                    0 => "Hampir tidak hemat".into(),
+                    percent => format!(
+                        "Hemat sekitar {percent}%, {} jadi {}",
+                        size_words(estimate.before),
+                        size_words(after)
+                    ),
+                }
+            }
+        };
+        PresetRow {
+            name: PRESETS[i].0.into(),
+            note: note.into(),
+            gain: gain.into(),
+        }
+    };
+    notes.into_iter().enumerate().map(row).collect()
+}
+
+/// What the estimate is about, or why there is none.
+pub fn estimate_words(library: &Library) -> String {
+    let estimate = &library.estimate;
+    if let Some(error) = &estimate.error {
+        return format!("Perkiraannya belum ada. {error}");
+    }
+    let what = match &estimate.mangas[..] {
+        [] => return String::new(),
+        [id] => match library.mangas.iter().find(|m| &m.id == id) {
+            Some(manga) => manga.title.clone(),
+            None => return String::new(),
+        },
+        many => format!("{} manga", many.len()),
+    };
+    let pages = estimate.heavy_pages;
+    if estimate.busy {
+        return format!("Menghitung perkiraan untuk {what} ({pages} gambar).");
+    }
+    format!(
+        "Perkiraan untuk {what} ({pages} gambar), dihitung dari {} halaman contoh.",
+        estimate.sampled
+    )
+}
+
+pub fn grays_words(grays: u16) -> String {
+    match grays {
+        0 => "Asli".into(),
+        grays => grays.to_string(),
+    }
+}
+
+pub fn width_words(width: u32) -> String {
+    match width {
+        0 => "Asli".into(),
+        width => format!("{width} px"),
+    }
+}
+
+/// Such as "WebP kualitas 82, lebar asli".
+pub fn settings_words(settings: &OptimizeSettings) -> String {
+    let mut words = String::new();
+    if let Some(preset) = preset_of(settings) {
+        words += &format!("{}: ", PRESETS[preset].0);
+    }
+    words += &match settings.format {
+        OptimizeFormat::Webp => format!("WebP kualitas {}", settings.quality),
+        OptimizeFormat::WebpLossless if settings.quality == 100 => "WebP lossless".into(),
+        OptimizeFormat::WebpLossless => {
+            format!("WebP lossless, detail warna {}%", settings.quality)
+        }
+    };
+    words += &match settings.max_width {
+        0 => ", lebar asli".to_string(),
+        width => format!(", lebar maksimum {width} px"),
+    };
+    if settings.grays > 0 {
+        words += &format!(", hitam putih {} warna", settings.grays);
+    }
+    words + &format!(", ganti kalau hemat minimal {}%", settings.min_saving)
+}
+
+/// The size of one side of a sample. `before` is the size it is compared with.
+pub fn side_words(side: &SampleSide, before: Option<u64>) -> String {
+    let size = size_words(side.bytes);
+    let gain = match before {
+        None => String::new(),
+        Some(before) if side.bytes <= before => {
+            format!(", hemat {}%", (before - side.bytes) * 100 / before.max(1))
+        }
+        Some(_) => ", malah lebih besar".into(),
+    };
+    format!("{size}{gain}\n{} × {} px", side.width, side.height)
 }
 
 pub fn running(job: &LibraryJob) -> bool {
@@ -227,7 +378,7 @@ pub fn progress(job: &LibraryJob) -> f32 {
 pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
     let (doing, done_word) = match job.kind {
         LibraryJobKind::Backup => ("Menyimpan", "tersimpan"),
-        LibraryJobKind::Optimize => ("Memperkecil", "diperkecil"),
+        LibraryJobKind::Optimize => ("Mengoptimalkan", "dioptimalkan"),
     };
     let running = running(job);
     // Right whether or not the engine counts failed chapters as done.
@@ -259,8 +410,9 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
     if job.bytes > 0 {
         let size = size_words(job.bytes);
         amount.push(match job.kind {
-            LibraryJobKind::Backup => format!("Sudah disalin {size}"),
-            LibraryJobKind::Optimize => format!("Sudah menghemat {size}"),
+            LibraryJobKind::Backup => format!("{size} disalin"),
+            LibraryJobKind::Optimize if amount.is_empty() => format!("Hemat {size}"),
+            LibraryJobKind::Optimize => format!("hemat {size}"),
         });
     }
     let failed = match job.failures.len() {
@@ -283,7 +435,7 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
         title: title.into(),
         current: current.into(),
         waiting: waiting.into(),
-        amount: amount.join(" · ").into(),
+        amount: amount.join(", ").into(),
         progress: progress(job),
         can_retry: can_retry && !running && !job.failures.is_empty(),
         expanded: expanded && !job.failures.is_empty(),
@@ -339,10 +491,10 @@ pub fn recent(chapters: &[OptimizedChapter], now: u64) -> Vec<RecentRow> {
             };
             RecentRow {
                 key: chapter.id.as_str().into(),
-                heading: format!("{} · Chapter {}", chapter.manga, chapter.number).into(),
+                heading: chapter.manga.as_str().into(),
                 sub: format!(
-                    "{} halaman · hemat {}",
-                    chapter.pages,
+                    "Chapter {}, hemat {}",
+                    chapter.number,
                     size_words(chapter.saved)
                 )
                 .into(),
@@ -380,7 +532,7 @@ pub fn at_work(library: &Library) -> Option<&'static str> {
     match &library.job {
         Some(job) if running(job) => Some(match job.kind {
             LibraryJobKind::Backup => "cadangan yang sedang disimpan",
-            LibraryJobKind::Optimize => "gambar yang sedang diperkecil",
+            LibraryJobKind::Optimize => "gambar yang sedang dioptimalkan",
         }),
         _ if library.optimized.iter().any(|c| c.restoring) => {
             Some("gambar lama yang sedang dikembalikan")

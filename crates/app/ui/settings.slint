@@ -1,0 +1,290 @@
+import { Theme } from "theme.slint";
+import { State, Actions } from "state.slint";
+import { Button, ButtonKind, Choice, Slider, Muted, Label } from "components.slint";
+import { Dialog } from "dialogs.slint";
+
+component Side inherits VerticalLayout {
+    in property <string> name;
+    in property <image> picture;
+    in property <string> size;
+    spacing: 4px;
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 180px;
+        background: Theme.canvas;
+        border-width: 1px;
+        border-color: Theme.border;
+        clip: true;
+        // At its own size: scaling would hide what the settings do.
+        if root.picture.width > 0: Image {
+            source: root.picture;
+            accessible-role: image;
+            accessible-label: root.name + ", " + root.size;
+        }
+    }
+    Label {
+        text: root.name;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    Muted {
+        text: root.size;
+        wrap: word-wrap;
+        min-height: 34px;
+        vertical-alignment: top;
+    }
+}
+
+component Row inherits VerticalLayout {
+    in property <string> name;
+    in property <string> note;
+    spacing: 4px;
+    Label {
+        text: root.name;
+        font-weight: 600;
+    }
+    @children
+    if root.note != "": Muted {
+        text: root.note;
+        wrap: word-wrap;
+    }
+}
+
+component Preset inherits Rectangle {
+    in property <string> name;
+    in property <string> note;
+    in property <string> gain;
+    in property <bool> selected;
+    callback clicked;
+    height: texts.preferred-height;
+    Button {
+        width: 100%;
+        height: 100%;
+        label: root.name + ", " + root.note + ", " + root.gain;
+        selected: root.selected;
+        border-color: self.selected ? Theme.blue-text : Theme.border-strong;
+        clicked => { root.clicked(); }
+    }
+    texts := VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        Label {
+            text: root.name;
+            font-weight: 600;
+            accessible-role: none;
+        }
+        Muted {
+            text: root.note;
+            accessible-role: none;
+        }
+        Label {
+            text: root.gain;
+            font-size: 13px;
+            accessible-role: none;
+        }
+    }
+}
+
+export component SettingsDialog inherits Dialog {
+    name: "Pengaturan optimasi";
+    card-width: 828px;
+    HorizontalLayout {
+        Label {
+            text: "Pengaturan optimasi";
+            font-size: 18px;
+            font-weight: 700;
+            horizontal-stretch: 1;
+        }
+        Choice {
+            label: "Cara mengatur";
+            options: ["Otomatis", "Atur sendiri"];
+            selected: State.opt-auto ? 0 : 1;
+            chosen(i) => { Actions.set-auto(i == 0); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 24px;
+        if State.opt-auto: VerticalLayout {
+            width: 340px;
+            spacing: 8px;
+            alignment: start;
+            for preset[index] in State.opt-presets: Preset {
+                name: preset.name;
+                note: preset.note;
+                gain: preset.gain;
+                selected: index == State.opt-preset;
+                clicked => { Actions.choose-preset(index); }
+            }
+            Muted {
+                text: State.estimate-note;
+                wrap: word-wrap;
+                // Two lines, so that nothing moves when the answer comes.
+                min-height: 34px;
+            }
+            Muted {
+                text: "Gambar panjang seperti manhwa otomatis dipotong, sama seperti saat mengunggah di situs.";
+                wrap: word-wrap;
+            }
+        }
+        if !State.opt-auto: VerticalLayout {
+            width: 340px;
+            spacing: 12px;
+            alignment: start;
+            Row {
+                name: "Format";
+                Choice {
+                    label: "Format";
+                    options: ["WebP", "WebP lossless"];
+                    selected: State.opt-format;
+                    chosen(i) => {
+                        State.opt-format = i;
+                        Actions.settings-edited();
+                    }
+                }
+            }
+            Row {
+                name: State.opt-format == 0 ? "Kualitas: " + State.opt-quality
+                    : "Detail warna: " + State.opt-quality + "%";
+                note: State.opt-format == 0 ? "Di bawah 60 biasanya mulai kelihatan buram."
+                    : State.opt-quality == 100 ? "Setiap piksel sama persis dengan aslinya."
+                    : "Warna yang mirip dibulatkan supaya filenya lebih kecil.";
+                Slider {
+                    label: State.opt-format == 0 ? "Kualitas" : "Detail warna";
+                    minimum: State.opt-quality-min;
+                    maximum: 100;
+                    value: State.opt-quality;
+                    changed-to(v) => {
+                        State.opt-quality = v;
+                        Actions.settings-edited();
+                    }
+                }
+            }
+            Row {
+                name: "Jumlah warna halaman hitam putih";
+                note: State.opt-gray < 2 ? "Halaman berwarna tidak diubah."
+                    : "Gradasi halus bisa terlihat bergaris.";
+                Choice {
+                    label: "Jumlah warna halaman hitam putih";
+                    options: State.opt-grays;
+                    selected: State.opt-gray;
+                    chosen(i) => {
+                        State.opt-gray = i;
+                        Actions.settings-edited();
+                    }
+                }
+            }
+            Row {
+                name: "Lebar maksimum";
+                Choice {
+                    label: "Lebar maksimum";
+                    options: State.opt-widths;
+                    selected: State.opt-width;
+                    chosen(i) => {
+                        State.opt-width = i;
+                        Actions.settings-edited();
+                    }
+                }
+            }
+            Row {
+                name: "Ganti gambar kalau hemat minimal";
+                Choice {
+                    label: "Hemat minimal";
+                    options: State.opt-savings;
+                    selected: State.opt-saving;
+                    chosen(i) => {
+                        State.opt-saving = i;
+                        Actions.settings-edited();
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if State.preview-shown: Button {
+                    text: "Halaman lain";
+                    kind: ButtonKind.ghost;
+                    enabled: !State.preview-busy;
+                    clicked => { Actions.preview-settings(true); }
+                }
+                Button {
+                    text: State.preview-busy ? "Mencoba…" : State.preview-shown ? "Coba lagi" : "Coba di satu halaman";
+                    enabled: !State.preview-busy && State.preview-ready;
+                    clicked => { Actions.preview-settings(false); }
+                }
+            }
+            if State.preview-shown: Label {
+                text: State.preview-page;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+            if !State.preview-shown: Rectangle {
+                vertical-stretch: 1;
+                min-height: 220px;
+                background: Theme.canvas;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: 24px;
+                    alignment: center;
+                    Label {
+                        text: State.preview-note;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if State.preview-shown: HorizontalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                Side {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    name: "Sebelum";
+                    picture: State.preview-before;
+                    size: State.preview-before-size;
+                }
+                Side {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    name: "Sesudah";
+                    picture: State.preview-after;
+                    size: State.preview-after-size;
+                }
+            }
+            if State.preview-shown && State.preview-note != "": Label {
+                text: State.preview-note;
+                font-size: 13px;
+                color: Theme.warning;
+                wrap: word-wrap;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: "Kembali ke bawaan";
+            kind: ButtonKind.ghost;
+            clicked => { Actions.reset-settings(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "Batal";
+            clicked => { root.dismissed(); }
+            init => { self.take-focus(); }
+        }
+        Button {
+            text: "Simpan";
+            kind: ButtonKind.primary;
+            clicked => {
+                Actions.save-settings();
+                root.dismissed();
+            }
+        }
+    }
+}

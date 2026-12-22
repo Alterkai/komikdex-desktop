@@ -8,11 +8,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::engine::OptimizedChapter;
+use crate::engine::{OptimizeFormat, OptimizeSettings, OptimizedChapter};
 use crate::error::Result;
 
 const BACKUP_FOLDER: &str = "backup_folder";
 const RULES_VERSION: &str = "rules_version";
+const OPTIMIZE: &str = "optimize";
 
 pub(crate) struct LibraryStore(Mutex<Connection>);
 
@@ -20,6 +21,37 @@ pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// The settings as text, such as "webp 82 0 0 25".
+fn settings_text(s: &OptimizeSettings) -> String {
+    let format = match s.format {
+        OptimizeFormat::Webp => "webp",
+        OptimizeFormat::WebpLossless => "lossless",
+    };
+    let (quality, grays, max_width) = (s.quality, s.grays, s.max_width);
+    format!("{format} {quality} {grays} {max_width} {}", s.min_saving)
+}
+
+fn parse_settings(text: &str) -> Option<OptimizeSettings> {
+    let mut parts = text.split(' ');
+    Some(OptimizeSettings {
+        format: match parts.next()? {
+            "webp" => OptimizeFormat::Webp,
+            "lossless" => OptimizeFormat::WebpLossless,
+            _ => return None,
+        },
+        quality: parts.next()?.parse().ok()?,
+        grays: parts.next()?.parse().ok()?,
+        max_width: parts.next()?.parse().ok()?,
+        min_saving: parts.next()?.parse().ok()?,
+    })
+}
+
+/// What a page that was not worth it was tried under. "cut" sets it apart from
+/// the first version, which gave up on some long strips.
+pub(crate) fn tried_under(rules: &str, settings: &OptimizeSettings) -> String {
+    format!("{rules} cut {}", settings_text(settings))
 }
 
 /// A page not to convert (again): not worth it, or put back by the person.
@@ -88,6 +120,15 @@ impl LibraryStore {
 
     pub fn set_rules_version(&self, version: &str) -> Result<()> {
         self.set_setting(RULES_VERSION, version)
+    }
+
+    pub fn optimize_settings(&self) -> Result<OptimizeSettings> {
+        let text = self.setting(OPTIMIZE)?.unwrap_or_default();
+        Ok(parse_settings(&text).unwrap_or_default())
+    }
+
+    pub fn set_optimize_settings(&self, settings: &OptimizeSettings) -> Result<()> {
+        self.set_setting(OPTIMIZE, &settings_text(settings))
     }
 
     pub fn skip(&self, skip: &Skip<'_>) -> Result<()> {
@@ -238,5 +279,37 @@ impl LibraryStore {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_being_written_down() {
+        let settings = OptimizeSettings {
+            format: OptimizeFormat::WebpLossless,
+            quality: 60,
+            grays: 16,
+            max_width: 1600,
+            min_saving: 10,
+        };
+        assert_eq!(parse_settings(&settings_text(&settings)), Some(settings));
+        assert_eq!(parse_settings("avif 1 0 0 1"), None);
+        assert_eq!(parse_settings(""), None);
+    }
+
+    #[test]
+    fn pages_are_tried_again_under_other_settings() {
+        let settings = OptimizeSettings::default();
+        let tried = tried_under("v1", &settings);
+        assert_ne!(tried, tried_under("v2", &settings));
+        assert_ne!(tried, "v1", "the first version did not cut strips");
+        let other = OptimizeSettings {
+            quality: 60,
+            ..settings
+        };
+        assert_ne!(tried_under("v1", &other), tried);
     }
 }

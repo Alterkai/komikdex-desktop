@@ -11,13 +11,15 @@ use crate::api::{LibraryData, Restored};
 use crate::engine::actor::{Actor, Msg as ActorMsg};
 use crate::engine::scan::{self, Scanned};
 use crate::engine::{
-    Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
-    OptimizedChapter,
+    Estimate, Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
+    OptimizeSettings, OptimizedChapter, Preview,
 };
 use crate::error::{Error, Result};
+use crate::library::estimate::{self, Measured};
 use crate::library::optimize::Optimize;
+use crate::library::preview::{self, Failure};
 use crate::library::restore::{self, Plan};
-use crate::library::store::{LibraryStore, Skip};
+use crate::library::store::{LibraryStore, Skip, tried_under};
 use crate::library::{self, Job, Report, Reporter, backup, index, manifest};
 
 const UNSUPPORTED: &str = "Situsnya belum mendukung fitur ini. Coba lagi nanti.";
@@ -33,6 +35,8 @@ pub(super) enum Msg {
     Restored(u64, Result<Option<Scanned>>),
     ImagesRestored(u64, String, Result<Restored>),
     MangaGone(String),
+    Previewed(u64, preview::Outcome),
+    Estimated(u64, std::result::Result<Measured, Failure>),
 }
 
 struct Active {
@@ -58,6 +62,13 @@ pub(super) struct LibraryState {
     /// The task of a job, until it has ended.
     active: Option<Active>,
     jobs: u64,
+    settings: OptimizeSettings,
+    preview: Preview,
+    /// Only the newest preview counts; the others are cancelled.
+    previews: (u64, CancellationToken),
+    estimate: Estimate,
+    /// As for previews.
+    estimates: (u64, CancellationToken),
 }
 
 impl LibraryState {
@@ -65,6 +76,7 @@ impl LibraryState {
         let store = LibraryStore::open(data_dir)?;
         let folder = store.backup_folder()?;
         let optimized = store.optimized()?;
+        let settings = store.optimize_settings()?;
         Ok(Self {
             store,
             wanted: false,
@@ -80,6 +92,11 @@ impl LibraryState {
             job: None,
             active: None,
             jobs: 0,
+            settings,
+            preview: Preview::default(),
+            previews: (0, CancellationToken::new()),
+            estimate: Estimate::default(),
+            estimates: (0, CancellationToken::new()),
         })
     }
 }
@@ -129,6 +146,9 @@ impl Actor {
             error: state.error.clone(),
             mangas: state.mangas.clone(),
             can_optimize: state.data.as_ref().is_some_and(|d| d.can_optimize),
+            settings: state.settings,
+            preview: state.preview.clone(),
+            estimate: state.estimate.clone(),
             backup_folder: state.folder.clone(),
             job: state.job.clone(),
             optimized,
@@ -147,7 +167,8 @@ impl Actor {
             return;
         };
         let rules = state.store.rules_version().unwrap_or_default();
-        let skipped = state.store.skip_counts(&rules).unwrap_or_default();
+        let tried = tried_under(&rules, &state.settings);
+        let skipped = state.store.skip_counts(&tried).unwrap_or_default();
         let mut mangas: Vec<LibraryManga> = data
             .mangas
             .iter()
@@ -307,7 +328,9 @@ impl Actor {
         let Some((id, job)) = self.new_job(LibraryJobKind::Optimize) else {
             return;
         };
+        self.forget_estimate();
         let (data_dir, options) = (self.data_dir.clone(), self.options.clone());
+        let settings = self.library.settings;
         let uploading = self.uploading.subscribe();
         self.spawn_job(id, async move {
             let optimize = Optimize {
@@ -315,10 +338,151 @@ impl Actor {
                 store: LibraryStore::open(&data_dir)?,
                 data_dir,
                 options,
+                settings,
                 uploading,
             };
             optimize.run(&mangas).await
         });
+    }
+
+    pub fn set_optimize_settings(&mut self, settings: OptimizeSettings) {
+        let optimizing = self.library_busy()
+            && self
+                .library
+                .job
+                .as_ref()
+                .is_some_and(|j| j.kind == LibraryJobKind::Optimize);
+        if optimizing || settings == self.library.settings {
+            return;
+        }
+        if let Err(error) = self.library.store.set_optimize_settings(&settings) {
+            self.notice = Some(error.message());
+        }
+        self.library.settings = settings;
+        // Pages that were not worth it before may be now.
+        self.recount();
+    }
+
+    pub fn preview_optimize(
+        &mut self,
+        mangas: Vec<String>,
+        settings: OptimizeSettings,
+        nth: usize,
+    ) {
+        let state = &mut self.library;
+        let Some(data) = &state.data else { return };
+        let chapters = data
+            .chapters
+            .iter()
+            .filter(|c| c.heavy_pages > 0 && mangas.contains(&c.manga_id))
+            .map(|c| {
+                let manga = data.mangas.iter().find(|m| m.id == c.manga_id);
+                let title = manga.map_or(&c.manga_id, |m| &m.title);
+                (title.clone(), c.clone())
+            })
+            .collect();
+        state.previews.1.cancel();
+        let id = state.previews.0 + 1;
+        let cancel = CancellationToken::new();
+        state.previews = (id, cancel.clone());
+        state.preview.busy = true;
+        state.preview.error = None;
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let work = self.data_dir.join(format!("preview-{id}"));
+        tokio::spawn(async move {
+            let made = preview::run(&api, chapters, settings, nth, &work, cancel).await;
+            let _ = std::fs::remove_dir_all(&work);
+            let _ = tx.send(ActorMsg::Library(Msg::Previewed(id, made.map(Arc::new))));
+        });
+    }
+
+    fn previewed(&mut self, id: u64, made: preview::Outcome) {
+        if id != self.library.previews.0 {
+            return;
+        }
+        let preview = &mut self.library.preview;
+        preview.busy = false;
+        match made {
+            Ok(sample) => preview.sample = Some(sample),
+            Err(Failure::Error(error @ (Error::SignedOut | Error::NotSignedIn))) => {
+                self.end_session(Some(error.message()));
+            }
+            Err(failure) => {
+                preview.sample = None;
+                preview.error = Some(match failure {
+                    Failure::Says(words) => words.into(),
+                    Failure::Error(error) => library::message(&error),
+                });
+            }
+        }
+    }
+
+    pub fn estimate_optimize(&mut self, mangas: Vec<String>, tries: Vec<OptimizeSettings>) {
+        let state = &mut self.library;
+        let Some(data) = &state.data else { return };
+        let chapters: Vec<_> = data
+            .chapters
+            .iter()
+            .filter(|c| c.heavy_pages > 0 && mangas.contains(&c.manga_id))
+            .cloned()
+            .collect();
+        let heavy_pages = chapters.iter().map(|c| c.heavy_pages).sum();
+        let known = &state.estimate;
+        let same = known.mangas == mangas
+            && known.tries == tries
+            && known.heavy_pages == heavy_pages
+            && (known.busy || known.sampled > 0);
+        if same {
+            return;
+        }
+        self.forget_estimate();
+        let state = &mut self.library;
+        state.estimate = Estimate {
+            mangas,
+            tries: tries.clone(),
+            heavy_pages,
+            busy: true,
+            ..Default::default()
+        };
+        let (id, cancel) = state.estimates.clone();
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let work = self.data_dir.join(format!("estimate-{id}"));
+        tokio::spawn(async move {
+            let made = estimate::run(&api, chapters, tries, &work, cancel).await;
+            let _ = std::fs::remove_dir_all(&work);
+            let _ = tx.send(ActorMsg::Library(Msg::Estimated(id, made)));
+        });
+    }
+
+    fn forget_estimate(&mut self) {
+        let state = &mut self.library;
+        state.estimates.1.cancel();
+        state.estimates = (state.estimates.0 + 1, CancellationToken::new());
+        state.estimate = Estimate::default();
+    }
+
+    fn estimated(&mut self, id: u64, made: std::result::Result<Measured, Failure>) {
+        if id != self.library.estimates.0 {
+            return;
+        }
+        let estimate = &mut self.library.estimate;
+        estimate.busy = false;
+        match made {
+            Ok(measured) => {
+                let all = |bytes: u64| {
+                    (u128::from(bytes) * estimate.heavy_pages as u128 / measured.pages as u128)
+                        as u64
+                };
+                estimate.sampled = measured.pages;
+                estimate.before = all(measured.before);
+                estimate.after = measured.after.into_iter().map(all).collect();
+            }
+            Err(Failure::Error(error @ (Error::SignedOut | Error::NotSignedIn))) => {
+                self.end_session(Some(error.message()));
+            }
+            Err(Failure::Says(words)) => estimate.error = Some(words.into()),
+            Err(Failure::Error(error)) => estimate.error = Some(library::message(&error)),
+        }
     }
 
     pub fn stop_library_job(&mut self) {
@@ -335,6 +499,11 @@ impl Actor {
         state.data = None;
         state.error = None;
         state.job = None;
+        state.previews.0 += 1;
+        state.previews.1.cancel();
+        state.preview = Preview::default();
+        self.forget_estimate();
+        let state = &mut self.library;
         state.mangas.clear();
         state.restoring.clear();
     }
@@ -612,6 +781,8 @@ impl Actor {
                 self.images_restored(session, chapter, result);
             }
             Msg::MangaGone(id) => self.manga_gone(&id),
+            Msg::Previewed(id, made) => self.previewed(id, made),
+            Msg::Estimated(id, made) => self.estimated(id, made),
         }
     }
 }

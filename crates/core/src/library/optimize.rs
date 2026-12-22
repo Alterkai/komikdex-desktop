@@ -1,5 +1,5 @@
 //! Replaces heavy JPEG and PNG pages on the website with smaller WebP ones of
-//! the same picture.
+//! the same picture. Long strips are cut into pages the way uploads are.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
@@ -13,15 +13,17 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{ChapterPages, LibraryChapter, ReplaceOutcome, Replacement};
-use crate::engine::is_offline;
+use crate::engine::{OptimizeFormat, OptimizeSettings, is_offline};
 use crate::error::{Error, Result};
-use crate::library::store::{LibraryStore, Skip, now};
+use crate::library::store::{LibraryStore, Skip, now, tried_under};
 use crate::library::{Failed, Job, Report, label, time};
-use crate::process::{self, Budget, ProcessOptions};
-use crate::rules::{ImageRules, WEBP};
+use crate::process::{self, Budget, Layout, ProcessOptions};
+use crate::rules::{ImageRules, SliceRect, WEBP, compute_slice_rects};
 use crate::secret::Secret;
 
 const BATCH: usize = 50;
+/// Files the website takes in one replacement.
+const MAX_FILES: usize = 200;
 const PARALLEL: usize = 4;
 /// Times a chapter is redone because someone else changed its pages.
 const CONFLICTS: usize = 2;
@@ -34,11 +36,12 @@ pub(crate) struct Optimize<'a> {
     pub store: LibraryStore,
     pub data_dir: PathBuf,
     pub options: ProcessOptions,
+    pub settings: OptimizeSettings,
     /// True while chapters are being uploaded; they come first.
     pub uploading: watch::Receiver<bool>,
 }
 
-fn is_heavy(entry: &str) -> bool {
+pub(super) fn is_heavy(entry: &str) -> bool {
     let entry = entry.to_ascii_lowercase();
     [".jpg", ".jpeg", ".png"]
         .iter()
@@ -63,16 +66,111 @@ fn is_animated_png(data: &[u8]) -> bool {
 
 #[derive(Debug)]
 pub(crate) enum Converted {
-    Smaller(Vec<u8>),
+    /// One file, or the slices of a long strip from top to bottom.
+    Smaller(Vec<Vec<u8>>),
     /// Too little to gain, or impossible without changing the page.
     NotWorth,
     Unreadable,
 }
 
-/// The same picture as WebP, never sliced and only scaled when wider than allowed.
+/// Whether the website may and should get `files` for one of `before` bytes.
+/// Cutting a strip is a gain of its own, so then any saving will do.
+pub(super) fn is_worth(
+    before: usize,
+    files: &[Vec<u8>],
+    rules: &ImageRules,
+    settings: &OptimizeSettings,
+) -> bool {
+    let kept = match files.len() {
+        1 => 100 - u64::from(settings.min_saving.min(99)),
+        _ => 100,
+    };
+    let after: usize = files.iter().map(Vec::len).sum();
+    after < before
+        && after as u64 * 100 <= before as u64 * kept
+        && files
+            .iter()
+            .all(|f| f.len() as u64 <= rules.max_bytes.compressed)
+}
+
+/// Takes the colour out of a page that has next to none, such as a scan with a
+/// faint tint. A small coloured mark is enough to leave a page alone. Returns
+/// whether the page is gray now.
+fn remove_tint(pixels: &mut [u8], channels: usize) -> bool {
+    const TINT: u8 = 32;
+    let colored = pixels
+        .chunks_exact(channels)
+        .filter(|p| {
+            let (low, high) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+            high - low > TINT
+        })
+        .count();
+    if colored * channels * 10_000 > pixels.len() {
+        return false;
+    }
+    for p in pixels.chunks_exact_mut(channels) {
+        let [r, g, b] = [p[0], p[1], p[2]].map(u32::from);
+        let gray = ((299 * r + 587 * g + 114 * b + 500) / 1000) as u8;
+        p[..3].fill(gray);
+    }
+    true
+}
+
+/// Leaves `grays` even steps from black to white, so that specks around lines
+/// and in the paper go and a lossless file gets small.
+fn reduce_grays(pixels: &mut [u8], channels: usize, grays: u16) {
+    let steps = u32::from(grays.clamp(2, 256)) - 1;
+    let table: [u8; 256] = std::array::from_fn(|v| {
+        let step = (v as u32 * steps + 127) / 255;
+        ((step * 255 + steps / 2) / steps) as u8
+    });
+    for p in pixels.chunks_exact_mut(channels) {
+        let gray = table[usize::from(p[0])];
+        p[..3].fill(gray);
+    }
+}
+
+fn encoder_config(settings: &OptimizeSettings) -> Option<webp::WebPConfig> {
+    let mut config = webp::WebPConfig::new().ok()?;
+    let quality = settings.quality.clamp(OptimizeSettings::MIN_QUALITY, 100);
+    match settings.format {
+        OptimizeFormat::Webp => {
+            config.lossless = 0;
+            config.alpha_compression = 1;
+            config.quality = f32::from(quality);
+        }
+        OptimizeFormat::WebpLossless => {
+            config.lossless = 1;
+            config.alpha_compression = 0;
+            // Here the effort; how much detail goes is `near_lossless`.
+            config.quality = 75.0;
+            config.near_lossless = i32::from(quality);
+        }
+    }
+    Some(config)
+}
+
 pub(crate) fn convert(
     data: &[u8],
     rules: &ImageRules,
+    settings: &OptimizeSettings,
+    budget: &Budget,
+    cancel: &CancellationToken,
+) -> Result<Converted> {
+    Ok(match shrink(data, rules, settings, budget, cancel)? {
+        Converted::Smaller(small) if !is_worth(data.len(), &small, rules, settings) => {
+            Converted::NotWorth
+        }
+        other => other,
+    })
+}
+
+/// The same picture as WebP, whatever its size in bytes; cut when it is a long
+/// strip, and only scaled when wider than allowed or wanted.
+pub(super) fn shrink(
+    data: &[u8],
+    rules: &ImageRules,
+    settings: &OptimizeSettings,
     budget: &Budget,
     cancel: &CancellationToken,
 ) -> Result<Converted> {
@@ -105,14 +203,20 @@ pub(crate) fn convert(
         | Orientation::Rotate270FlipH => (raw_height, raw_width),
         _ => (raw_width, raw_height),
     };
-    let max_width = rules.max_width as u32;
+    let max_width = match (rules.max_width as u32, settings.max_width) {
+        (limit, 0) => limit,
+        (0, wanted) => wanted,
+        (limit, wanted) => limit.min(wanted),
+    };
     let size = if max_width > 0 && width > max_width {
         let scaled = f64::from(height) * f64::from(max_width) / f64::from(width);
         (max_width, (scaled.round() as u32).max(1))
     } else {
         (width, height)
     };
-    if size.0 > process::WEBP_MAX_SIDE || size.1 > process::WEBP_MAX_SIDE {
+    let rects = compute_slice_rects(size.0, size.1, rules);
+    let too_tall = rects.iter().any(|r| r.height > process::WEBP_MAX_SIDE);
+    if size.0 > process::WEBP_MAX_SIDE || too_tall || rects.len() > MAX_FILES {
         return Ok(Converted::NotWorth);
     }
 
@@ -143,28 +247,71 @@ pub(crate) fn convert(
             Err(_) => return Ok(Converted::Unreadable),
         };
     }
-    let Ok(encoded) = webp::Encoder::new(&pixels, layout.webp(), size.0, size.1)
-        .encode_simple(false, rules.webp_quality as f32)
-    else {
+    let channels = layout.bytes_per_pixel();
+    let is_gray = settings.grays > 0 && remove_tint(&mut pixels, channels);
+    let usual = encode(&pixels, layout, size.0, &rects, settings, cancel)?;
+    if !is_gray || settings.grays >= 256 {
+        return Ok(usual);
+    }
+    // Rough scans may still be smaller the usual way.
+    reduce_grays(&mut pixels, channels, settings.grays);
+    let exact = OptimizeSettings {
+        format: OptimizeFormat::WebpLossless,
+        quality: 100,
+        ..*settings
+    };
+    let reduced = encode(&pixels, layout, size.0, &rects, &exact, cancel)?;
+    Ok(match (usual, reduced) {
+        (Converted::Smaller(usual), Converted::Smaller(reduced)) => {
+            let bytes = |files: &[Vec<u8>]| files.iter().map(Vec::len).sum::<usize>();
+            Converted::Smaller(if bytes(&reduced) < bytes(&usual) {
+                reduced
+            } else {
+                usual
+            })
+        }
+        (usual, _) => usual,
+    })
+}
+
+/// Each of `rects` as a file of its own.
+fn encode(
+    pixels: &[u8],
+    layout: Layout,
+    width: u32,
+    rects: &[SliceRect],
+    settings: &OptimizeSettings,
+    cancel: &CancellationToken,
+) -> Result<Converted> {
+    let Some(config) = encoder_config(settings) else {
         return Ok(Converted::Unreadable);
     };
-    let small_enough = encoded.len() as u64 * 4 <= data.len() as u64 * 3
-        && encoded.len() as u64 <= rules.max_bytes.compressed;
-    if !small_enough {
-        return Ok(Converted::NotWorth);
+    let row = width as usize * layout.bytes_per_pixel();
+    let mut files = Vec::with_capacity(rects.len());
+    for rect in rects {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let top = rect.top as usize * row;
+        let slice = &pixels[top..top + rect.height as usize * row];
+        let encoder = webp::Encoder::new(slice, layout.webp(), width, rect.height);
+        let Ok(encoded) = encoder.encode_advanced(&config) else {
+            return Ok(Converted::Unreadable);
+        };
+        let checked = ImageReader::with_format(Cursor::new(&*encoded), ImageFormat::WebP);
+        match checked.into_dimensions() {
+            Ok(found) if found == (width, rect.height) => files.push(encoded.to_vec()),
+            _ => return Ok(Converted::Unreadable),
+        }
     }
-    let checked = ImageReader::with_format(Cursor::new(&*encoded), ImageFormat::WebP);
-    Ok(match checked.into_dimensions() {
-        Ok(found) if found == size => Converted::Smaller(encoded.to_vec()),
-        _ => Converted::Unreadable,
-    })
+    Ok(Converted::Smaller(files))
 }
 
 /// A converted page waiting to be sent.
 #[derive(Clone)]
 struct Ready {
-    file: PathBuf,
-    size: u64,
+    /// With their sizes, from top to bottom.
+    files: Vec<(PathBuf, u64)>,
     saved: u64,
 }
 
@@ -205,7 +352,8 @@ impl Optimize<'_> {
         }
         let rules = job.online(|| job.api.rules()).await?;
         self.store.set_rules_version(&rules.version)?;
-        let skipped = self.store.skip_counts(&rules.version)?;
+        let tried = tried_under(&rules.version, &self.settings);
+        let skipped = self.store.skip_counts(&tried)?;
         let todo: Vec<(&LibraryChapter, usize)> = library
             .chapters
             .iter()
@@ -326,9 +474,8 @@ impl Optimize<'_> {
             self.settle(chapter, &detail)?;
             let rules = job.online(|| job.api.rules()).await?;
             let entries: HashSet<&str> = detail.pages.iter().map(|p| p.entry.as_str()).collect();
-            let skipped = self
-                .store
-                .skipped(&id, &detail.version, &entries, &rules.version)?;
+            let tried = tried_under(&rules.version, &self.settings);
+            let skipped = self.store.skipped(&id, &detail.version, &entries, &tried)?;
             let batch: Vec<(usize, &str, &Secret)> = detail
                 .pages
                 .iter()
@@ -360,12 +507,16 @@ impl Optimize<'_> {
                 continue;
             }
 
+            // What does not fit in this request goes with the next one.
+            let mut files = 0;
             let send: Vec<(usize, String, Ready)> = batch
                 .iter()
-                .filter_map(|&(index, entry, _)| {
-                    let ready = chapter.ready.get(entry)?.clone();
-                    Some((index, entry.to_string(), ready))
+                .filter_map(|&(index, entry, _)| Some((index, entry, chapter.ready.get(entry)?)))
+                .take_while(|(_, _, ready)| {
+                    files += ready.files.len();
+                    files <= MAX_FILES
                 })
+                .map(|(index, entry, ready)| (index, entry.to_string(), ready.clone()))
                 .collect();
             if send.is_empty() {
                 continue;
@@ -484,7 +635,7 @@ impl Optimize<'_> {
                         entry,
                         manga_id: &detail.manga_id,
                         chapter_id: &detail.id,
-                        rules: &rules.version,
+                        rules: &tried_under(&rules.version, &self.settings),
                         version: &detail.version,
                     })?;
                     job.report(Report::Page);
@@ -521,17 +672,23 @@ impl Optimize<'_> {
             Err(error) => return Err(error),
         }
         let cancel = self.job.cancel.clone();
+        let settings = self.settings;
         tokio::task::spawn_blocking(move || {
             let data = std::fs::read(&source)?;
             std::fs::remove_file(&source)?;
             let _priority = process::LowPriority::new();
-            Ok(match convert(&data, &rules, &budget, &cancel)? {
+            Ok(match convert(&data, &rules, &settings, &budget, &cancel)? {
                 Converted::Smaller(smaller) => {
-                    std::fs::write(&file, &smaller)?;
+                    let mut files = Vec::with_capacity(smaller.len());
+                    for (i, slice) in smaller.iter().enumerate() {
+                        let file = file.with_extension(format!("{i}.webp"));
+                        std::fs::write(&file, slice)?;
+                        files.push((file, slice.len() as u64));
+                    }
+                    let size: u64 = files.iter().map(|(_, size)| size).sum();
                     Prepared::Ready(Ready {
-                        file,
-                        size: smaller.len() as u64,
-                        saved: (data.len() - smaller.len()) as u64,
+                        files,
+                        saved: data.len() as u64 - size,
                     })
                 }
                 Converted::NotWorth => Prepared::NotWorth,
@@ -544,36 +701,36 @@ impl Optimize<'_> {
 
     async fn upload(&self, id: &str, send: &[(usize, String, Ready)]) -> Result<Vec<Replacement>> {
         let api = &self.job.api;
-        let sizes: Vec<u64> = send.iter().map(|(_, _, ready)| ready.size).collect();
+        let files: Vec<&(PathBuf, u64)> = send.iter().flat_map(|(_, _, r)| &r.files).collect();
+        let sizes: Vec<u64> = files.iter().map(|(_, size)| *size).collect();
         let urls = self
             .job
             .guard(api.presign_replacements(id, &sizes))
             .await??;
-        if urls.len() != send.len() {
+        if urls.len() != files.len() {
             return Err(Error::BadResponse(
                 "wrong number of upload addresses".into(),
             ));
         }
-        let puts: Vec<_> = send
+        let mut keys = urls.iter().map(|target| target.key.clone());
+        let replacements = send
             .iter()
-            .zip(urls)
-            .map(|((index, entry, ready), target)| async move {
-                api.put_page(&target.url, &ready.file, WEBP, ready.size)
-                    .await?;
-                Ok::<_, Error>(Replacement {
-                    index: *index,
-                    entry: entry.clone(),
-                    key: target.key,
-                })
+            .map(|(index, entry, ready)| Replacement {
+                index: *index,
+                entry: entry.clone(),
+                keys: keys.by_ref().take(ready.files.len()).collect(),
             })
             .collect();
+        let puts: Vec<_> = files
+            .into_iter()
+            .zip(&urls)
+            .map(|((file, size), target)| api.put_page(&target.url, file, WEBP, *size))
+            .collect();
         let mut puts = stream::iter(puts).buffer_unordered(PARALLEL);
-        let mut sent = Vec::with_capacity(send.len());
         while let Some(put) = self.job.guard(puts.next()).await? {
-            sent.push(put?);
+            put?;
         }
-        sent.sort_by_key(|r| r.index);
-        Ok(sent)
+        Ok(replacements)
     }
 }
 

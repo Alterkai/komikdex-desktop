@@ -4,7 +4,7 @@ import { State, Actions } from "state.slint";
 import { Button, ButtonKind, TextField, Logo, Wordmark, Muted, Label } from "components.slint";
 
 // A card over a dimmed window; Esc closes it.
-component Dialog inherits Rectangle {
+export component Dialog inherits Rectangle {
     in property <length> card-width: 420px;
     in property <string> name;
     callback dismissed;
@@ -180,7 +180,7 @@ export component AboutDialog inherits Dialog {
         Wordmark { font-size: 22px; }
     }
     Label {
-        text: "Aplikasi untuk mengunggah chapter ke komikdex.net.";
+        text: "Unggah, cadangkan, dan optimalkan chapter di komikdex.net.";
         color: Theme.text-secondary;
         horizontal-alignment: center;
         wrap: word-wrap;

@@ -1,11 +1,15 @@
-//! What the window does on the backup page and the smaller-images page.
+//! What the window does on the backup page and the optimising page.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use komikdex_core::engine::{Command, LibraryJobKind, Snapshot};
-use slint::ComponentHandle;
+use komikdex_core::engine::{
+    Command, LibraryJobKind, OptimizeFormat, OptimizeSettings, Sample, SampleSide, Snapshot,
+};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
 
 use super::{Confirm, Controller, Local};
 use crate::library::{self, BACKUP, SLIM};
@@ -16,6 +20,22 @@ const PATH_LENGTH: usize = 70;
 
 fn percent(part: f32) -> String {
     format!("{}%", (part * 100.0) as u32)
+}
+
+fn picture(side: &SampleSide) -> Image {
+    Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        &side.crop,
+        side.crop_width,
+        side.crop_height,
+    ))
+}
+
+fn words(list: impl Iterator<Item = String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from_iter(list.map(SharedString::from)))
+}
+
+fn place<T: PartialEq>(list: &[T], value: &T) -> i32 {
+    list.iter().position(|v| v == value).unwrap_or(0) as i32
 }
 
 fn job_running(snapshot: &Snapshot) -> bool {
@@ -85,7 +105,7 @@ impl Controller {
         state.set_backup_button(backup.button.into());
         state.set_backup_ready(!busy && !backup.start.is_empty());
         state.set_backup_hint(match of(LibraryJobKind::Optimize) {
-            Some(_) if busy => "Tunggu sampai gambar selesai diperkecil.".into(),
+            Some(_) if busy => "Tunggu sampai optimasi selesai.".into(),
             _ => backup.hint.into(),
         });
         sync::sync(&*self.backup_rows, backup.rows, |row| &row.key);
@@ -103,6 +123,49 @@ impl Controller {
             _ => slim.hint.into(),
         });
         sync::sync(&*self.slim_rows, slim.rows, |row| &row.key);
+
+        state.set_settings_summary(library::settings_words(&lib.settings).into());
+        let preset = library::preset_of(&dialog_settings(&state));
+        state.set_opt_preset(preset.map_or(-1, |i| i as i32));
+        sync::sync(&*self.presets, library::preset_rows(&lib.estimate), |row| {
+            &row.name
+        });
+        state.set_estimate_note(library::estimate_words(lib).into());
+        state.set_preview_busy(lib.preview.busy);
+        state.set_preview_ready(!local.preview_from.is_empty());
+        let sample = lib.preview.sample.as_ref().filter(|_| local.previewed);
+        if local.shown_sample.as_ref().map(std::sync::Arc::as_ptr)
+            != sample.map(std::sync::Arc::as_ptr)
+        {
+            if let Some(sample) = sample {
+                show_sample(&state, sample);
+            } else {
+                state.set_preview_page(SharedString::default());
+            }
+            state.set_preview_shown(sample.is_some());
+            local.shown_sample = sample.cloned();
+        }
+        let changed = sample.is_some_and(|s| s.settings != dialog_settings(&state));
+        let error = lib.preview.error.as_ref().filter(|_| local.previewed);
+        state.set_preview_note(match (sample, error) {
+            _ if lib.preview.busy => SharedString::default(),
+            (_, Some(error)) => error.into(),
+            (Some(_), _) if changed => {
+                "Pengaturannya sudah diubah. Tekan Coba lagi untuk melihat hasilnya.".into()
+            }
+            (Some(sample), _) if !sample.replaces => {
+                "Dengan pengaturan ini, halaman ini tidak diganti karena hematnya kurang.".into()
+            }
+            (Some(sample), _) if sample.slices > 1 => format!(
+                "Halaman panjang ini dipotong menjadi {} gambar.",
+                sample.slices
+            )
+            .into(),
+            (Some(_), _) => SharedString::default(),
+            (None, None) => {
+                "Lihat dulu hasilnya di satu halaman. Gambar di situs tidak berubah.".into()
+            }
+        });
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -195,10 +258,10 @@ impl Controller {
         if page == SLIM && !confirmed {
             self.ask(
                 Confirm::Optimize(shown.start),
-                &format!("Perkecil {} gambar?", shown.images),
+                &format!("Optimalkan {} gambar?", shown.images),
                 "Gambar di situs diganti dengan yang lebih kecil. Gambar lamanya \
                  disimpan 30 hari, jadi masih bisa dikembalikan.",
-                "Perkecil",
+                "Optimalkan",
                 "Batal",
             );
         } else {
@@ -209,6 +272,102 @@ impl Controller {
     pub(super) fn optimize_confirmed(&self, ids: Vec<String>) {
         self.local.borrow_mut().choices.confirmed = true;
         self.start(SLIM, ids);
+    }
+
+    pub(super) fn open_settings(&self) {
+        let state = self.window.global::<State>();
+        {
+            let local = &mut *self.local.borrow_mut();
+            let lib = &local.snapshot.library;
+            if job_running(&local.snapshot)
+                && lib
+                    .job
+                    .as_ref()
+                    .is_some_and(|j| j.kind == LibraryJobKind::Optimize)
+            {
+                return;
+            }
+            // The ticked ones, else the one with most to do.
+            let mut from = library::slim(lib, &local.choices).start;
+            if from.is_empty() {
+                let most = lib.mangas.iter().filter(|m| m.heavy_pages > 0);
+                from.extend(most.max_by_key(|m| m.heavy_pages).map(|m| m.id.clone()));
+            }
+            local.preview_from = from;
+            local.preview_nth = 0;
+            local.previewed = false;
+            state.set_opt_widths(words(
+                library::WIDTHS.iter().map(|w| library::width_words(*w)),
+            ));
+            state.set_opt_grays(words(
+                library::GRAYS.iter().map(|g| library::grays_words(*g)),
+            ));
+            state.set_opt_savings(words(library::SAVINGS.iter().map(|s| format!("{s}%"))));
+            state.set_opt_quality_min(OptimizeSettings::MIN_QUALITY.into());
+            fill_dialog(&state, &lib.settings);
+            state.set_opt_auto(library::preset_of(&lib.settings).is_some());
+        }
+        self.estimate();
+        self.refresh();
+        self.window.invoke_open_settings();
+    }
+
+    /// Only while the ready-made choices are shown: it downloads a few pages.
+    fn estimate(&self) {
+        if !self.window.global::<State>().get_opt_auto() {
+            return;
+        }
+        let mangas = self.local.borrow().preview_from.clone();
+        if !mangas.is_empty() {
+            let tries = library::PRESETS.iter().map(|(_, preset)| *preset);
+            self.send(Command::EstimateOptimize {
+                mangas,
+                tries: tries.collect(),
+            });
+        }
+    }
+
+    pub(super) fn set_auto(&self, auto: bool) {
+        let state = self.window.global::<State>();
+        state.set_opt_auto(auto);
+        if auto && library::preset_of(&dialog_settings(&state)).is_none() {
+            fill_dialog(&state, &OptimizeSettings::default());
+        }
+        self.estimate();
+        self.refresh();
+    }
+
+    pub(super) fn choose_preset(&self, index: i32) {
+        let preset = usize::try_from(index).ok();
+        if let Some((_, preset)) = preset.and_then(|i| library::PRESETS.get(i)) {
+            fill_dialog(&self.window.global::<State>(), preset);
+        }
+        self.refresh();
+    }
+
+    pub(super) fn reset_settings(&self) {
+        fill_dialog(&self.window.global::<State>(), &OptimizeSettings::default());
+        self.set_auto(true);
+    }
+
+    pub(super) fn save_settings(&self) {
+        let settings = dialog_settings(&self.window.global::<State>());
+        self.send(Command::SetOptimizeSettings(settings));
+    }
+
+    pub(super) fn preview_settings(&self, another: bool) {
+        let settings = dialog_settings(&self.window.global::<State>());
+        let (mangas, nth) = {
+            let mut local = self.local.borrow_mut();
+            local.preview_nth += usize::from(another);
+            local.previewed = true;
+            (local.preview_from.clone(), local.preview_nth)
+        };
+        self.send(Command::PreviewOptimize {
+            mangas,
+            settings,
+            nth,
+        });
     }
 
     pub(super) fn retry_job(&self, page: i32) {
@@ -287,6 +446,41 @@ impl Controller {
             show_folder(folder);
         }
     }
+}
+
+fn fill_dialog(state: &State<'_>, settings: &OptimizeSettings) {
+    state.set_opt_format(i32::from(settings.format == OptimizeFormat::WebpLossless));
+    state.set_opt_quality(settings.quality.into());
+    state.set_opt_gray(place(&library::GRAYS, &settings.grays));
+    state.set_opt_width(place(&library::WIDTHS, &settings.max_width));
+    state.set_opt_saving(place(&library::SAVINGS, &settings.min_saving));
+}
+
+fn dialog_settings(state: &State<'_>) -> OptimizeSettings {
+    let standard = OptimizeSettings::default();
+    let at = |index: i32| usize::try_from(index).unwrap_or_default();
+    OptimizeSettings {
+        format: match state.get_opt_format() {
+            0 => OptimizeFormat::Webp,
+            _ => OptimizeFormat::WebpLossless,
+        },
+        quality: u8::try_from(state.get_opt_quality()).unwrap_or(standard.quality),
+        grays: *library::GRAYS.get(at(state.get_opt_gray())).unwrap_or(&0),
+        max_width: *library::WIDTHS.get(at(state.get_opt_width())).unwrap_or(&0),
+        min_saving: *library::SAVINGS
+            .get(at(state.get_opt_saving()))
+            .unwrap_or(&standard.min_saving),
+    }
+}
+
+fn show_sample(state: &State<'_>, sample: &Sample) {
+    state.set_preview_page(sample.page.as_str().into());
+    state.set_preview_before(picture(&sample.before));
+    state.set_preview_before_size(library::side_words(&sample.before, None).into());
+    state.set_preview_after(picture(&sample.after));
+    state.set_preview_after_size(
+        library::side_words(&sample.after, Some(sample.before.bytes)).into(),
+    );
 }
 
 /// Opens `folder` in the file manager.

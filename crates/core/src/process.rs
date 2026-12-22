@@ -371,7 +371,7 @@ pub(crate) enum Layout {
 }
 
 impl Layout {
-    fn bytes_per_pixel(self) -> usize {
+    pub(crate) fn bytes_per_pixel(self) -> usize {
         match self {
             Self::Rgb => 3,
             Self::Rgba => 4,

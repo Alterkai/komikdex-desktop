@@ -71,19 +71,19 @@ fn problem_words(draft: &Draft, groupless: bool) -> String {
         .problems
         .iter()
         .map(|problem| match problem {
-            Problem::NoManga if searching => "judul manga masih dicari",
-            Problem::NoManga => "manga belum dipilih",
-            Problem::NoNumber => "nomor chapter belum diisi",
-            Problem::BadNumber => "nomor chapter harus angka, misalnya 12 atau 12.5",
-            Problem::NoGroup if groupless => "akunmu belum tergabung di grup mana pun",
-            Problem::NoGroup => "grup belum dipilih",
-            Problem::NoPages => "tidak ada gambar di folder ini",
-            Problem::Unreadable => "folder tidak bisa dibaca",
-            Problem::AlreadyExists => "chapter ini sudah ada di situs",
-            Problem::Repeated => "nomor ini dobel dengan chapter lain",
+            Problem::NoManga if searching => "Judul manga masih dicari",
+            Problem::NoManga => "Manga belum dipilih",
+            Problem::NoNumber => "Nomor chapter belum diisi",
+            Problem::BadNumber => "Nomor chapter harus angka, misalnya 12 atau 12.5",
+            Problem::NoGroup if groupless => "Akunmu belum tergabung di grup mana pun",
+            Problem::NoGroup => "Grup belum dipilih",
+            Problem::NoPages => "Tidak ada gambar di folder ini",
+            Problem::Unreadable => "Folder tidak bisa dibaca",
+            Problem::AlreadyExists => "Chapter ini sudah ada di situs",
+            Problem::Repeated => "Nomor ini dobel dengan chapter lain",
         })
         .collect();
-    words.join("; ")
+    words.join(". ")
 }
 
 /// Something the person has to act on, not just wait for.
@@ -232,7 +232,7 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                 ticked: ticked && can_start(draft),
                 can_tick: can_start(draft),
                 folder: folder_name(&draft.folder).into(),
-                meta: format!("{} hlm · {}", draft.pages, size_words(draft.bytes)).into(),
+                meta: format!("{} hlm, {}", draft.pages, size_words(draft.bytes)).into(),
                 problem: problem_words(draft, groupless).into(),
                 bad_number: draft.problems.iter().any(|p| {
                     matches!(
@@ -243,7 +243,7 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                             | Problem::AlreadyExists
                     )
                 }),
-                warning: draft.warnings.join("; ").into(),
+                warning: draft.warnings.join(". ").into(),
                 ..Default::default()
             });
         }
@@ -288,8 +288,8 @@ pub fn queue_item(chapter: &Queued, paused: bool, expanded: bool) -> QueueItem {
 
     let mut item = QueueItem {
         key: chapter_key(chapter.id).into(),
-        heading: format!("{} · Chapter {}", chapter.manga.title, chapter.number).into(),
-        sub: sub.join(" · ").into(),
+        heading: format!("{} chapter {}", chapter.manga.title, chapter.number).into(),
+        sub: sub.join(", ").into(),
         ..Default::default()
     };
     let (state, tone, progress) = match &chapter.state {
@@ -391,7 +391,7 @@ pub fn overall(queue: &[Queued], paused: bool, remaining: Option<Duration>) -> S
             parts.push("Semua sudah tayang".to_string());
         }
     } else if paused {
-        parts.push(format!("Dijeda · {unfinished} chapter belum diunggah"));
+        parts.push(format!("Dijeda, {unfinished} chapter belum diunggah"));
     } else {
         parts.push(format!(
             "Mengunggah {} dari {}",
@@ -405,7 +405,7 @@ pub fn overall(queue: &[Queued], paused: bool, remaining: Option<Duration>) -> S
     if failed > 0 {
         parts.push(format!("{failed} chapter gagal"));
     }
-    parts.join(" · ")
+    parts.join(", ")
 }
 
 /// Whether closing the window now would interrupt something.

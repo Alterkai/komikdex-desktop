@@ -44,21 +44,28 @@ answers 404.
 
 ## POST /desktop/library/chapters/:id/replacements/presign
 
-Needs `chapter.manage`. Body `{ "sizes": [123456] }`, 1 to 50 WebP files.
+Needs `chapter.manage`. Body `{ "sizes": [123456] }`, 1 to 200 WebP files.
 Answers 201 `[{ "key": "staging/…", "url": "https://…" }]`: presigned PUTs bound to
 `Content-Type: image/webp` and the exact length.
 
 ## POST /desktop/library/chapters/:id/replacements
 
 Needs `chapter.manage`. Body
-`{ "pages": [{ "index": 0, "entry": "uploads/…/0.jpg", "key": "staging/…" }] }`, 1 to 50.
+`{ "pages": [{ "index": 0, "entry": "uploads/…/0.jpg", "keys": ["staging/…"] }] }`, 1 to 50 pages and 200 files.
 All or nothing. Answers `{ "version": "…", "restorableUntil": "2027-01-21T…Z" }`.
 
 - 409 `code: "PAGES_CHANGED"`: a page at `index` is no longer `entry`. Load the chapter again.
 - 422 `code: "BAD_PAGE"` with `errors: [{ "index", "message" }]`: not a readable
   WebP, larger than the rules allow, not smaller than the old page, or other
   dimensions. Allowed: the old dimensions, or scaled down in proportion (within
-  1 px) when the old page is wider than `maxWidth`.
+  1 px) to a width between `minWidth` and `maxWidth`.
+
+- `keys` holds one file, or the slices of a long strip from top to bottom. They
+  must be cut as uploads are: over `maxAspectRatio`, into pieces of
+  `floor(width × sliceHeightRatio)`, the last one taking the rest. Together they
+  must be smaller than the old page and fit its dimensions.
+- `key` with a single file is what the first versions of the app send.
+- Saved reading positions move along with the pages.
 
 The old files stay for 30 days.
 

@@ -47,6 +47,7 @@ struct Bench {
     seen: Seen,
     engine: Option<RealEngine>,
     notify: Duration,
+    reconnect: Duration,
 }
 
 fn delays() -> Delays {
@@ -98,6 +99,7 @@ impl Bench {
             seen: Seen::default(),
             engine: None,
             notify: delays().notify,
+            reconnect: Duration::from_millis(20),
         }
     }
 
@@ -117,6 +119,8 @@ impl Bench {
             open_browser: Arc::new(|_| {}),
             delays: Delays {
                 notify: self.notify,
+                reconnect_min: self.reconnect,
+                reconnect_max: self.reconnect * 4,
                 ..delays()
             },
         }
@@ -609,6 +613,44 @@ fn starting_offline_stays_signed_in_under_the_last_name() {
     assert_eq!(s.groups.len(), 1);
     bench.set(|w| w.offline = false);
     bench.wait(|s| s.notice.is_none() && signed_in(s));
+}
+
+#[test]
+fn reaching_the_server_again_ends_an_offline_start_at_once() {
+    let mut bench = Bench::started();
+    bench.chapter("Judul Manga/Ch 1", 1);
+    bench.set(|w| w.offline = true);
+    // No planned check comes in time.
+    bench.reconnect = Duration::from_secs(600);
+    bench.restart();
+    bench.wait(|s| s.notice.is_some());
+    bench.add(&[&bench.path("Judul Manga")]);
+    bench.wait(|s| {
+        s.drafts
+            .first()
+            .is_some_and(|d| d.manga == MangaMatch::Unsure(Vec::new()))
+    });
+
+    bench.set(|w| w.offline = false);
+    bench.send(Command::SearchManga("judul".into()));
+    let s = bench.wait(|s| s.notice.is_none() && ready(1)(s));
+    assert!(matches!(s.drafts[0].manga, MangaMatch::Found(_)));
+}
+
+#[test]
+fn a_title_search_lost_with_the_connection_is_repeated() {
+    let bench = Bench::started();
+    bench.chapter("Judul Manga/Ch 1", 1);
+    bench.wait(|s| s.groups_known);
+    bench.set(|w| w.offline = true);
+    bench.add(&[&bench.path("Judul Manga")]);
+    bench.wait(|s| {
+        s.drafts
+            .first()
+            .is_some_and(|d| d.manga == MangaMatch::Unsure(Vec::new()))
+    });
+    bench.set(|w| w.offline = false);
+    bench.wait(ready(1));
 }
 
 #[test]

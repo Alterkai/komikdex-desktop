@@ -28,7 +28,7 @@ pub(super) struct Running {
 }
 
 /// Failures of the connection rather than of this chapter.
-fn is_offline(error: &Error) -> bool {
+pub(super) fn is_offline(error: &Error) -> bool {
     match error {
         Error::Network(_) | Error::FinalizeUnknown(_) => true,
         Error::Server { status, .. } => matches!(status, 429 | 502..=504),
@@ -174,6 +174,7 @@ impl Actor {
     }
 
     fn connected(&mut self) {
+        self.back_online();
         self.lost_connection = false;
         self.reconnect_delay = self.delays.reconnect_min;
     }
@@ -335,6 +336,7 @@ impl Actor {
     }
 
     pub fn resume(&mut self) {
+        self.back_online();
         self.paused = false;
         self.reconnect = None;
         self.lost_connection = false;

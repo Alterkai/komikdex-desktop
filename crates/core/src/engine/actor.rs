@@ -17,7 +17,7 @@ use crate::engine::db::{Db, Saved};
 use crate::engine::model::{DraftItem, ItemState, Manga, QueueItem, Target};
 use crate::engine::names::{self, normalise};
 use crate::engine::publish::Publisher;
-use crate::engine::queue::Running;
+use crate::engine::queue::{Running, is_offline};
 use crate::engine::scan::{self, Scanned};
 use crate::engine::{
     Account, ChapterId, Command, Config, Delays, GroupRef, MangaRef, OpenBrowser, Problem, Search,
@@ -83,6 +83,10 @@ pub(super) struct Actor {
     groups_fetched: bool,
     last_group: Option<i64>,
     check_delay: Duration,
+    /// Only the newest planned check runs.
+    planned_check: u64,
+    /// The session whose account is being checked right now.
+    checking: Option<u64>,
     offline_start: bool,
 
     pub drafts: Vec<DraftItem>,
@@ -173,6 +177,8 @@ impl Actor {
             groups_fetched: false,
             last_group: meta.last_group,
             check_delay: config.delays.reconnect_min,
+            planned_check: 0,
+            checking: None,
             offline_start: false,
             drafts,
             queue,
@@ -257,7 +263,7 @@ impl Actor {
             Msg::Searched(id, result) => self.searched(id, result),
             Msg::Chapters(manga, result) => self.chapters(manga, result),
             Msg::Me(session, result) if session == self.session => self.me(result),
-            Msg::CheckAgain(session) if session == self.session => self.check_me(),
+            Msg::CheckAgain(id) if id == self.planned_check => self.check_me(),
             Msg::Groups(session, result) if session == self.session => self.groups(result),
             Msg::LoginPrompt(session, prompt) if session == self.session => {
                 self.account = Account::SigningIn {
@@ -335,13 +341,26 @@ impl Actor {
     }
 
     fn check_me(&mut self) {
+        if self.checking == Some(self.session) {
+            return;
+        }
+        self.checking = Some(self.session);
+        self.planned_check += 1;
         let (api, tx, session) = (self.api.clone(), self.tx.clone(), self.session);
         tokio::spawn(async move {
             let _ = tx.send(Msg::Me(session, api.me().await));
         });
     }
 
+    /// The server was reached, or may be again: no need to wait for the planned check.
+    pub fn back_online(&mut self) {
+        if self.offline_start {
+            self.check_me();
+        }
+    }
+
     fn me(&mut self, result: Result<Me>) {
+        self.checking = None;
         match result {
             Ok(me) => self.welcome(&me.user),
             Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
@@ -360,7 +379,8 @@ impl Actor {
     }
 
     fn check_later(&mut self) {
-        self.after(self.check_delay, Msg::CheckAgain(self.session));
+        self.planned_check += 1;
+        self.after(self.check_delay, Msg::CheckAgain(self.planned_check));
         self.check_delay = (self.check_delay * 2).min(self.delays.reconnect_max);
     }
 
@@ -520,6 +540,7 @@ impl Actor {
         self.forget_token();
         self.account = Account::SignedOut { reason };
         self.offline_start = false;
+        self.planned_check += 1;
         self.groups_pending = false;
         self.groups.clear();
         self.groups_fetched = false;
@@ -661,6 +682,9 @@ impl Actor {
 
     fn matched(&mut self, key: String, result: Result<Vec<api::Manga>>) {
         self.matching = None;
+        if result.as_ref().is_err_and(is_offline) && self.signed_in() && !self.offline_start {
+            self.check_later();
+        }
         let answer = result.ok().map(|list| {
             let is_exact = |m: &api::Manga| {
                 std::iter::once(m.title.as_str())
@@ -733,6 +757,7 @@ impl Actor {
         self.search.busy = false;
         match result {
             Ok(list) => {
+                self.back_online();
                 self.search.results = list
                     .into_iter()
                     .map(|m| MangaRef {

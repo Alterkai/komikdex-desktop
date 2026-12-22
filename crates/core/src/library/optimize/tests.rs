@@ -85,3 +85,19 @@ fn pages_of_one_chapter_stay_within_the_memory_budget() {
     });
     assert!(budget.peak() > 0 && budget.peak() <= 2 * 500 * 500 * 4);
 }
+
+#[test]
+fn leaves_animated_pictures_alone() {
+    let mut data = png(400, 400);
+    assert!(matches!(
+        run(&data, &ImageRules::default()),
+        Converted::Smaller(_)
+    ));
+    // Right after the header chunk, which ends at byte 33.
+    let animation = b"\0\0\0\x08acTL\0\0\0\x02\0\0\0\0\xf3\x8d\x93\x70";
+    data.splice(33..33, animation.iter().copied());
+    assert!(matches!(
+        run(&data, &ImageRules::default()),
+        Converted::NotWorth
+    ));
+}

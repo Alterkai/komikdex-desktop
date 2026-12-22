@@ -45,6 +45,22 @@ fn is_heavy(entry: &str) -> bool {
         .any(|end| entry.ends_with(end))
 }
 
+/// An animated PNG says so before its first picture. Only that one would be kept.
+fn is_animated_png(data: &[u8]) -> bool {
+    let mut rest = data.get(8..).unwrap_or_default();
+    while let Some((head, body)) = rest.split_first_chunk::<8>() {
+        let [a, b, c, d, kind @ ..] = *head;
+        match &kind {
+            b"acTL" => return true,
+            b"IDAT" => return false,
+            _ => {}
+        }
+        let next = u32::from_be_bytes([a, b, c, d]) as usize + 4;
+        rest = body.get(next..).unwrap_or_default();
+    }
+    false
+}
+
 #[derive(Debug)]
 pub(crate) enum Converted {
     Smaller(Vec<u8>),
@@ -63,6 +79,9 @@ pub(crate) fn convert(
     let Ok(format @ (ImageFormat::Jpeg | ImageFormat::Png)) = image::guess_format(data) else {
         return Ok(Converted::NotWorth);
     };
+    if format == ImageFormat::Png && is_animated_png(data) {
+        return Ok(Converted::NotWorth);
+    }
     let mut reader = ImageReader::with_format(Cursor::new(data), format);
     // The pixel check below replaces the decoder's own allocation limit.
     reader.no_limits();
@@ -75,6 +94,10 @@ pub(crate) fn convert(
         return Ok(Converted::NotWorth);
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    // The website knows about turned JPEGs only and would refuse the page.
+    if format == ImageFormat::Png && orientation != Orientation::NoTransforms {
+        return Ok(Converted::NotWorth);
+    }
     let (width, height) = match orientation {
         Orientation::Rotate90
         | Orientation::Rotate270

@@ -3,7 +3,8 @@
 What the desktop app needs from the backend for local backups and for making
 old pages smaller. All routes take a desktop token (`Authorization: Bearer
 kdxd_…`) or a web sign-in, and answer errors as `{ "message": string }` like
-the rest of the API.
+the rest of the API. Successful answers are wrapped the same way: the shapes
+below are what `data` holds.
 
 Scope: chapters of the groups the caller is a member of. With
 `chapter.upload` or `chapter.manage`: every chapter. Outside it, a chapter

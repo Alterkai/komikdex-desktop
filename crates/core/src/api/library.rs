@@ -142,7 +142,8 @@ impl Api {
         let response = self
             .http
             .post(url)
-            .timeout(self.timing.request)
+            // The website checks and copies every page before it answers.
+            .timeout(self.timing.request * 4)
             .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
             .json(&json!({ "pages": pages }))
             .send()

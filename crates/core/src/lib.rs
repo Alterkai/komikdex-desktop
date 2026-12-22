@@ -1,5 +1,6 @@
 //! Upload engine for KomikDex Desktop. Reports progress through [`Events`] and never prints.
 
+pub mod api;
 mod error;
 mod events;
 pub mod pages;

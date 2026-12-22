@@ -1,0 +1,511 @@
+//! Typed client for the KomikDex API and its presigned storage.
+
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::{Method, StatusCode, redirect};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use url::{Host, Url};
+
+use crate::error::{Error, Result};
+use crate::rules::ImageRules;
+use crate::secret::Secret;
+
+pub const DEFAULT_API: &str = "https://komikdex.net/api";
+
+const ATTEMPTS: u32 = 4;
+const MAX_RETRY_AFTER: u64 = 60;
+
+/// Delays, shortened by tests.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    pub retry_base: Duration,
+    /// Length of one "second" of the login poll interval.
+    pub second: Duration,
+    pub job_poll: Duration,
+    /// How long to wait for a finalize job before giving up.
+    pub job_limit: Duration,
+    pub request: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            retry_base: Duration::from_millis(500),
+            second: Duration::from_secs(1),
+            job_poll: Duration::from_secs(2),
+            job_limit: Duration::from_secs(30 * 60),
+            request: Duration::from_secs(30),
+        }
+    }
+}
+
+impl Timing {
+    pub fn fast() -> Self {
+        Self {
+            retry_base: Duration::from_millis(1),
+            second: Duration::from_millis(1),
+            job_poll: Duration::from_millis(5),
+            job_limit: Duration::from_secs(10),
+            request: Duration::from_secs(5),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub id: i64,
+    pub username: String,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Me {
+    pub user: User,
+    pub device: Device,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginStart {
+    pub device_code: Secret,
+    pub user_code: String,
+    pub verify_url: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum LoginPoll {
+    Pending,
+    Denied,
+    Expired,
+    Approved { token: Secret, user: User },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Group {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Manga {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chapter {
+    pub number: f64,
+    group_id: Option<i64>,
+    group: Option<GroupRef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GroupRef {
+    id: i64,
+}
+
+impl Chapter {
+    pub fn group_id(&self) -> Option<i64> {
+        self.group_id.or(self.group.as_ref().map(|g| g.id))
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PresignFile<'a> {
+    #[serde(rename = "contentType")]
+    pub content_type: &'a str,
+    pub size: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresignRequest<'a> {
+    pub manga_id: &'a str,
+    pub group_id: i64,
+    pub pipeline: &'a str,
+    pub rules_version: &'a str,
+    pub compress_images: bool,
+    pub files: Vec<PresignFile<'a>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Presigned {
+    pub key: String,
+    pub url: Secret,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeRequest<'a> {
+    pub manga_id: &'a str,
+    pub group_id: i64,
+    pub number: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<&'a str>,
+    pub staging_keys: &'a [String],
+    pub compress_images: bool,
+    pub pipeline: &'a str,
+    pub rules_version: &'a str,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub status: JobStatus,
+    pub error: Option<String>,
+    pub validation_errors: Option<Vec<ValidationError>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum JobStatus {
+    Pending,
+    Processing,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ValidationError {
+    pub index: usize,
+    pub message: String,
+}
+
+#[derive(Deserialize)]
+struct Envelope<T> {
+    data: T,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ErrorBody {
+    message: Option<String>,
+    code: Option<String>,
+    retry_after: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct Api {
+    base: Url,
+    http: reqwest::Client,
+    storage: reqwest::Client,
+    token: Arc<RwLock<Option<Secret>>>,
+    timing: Timing,
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(ip)) => ip.octets() == [127, 0, 0, 1],
+        _ => false,
+    }
+}
+
+/// https anywhere, plain http only on this machine, never with credentials in it.
+pub(crate) fn is_safe_url(url: &Url) -> bool {
+    url.username().is_empty()
+        && url.password().is_none()
+        && (url.scheme() == "https" && url.host().is_some()
+            || url.scheme() == "http" && is_loopback(url))
+}
+
+fn network(error: reqwest::Error) -> Error {
+    // The URL may carry a signature.
+    Error::Network(Box::new(error.without_url()))
+}
+
+impl Api {
+    pub fn new(base: &str, token: Option<Secret>) -> Result<Self> {
+        let base = Url::parse(base.trim_end_matches('/')).map_err(|_| Error::BadApiUrl)?;
+        if !is_safe_url(&base) || base.query().is_some() || base.fragment().is_some() {
+            return Err(Error::BadApiUrl);
+        }
+        let origin = base.origin();
+        let same_origin = redirect::Policy::custom(move |attempt| {
+            if attempt.url().origin() == origin && attempt.previous().len() < 5 {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        });
+        let builder = || {
+            let builder = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .user_agent(concat!("kdx/", env!("CARGO_PKG_VERSION")));
+            if is_loopback(&base) {
+                builder.no_proxy()
+            } else {
+                builder
+            }
+        };
+        Ok(Self {
+            http: builder().redirect(same_origin).build().map_err(network)?,
+            storage: builder()
+                .redirect(redirect::Policy::none())
+                .timeout(Duration::from_secs(10 * 60))
+                .build()
+                .map_err(network)?,
+            token: Arc::new(RwLock::new(token)),
+            timing: Timing::default(),
+            base,
+        })
+    }
+
+    pub fn with_timing(mut self, timing: Timing) -> Self {
+        self.timing = timing;
+        self
+    }
+
+    pub fn timing(&self) -> Timing {
+        self.timing
+    }
+
+    pub fn base(&self) -> &Url {
+        &self.base
+    }
+
+    pub fn set_token(&self, token: Option<Secret>) {
+        *self.token.write().unwrap_or_else(|e| e.into_inner()) = token;
+    }
+
+    pub fn has_token(&self) -> bool {
+        self.token().is_some()
+    }
+
+    fn token(&self) -> Option<Secret> {
+        self.token.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn url(&self, segments: &[&str]) -> Url {
+        let mut url = self.base.clone();
+        // Cannot fail: the base is http(s).
+        if let Ok(mut path) = url.path_segments_mut() {
+            path.pop_if_empty().extend(segments);
+        }
+        url
+    }
+
+    pub async fn login_start(&self, device_name: &str) -> Result<LoginStart> {
+        let url = self.url(&["desktop", "login", "start"]);
+        let body = json!({ "deviceName": device_name });
+        self.retrying(Method::POST, url, Some(&body), false).await
+    }
+
+    /// Not retried: "approved" is answered only once, and the caller polls anyway.
+    pub async fn login_poll(&self, device_code: &Secret) -> Result<LoginPoll> {
+        let url = self.url(&["desktop", "login", "poll"]);
+        let body = json!({ "deviceCode": device_code.expose() });
+        self.once(Method::POST, url, Some(&body), false).await
+    }
+
+    pub async fn me(&self) -> Result<Me> {
+        self.get(&["desktop", "me"]).await
+    }
+
+    pub async fn logout(&self) -> Result<()> {
+        let url = self.url(&["desktop", "logout"]);
+        self.retrying::<serde_json::Value>(Method::POST, url, None, true)
+            .await
+            .map(drop)
+    }
+
+    pub async fn rules(&self) -> Result<ImageRules> {
+        self.get(&["uploads", "rules"]).await
+    }
+
+    pub async fn groups(&self) -> Result<Vec<Group>> {
+        self.get(&["groups", "mine"]).await
+    }
+
+    pub async fn search_manga(&self, query: &str, limit: u32) -> Result<Vec<Manga>> {
+        #[derive(Deserialize)]
+        struct Page {
+            data: Vec<Manga>,
+        }
+        let mut url = self.url(&["manga"]);
+        url.query_pairs_mut()
+            .append_pair("search", query)
+            .append_pair("limit", &limit.to_string());
+        let page: Page = self.retrying(Method::GET, url, None, false).await?;
+        Ok(page.data)
+    }
+
+    pub async fn chapters(&self, manga_id: &str) -> Result<Vec<Chapter>> {
+        let url = self.url(&["chapters", "by-manga", manga_id]);
+        self.retrying(Method::GET, url, None, false).await
+    }
+
+    pub async fn presign(&self, request: &PresignRequest<'_>) -> Result<Vec<Presigned>> {
+        let url = self.url(&["chapters", "presigned-urls"]);
+        let body = json!(request);
+        self.retrying(Method::POST, url, Some(&body), true).await
+    }
+
+    /// Never retried here: a repeat could create a second job.
+    pub async fn finalize(&self, request: &FinalizeRequest<'_>) -> Result<String> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Created {
+            job_id: String,
+        }
+        let url = self.url(&["chapters", "finalize"]);
+        let body = json!(request);
+        let created: Created = self.once(Method::POST, url, Some(&body), true).await?;
+        Ok(created.job_id)
+    }
+
+    pub async fn job(&self, job_id: &str) -> Result<Job> {
+        self.get(&["chapters", "finalize-jobs", job_id]).await
+    }
+
+    /// Streams one file to its presigned URL, without the API token.
+    pub async fn put_page(
+        &self,
+        url: &Secret,
+        file: &Path,
+        content_type: &str,
+        size: u64,
+    ) -> Result<()> {
+        let url = Url::parse(url.expose())
+            .ok()
+            .filter(is_safe_url)
+            .ok_or_else(|| Error::BadResponse("unusable upload address".into()))?;
+        let mut attempt = 0;
+        loop {
+            let body = tokio::fs::File::open(file).await?;
+            let sent = self
+                .storage
+                .put(url.clone())
+                .header(CONTENT_TYPE, content_type)
+                .header(CONTENT_LENGTH, size)
+                .body(body)
+                .send()
+                .await;
+            let error = match sent {
+                Ok(response) if response.status().is_success() => return Ok(()),
+                Ok(response) => Error::Storage(response.status().as_u16()),
+                Err(error) => network(error),
+            };
+            attempt += 1;
+            if attempt >= ATTEMPTS || !is_transient(&error) {
+                return Err(error);
+            }
+            self.back_off(attempt, None).await;
+        }
+    }
+
+    async fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<T> {
+        self.retrying(Method::GET, self.url(segments), None, true)
+            .await
+    }
+
+    async fn retrying<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&serde_json::Value>,
+        auth: bool,
+    ) -> Result<T> {
+        let mut attempt = 0;
+        loop {
+            let error = match self.once(method.clone(), url.clone(), body, auth).await {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            let retry_after = match &error {
+                Error::Server { retry_after, .. } => *retry_after,
+                _ => None,
+            };
+            attempt += 1;
+            if attempt >= ATTEMPTS
+                || !is_transient(&error)
+                || retry_after.is_some_and(|s| s > MAX_RETRY_AFTER)
+            {
+                return Err(error);
+            }
+            self.back_off(attempt, retry_after).await;
+        }
+    }
+
+    async fn back_off(&self, attempt: u32, retry_after: Option<u64>) {
+        let base = self.timing.retry_base * (1 << (attempt - 1));
+        let jitter = base.mul_f64(fastrand::f64() / 2.0);
+        let asked = Duration::from_secs(retry_after.unwrap_or(0));
+        tokio::time::sleep((base + jitter).max(asked)).await;
+    }
+
+    async fn once<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&serde_json::Value>,
+        auth: bool,
+    ) -> Result<T> {
+        let mut request = self.http.request(method, url).timeout(self.timing.request);
+        if auth {
+            let token = self.token().ok_or(Error::NotSignedIn)?;
+            request = request.header(AUTHORIZATION, format!("Bearer {}", token.expose()));
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.map_err(network)?;
+        let status = response.status();
+        if status.is_success() {
+            let bytes = response.bytes().await.map_err(network)?;
+            // serde_json errors quote the offending value, which could be a secret.
+            return serde_json::from_slice::<Envelope<T>>(&bytes)
+                .map(|e| e.data)
+                .map_err(|e| {
+                    Error::BadResponse(format!("bad JSON at column {}", e.column()).into())
+                });
+        }
+        if status == StatusCode::UNAUTHORIZED && auth {
+            return Err(Error::SignedOut);
+        }
+        let header_wait = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+        let body: ErrorBody = response.json().await.unwrap_or_default();
+        Err(Error::Server {
+            status: status.as_u16(),
+            message: body
+                .message
+                .unwrap_or_else(|| format!("Server menolak permintaan ({}).", status.as_u16())),
+            code: body.code,
+            retry_after: body.retry_after.or(header_wait),
+        })
+    }
+}
+
+/// Worth trying again for a request that is safe to repeat.
+pub(crate) fn is_transient(error: &Error) -> bool {
+    match error {
+        Error::Network(_) => true,
+        Error::Server { status, .. } => *status == 429 || *status >= 500,
+        Error::Storage(status) => *status == 429 || *status >= 500,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod engine;
 mod error;
 mod events;
 pub mod pages;

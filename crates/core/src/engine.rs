@@ -6,6 +6,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use real::{Config, Delays, OpenBrowser, RealEngine};
+
 /// Identifies one chapter from the moment its folder is added until it is removed.
 pub type ChapterId = u64;
 
@@ -173,3 +175,12 @@ pub trait Engine: Send + Sync {
     fn send(&self, command: Command);
     fn snapshot(&self) -> Snapshot;
 }
+
+mod actor;
+mod db;
+mod model;
+mod names;
+mod publish;
+mod queue;
+mod real;
+mod scan;

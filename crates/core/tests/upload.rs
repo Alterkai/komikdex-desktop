@@ -1,0 +1,407 @@
+mod common;
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{Finalize, Shared};
+use komikdex_core::api::{Api, Timing};
+use komikdex_core::process::ProcessOptions;
+use komikdex_core::upload::{UploadRequest, Uploader};
+use komikdex_core::{CancellationToken, Error, Event, Events, Result, Secret, no_events};
+
+struct Bench {
+    world: Shared,
+    api: Api,
+    folder: tempfile::TempDir,
+    data: tempfile::TempDir,
+}
+
+/// Page `i` is `300 + i` pixels wide, so the server can tell the order.
+fn write_page(folder: &Path, i: usize) {
+    let image = image::RgbImage::from_pixel(300 + i as u32, 320, image::Rgb([i as u8, 100, 100]));
+    image.save(folder.join(format!("{}.png", i + 1))).unwrap();
+}
+
+impl Bench {
+    async fn new(pages: usize) -> Self {
+        let (world, base) = common::serve().await;
+        let folder = tempfile::tempdir().unwrap();
+        for i in 0..pages {
+            write_page(folder.path(), i);
+        }
+        let api = Api::new(&base, Some(Secret::new("kdxd_test")))
+            .unwrap()
+            .with_timing(Timing::fast());
+        Self {
+            world,
+            api,
+            folder,
+            data: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    async fn upload_with(&self, cancel: CancellationToken, events: Events) -> Result<()> {
+        let uploader = Uploader {
+            api: &self.api,
+            data_dir: self.data.path().to_path_buf(),
+            options: ProcessOptions::default(),
+            events,
+            cancel,
+        };
+        uploader
+            .upload_chapter(&UploadRequest {
+                folder: self.folder.path().to_path_buf(),
+                manga_id: "m1".into(),
+                group_id: 5,
+                number: 12.0,
+                title: Some("  Judul  ".into()),
+            })
+            .await
+    }
+
+    async fn upload(&self) -> Result<()> {
+        self.upload_with(CancellationToken::new(), no_events())
+            .await
+    }
+
+    /// Cancels at the first event `stop` accepts, as if the app was closed.
+    async fn upload_until(&self, stop: fn(&Event) -> bool) {
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        let events: Events = Arc::new(move |event| {
+            if stop(&event) {
+                trigger.cancel();
+            }
+        });
+        let result = self.upload_with(cancel, events).await;
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    }
+
+    /// Lets queued server jobs run without the app.
+    async fn run_server_jobs(&self) {
+        self.api.job("job-0").await.unwrap();
+    }
+
+    fn plan(&self, steps: impl IntoIterator<Item = Finalize>) {
+        self.world.lock().unwrap().finalize_plan = steps.into_iter().collect::<VecDeque<_>>();
+    }
+
+    /// Widths of the published pages, in chapter order.
+    fn published(&self) -> Vec<u32> {
+        let world = self.world.lock().unwrap();
+        assert_eq!(world.chapters.len(), 1, "exactly one chapter");
+        assert!(!world.token_leaked);
+        world.chapters[0]
+            .2
+            .iter()
+            .map(|key| {
+                image::load_from_memory(&world.objects[key])
+                    .unwrap()
+                    .width()
+            })
+            .collect()
+    }
+
+    fn assert_published(&self, pages: usize) {
+        let expected: Vec<u32> = (0..pages).map(|i| 300 + i as u32).collect();
+        assert_eq!(self.published(), expected);
+        assert!(self.work_dirs().is_empty(), "work dir left behind");
+    }
+
+    fn work_dirs(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.data.path().join("work"))
+            .map(|dir| dir.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default()
+    }
+
+    fn puts(&self) -> usize {
+        self.world.lock().unwrap().put_count
+    }
+
+    fn finalizes(&self) -> usize {
+        self.world.lock().unwrap().finalize_count
+    }
+}
+
+#[tokio::test]
+async fn uploads_more_than_one_batch_in_order() {
+    let bench = Bench::new(60).await;
+    bench.upload().await.unwrap();
+    bench.assert_published(60);
+    assert_eq!(bench.world.lock().unwrap().presign_sizes, [50, 10]);
+    assert_eq!((bench.puts(), bench.finalizes()), (60, 1));
+}
+
+#[tokio::test]
+async fn resumes_after_stopping_while_processing() {
+    let bench = Bench::new(4).await;
+    bench
+        .upload_until(|e| matches!(e, Event::PageProcessed { .. }))
+        .await;
+    assert_eq!(bench.puts(), 0);
+    bench.upload().await.unwrap();
+    bench.assert_published(4);
+}
+
+#[tokio::test]
+async fn resumes_after_a_page_fails_to_upload() {
+    let bench = Bench::new(8).await;
+    bench.world.lock().unwrap().put_failures.insert(3, 400);
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::Storage(400)), "{error:?}");
+    assert_eq!(bench.finalizes(), 0);
+    let sent = bench.puts();
+    bench.upload().await.unwrap();
+    bench.assert_published(8);
+    // Only the page that failed is sent again.
+    assert_eq!(bench.puts(), sent + 1 + (8 - sent));
+    assert!(bench.puts() < 16);
+}
+
+#[tokio::test]
+async fn retries_a_transient_storage_error() {
+    let bench = Bench::new(3).await;
+    bench.world.lock().unwrap().put_failures.insert(1, 503);
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.puts(), 4);
+}
+
+#[tokio::test]
+async fn presigns_again_when_a_url_expired() {
+    let bench = Bench::new(3).await;
+    bench.world.lock().unwrap().put_failures.insert(2, 403);
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.world.lock().unwrap().presign_sizes, [3, 1]);
+}
+
+#[tokio::test]
+async fn resumes_when_finalize_never_got_through() {
+    let bench = Bench::new(3).await;
+    bench.plan([Finalize::Fail, Finalize::Fail]);
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::FinalizeUnknown(_)), "{error:?}");
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.puts(), 3);
+}
+
+#[tokio::test]
+async fn a_lost_finalize_answer_is_found_by_looking() {
+    let bench = Bench::new(3).await;
+    bench.plan([Finalize::PublishThenFail]);
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.finalizes(), 1);
+}
+
+#[tokio::test]
+async fn a_finalize_timeout_is_found_by_looking() {
+    let mut bench = Bench::new(2).await;
+    let timing = Timing {
+        request: Duration::from_millis(500),
+        ..Timing::fast()
+    };
+    bench.api = Api::new(bench.api.base().as_str(), Some(Secret::new("kdxd_test")))
+        .unwrap()
+        .with_timing(timing);
+    bench.plan([Finalize::PublishThenHang]);
+    bench.upload().await.unwrap();
+    bench.assert_published(2);
+    assert_eq!(bench.finalizes(), 1);
+}
+
+#[tokio::test]
+async fn a_still_queued_lost_job_never_makes_a_second_chapter() {
+    let bench = Bench::new(3).await;
+    bench.plan([Finalize::QueueThenFail]);
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.finalizes(), 2);
+}
+
+#[tokio::test]
+async fn resumes_after_being_closed_during_finalize() {
+    let bench = Bench::new(3).await;
+    bench.plan([Finalize::PublishThenHang]);
+    let cancel = CancellationToken::new();
+    let (trigger, world) = (cancel.clone(), bench.world.clone());
+    tokio::spawn(async move {
+        while world.lock().unwrap().chapters.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        trigger.cancel();
+    });
+    let result = bench.upload_with(cancel, no_events()).await;
+    assert!(matches!(result, Err(Error::Cancelled)));
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.finalizes(), 1);
+}
+
+#[tokio::test]
+async fn resumes_polling_the_same_job() {
+    let bench = Bench::new(3).await;
+    bench.world.lock().unwrap().job_stays_pending = true;
+    bench.upload_until(|e| *e == Event::Waiting).await;
+    bench.world.lock().unwrap().job_stays_pending = false;
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!((bench.puts(), bench.finalizes()), (3, 1));
+}
+
+#[tokio::test]
+async fn resends_keys_older_than_a_day() {
+    let bench = Bench::new(3).await;
+    bench.plan([Finalize::Fail, Finalize::Fail]);
+    bench.upload().await.unwrap_err();
+    let db = rusqlite::Connection::open(bench.data.path().join("uploads.db")).unwrap();
+    db.execute("UPDATE pages SET uploaded_at = uploaded_at - 90000", [])
+        .unwrap();
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.puts(), 6);
+}
+
+#[tokio::test]
+async fn changed_rules_reprocess_once() {
+    let bench = Bench::new(3).await;
+    bench.plan([Finalize::ChangeRules]);
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!((bench.puts(), bench.finalizes()), (6, 2));
+}
+
+#[tokio::test]
+async fn rules_that_keep_changing_give_up() {
+    let bench = Bench::new(2).await;
+    bench.world.lock().unwrap().rules_always_change = true;
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::RulesChanged), "{error:?}");
+    assert_eq!(bench.finalizes(), 2);
+}
+
+#[tokio::test]
+async fn an_existing_chapter_fails_before_any_work() {
+    let bench = Bench::new(3).await;
+    bench
+        .world
+        .lock()
+        .unwrap()
+        .chapters
+        .push((5, 12.0, Vec::new()));
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::DuplicateChapter(_)));
+    assert!(bench.world.lock().unwrap().presign_sizes.is_empty());
+    assert!(bench.work_dirs().is_empty());
+}
+
+#[tokio::test]
+async fn another_groups_chapter_is_no_duplicate() {
+    let bench = Bench::new(2).await;
+    bench
+        .world
+        .lock()
+        .unwrap()
+        .chapters
+        .push((6, 12.0, Vec::new()));
+    bench.upload().await.unwrap();
+}
+
+#[tokio::test]
+async fn signed_out_mid_way_keeps_the_upload() {
+    let bench = Bench::new(55).await;
+    bench.world.lock().unwrap().presigns_before_401 = Some(1);
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::SignedOut), "{error:?}");
+    assert_eq!(bench.work_dirs().len(), 1);
+    bench.world.lock().unwrap().presigns_before_401 = None;
+    bench.upload().await.unwrap();
+    bench.assert_published(55);
+    assert_eq!(bench.puts(), 55);
+}
+
+#[tokio::test]
+async fn cancel_during_upload_can_be_continued() {
+    let bench = Bench::new(12).await;
+    bench.world.lock().unwrap().put_delay = Duration::from_millis(30);
+    bench
+        .upload_until(|e| matches!(e, Event::PageUploaded { done: 4, .. }))
+        .await;
+    assert_eq!(bench.finalizes(), 0);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let before = bench.puts();
+    bench.upload().await.unwrap();
+    bench.assert_published(12);
+    assert!(bench.puts() - before <= 8);
+}
+
+#[tokio::test]
+async fn a_rejected_job_names_the_files_and_uploads_again_next_time() {
+    let bench = Bench::new(3).await;
+    bench.plan([Finalize::Reject(vec![1])]);
+    let error = bench.upload().await.unwrap_err();
+    let Error::JobFailed { pages, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(pages[0].file, "2.png");
+    assert!(error.message().contains("2.png: rusak"));
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.puts(), 6);
+}
+
+#[tokio::test]
+async fn nothing_is_uploaded_when_a_page_is_bad() {
+    let bench = Bench::new(3).await;
+    std::fs::write(bench.folder.path().join("2.png"), b"broken").unwrap();
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::Pages(ref p) if p[0].file == "2.png"));
+    assert!(bench.world.lock().unwrap().presign_sizes.is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_folder_is_processed_again() {
+    let bench = Bench::new(3).await;
+    bench.world.lock().unwrap().put_failures.insert(1, 400);
+    bench.upload().await.unwrap_err();
+    let before = bench.work_dirs();
+    write_page(bench.folder.path(), 3);
+    bench.world.lock().unwrap().put_failures.clear();
+    bench.world.lock().unwrap().put_failures.insert(100, 400);
+    bench.upload().await.unwrap();
+    bench.assert_published(4);
+    assert!(before.iter().all(|dir| !dir.exists()));
+}
+
+#[tokio::test]
+async fn the_same_upload_cannot_run_twice_at_once() {
+    let bench = Bench::new(2).await;
+    bench.world.lock().unwrap().put_delay = Duration::from_millis(300);
+    let second = async {
+        while bench.world.lock().unwrap().presign_sizes.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        bench.upload().await
+    };
+    let (first, second) = tokio::join!(bench.upload(), second);
+    first.unwrap();
+    assert!(matches!(second, Err(Error::Busy)), "{second:?}");
+}
+
+#[tokio::test]
+async fn pages_changed_after_finalize_are_not_reported_as_uploaded() {
+    let bench = Bench::new(2).await;
+    bench.world.lock().unwrap().job_stays_pending = true;
+    bench.upload_until(|e| *e == Event::Waiting).await;
+    bench.world.lock().unwrap().job_stays_pending = false;
+    // The job publishes the old pages; the user meanwhile added one.
+    bench.run_server_jobs().await;
+    write_page(bench.folder.path(), 2);
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::DuplicateChapter(_)), "{error:?}");
+    assert!(bench.work_dirs().is_empty());
+}

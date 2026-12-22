@@ -37,7 +37,10 @@ fn only_https_or_loopback_http_is_allowed() {
         "https://user:pw@komikdex.net",
         "komikdex.net",
     ] {
-        assert!(matches!(Api::new(url, None), Err(Error::BadApiUrl)), "{url}");
+        assert!(
+            matches!(Api::new(url, None), Err(Error::BadApiUrl)),
+            "{url}"
+        );
     }
 }
 
@@ -47,10 +50,16 @@ async fn unwraps_the_envelope_and_sends_the_token() {
     Mock::given(method("GET"))
         .and(path("/api/groups/mine"))
         .and(header("authorization", "Bearer kdxd_secret"))
-        .respond_with(ok(json!([{"id": 3, "slug": "a", "name": "A", "role": null, "x": 1}])))
+        .respond_with(ok(
+            json!([{"id": 3, "slug": "a", "name": "A", "role": null, "x": 1}]),
+        ))
         .mount(&server)
         .await;
-    let api = Api::new(&format!("{}/api/", server.uri()), Some(Secret::new("kdxd_secret"))).unwrap();
+    let api = Api::new(
+        &format!("{}/api/", server.uri()),
+        Some(Secret::new("kdxd_secret")),
+    )
+    .unwrap();
     let groups = api.groups().await.unwrap();
     assert_eq!((groups[0].id, groups[0].name.as_str()), (3, "A"));
 }
@@ -103,7 +112,10 @@ async fn a_long_retry_after_is_reported_instead_of_waited_for() {
         .mount(&server)
         .await;
     let error = client(&server).login_start("pc").await.unwrap_err();
-    assert_eq!(error.message(), "Terlalu sering. Coba lagi dalam 600 detik.");
+    assert_eq!(
+        error.message(),
+        "Terlalu sering. Coba lagi dalam 600 detik."
+    );
 }
 
 #[tokio::test]
@@ -153,7 +165,10 @@ async fn errors_and_debug_output_hide_secrets() {
         .with_timing(Timing::fast());
     let url = Secret::new("http://127.0.0.1:1/bucket/key?X-Amz-Signature=sig");
     let file = tempfile::NamedTempFile::new().unwrap();
-    let put = api.put_page(&url, file.path(), "image/webp", 0).await.unwrap_err();
+    let put = api
+        .put_page(&url, file.path(), "image/webp", 0)
+        .await
+        .unwrap_err();
     let get = api.groups().await.unwrap_err();
     for error in [put, get] {
         let text = format!("{error} {error:?}");

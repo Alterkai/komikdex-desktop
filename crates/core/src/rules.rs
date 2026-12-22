@@ -139,11 +139,7 @@ pub fn check_page(meta: &PageMeta, rules: &ImageRules, compressed: bool) -> Vec<
     } else if meta.bytes > max_bytes {
         add(
             ViolationCode::TooLarge,
-            format!(
-                "Ukuran {} melebihi batas {}",
-                mb(meta.bytes),
-                mb(max_bytes)
-            ),
+            format!("Ukuran {} melebihi batas {}", mb(meta.bytes), mb(max_bytes)),
         );
     }
 
@@ -169,19 +165,13 @@ pub fn check_page(meta: &PageMeta, rules: &ImageRules, compressed: bool) -> Vec<
     if f64::from(width) < rules.min_width {
         add(
             ViolationCode::TooNarrow,
-            format!(
-                "Lebar {width}px kurang dari minimum {}px",
-                rules.min_width
-            ),
+            format!("Lebar {width}px kurang dari minimum {}px", rules.min_width),
         );
     }
     if f64::from(width) > rules.max_width {
         add(
             ViolationCode::TooWide,
-            format!(
-                "Lebar {width}px melebihi maksimum {}px",
-                rules.max_width
-            ),
+            format!("Lebar {width}px melebihi maksimum {}px", rules.max_width),
         );
     }
     if f64::from(height) > f64::from(width) * rules.max_aspect_ratio {

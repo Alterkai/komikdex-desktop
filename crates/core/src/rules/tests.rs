@@ -6,7 +6,12 @@ fn rules() -> ImageRules {
 }
 
 fn page(bytes: u64, format: Option<&str>, width: u32, height: u32) -> PageMeta<'_> {
-    PageMeta { bytes, format, width, height }
+    PageMeta {
+        bytes,
+        format,
+        width,
+        height,
+    }
 }
 
 fn ok_page<'a>() -> PageMeta<'a> {
@@ -14,7 +19,10 @@ fn ok_page<'a>() -> PageMeta<'a> {
 }
 
 fn codes(meta: PageMeta, compressed: bool) -> Vec<ViolationCode> {
-    check_page(&meta, &rules(), compressed).into_iter().map(|v| v.code).collect()
+    check_page(&meta, &rules(), compressed)
+        .into_iter()
+        .map(|v| v.code)
+        .collect()
 }
 
 fn rect(top: u32, height: u32) -> SliceRect {
@@ -29,7 +37,13 @@ fn defaults_mirror_server_and_unknown_fields_are_ignored() {
         "sliceHeightRatio":1.3333333333333333,"minWidth":300,"maxWidth":2500,
         "maxPixels":12500000,"webpQuality":82,"commentImages":{"maxBytes":1},"new":true}"#;
     let parsed: ImageRules = serde_json::from_str(json).unwrap();
-    assert_eq!(parsed, ImageRules { version: "abc".into(), ..rules() });
+    assert_eq!(
+        parsed,
+        ImageRules {
+            version: "abc".into(),
+            ..rules()
+        }
+    );
 }
 
 #[test]
@@ -50,9 +64,18 @@ fn covers_a_long_strip_exactly() {
     let rects = compute_slice_rects(800, 30_000, &rules());
     let max = 1066;
     assert_eq!(rects.len(), 30_000usize.div_ceil(max));
-    assert!(rects[..rects.len() - 1].iter().all(|r| r.height == max as u32));
+    assert!(
+        rects[..rects.len() - 1]
+            .iter()
+            .all(|r| r.height == max as u32)
+    );
     assert_eq!(rects.iter().map(|r| r.height).sum::<u32>(), 30_000);
-    assert!(rects.iter().enumerate().all(|(i, r)| r.top == (i * max) as u32));
+    assert!(
+        rects
+            .iter()
+            .enumerate()
+            .all(|(i, r)| r.top == (i * max) as u32)
+    );
 }
 
 #[test]
@@ -96,15 +119,24 @@ fn applies_per_mode_formats_and_byte_limits() {
             );
         }
     }
-    assert_eq!(codes(page(3_000_001, Some(WEBP), 1000, 1500), true), [ViolationCode::TooLarge]);
+    assert_eq!(
+        codes(page(3_000_001, Some(WEBP), 1000, 1500), true),
+        [ViolationCode::TooLarge]
+    );
     assert!(codes(page(3_000_000, Some(WEBP), 1000, 1500), true).is_empty());
     assert!(codes(page(3_000_001, Some(PNG), 1000, 1500), false).is_empty());
-    assert_eq!(codes(page(8_000_001, Some(PNG), 1000, 1500), false), [ViolationCode::TooLarge]);
+    assert_eq!(
+        codes(page(8_000_001, Some(PNG), 1000, 1500), false),
+        [ViolationCode::TooLarge]
+    );
 }
 
 #[test]
 fn rejects_empty_files_and_bad_dimensions() {
-    assert_eq!(codes(page(0, Some(WEBP), 1000, 1500), true), [ViolationCode::Empty]);
+    assert_eq!(
+        codes(page(0, Some(WEBP), 1000, 1500), true),
+        [ViolationCode::Empty]
+    );
     for (w, h) in [(0, 1500), (1000, 0)] {
         assert_eq!(
             codes(page(500_000, Some(WEBP), w, h), true),
@@ -115,9 +147,15 @@ fn rejects_empty_files_and_bad_dimensions() {
 
 #[test]
 fn enforces_width_bounds_and_pixel_budget() {
-    assert_eq!(codes(page(1, Some(WEBP), 299, 400), true), [ViolationCode::TooNarrow]);
+    assert_eq!(
+        codes(page(1, Some(WEBP), 299, 400), true),
+        [ViolationCode::TooNarrow]
+    );
     assert!(codes(page(1, Some(WEBP), 2501, 2500), true).contains(&ViolationCode::TooWide));
-    let tight = ImageRules { max_pixels: 1_000_000.0, ..rules() };
+    let tight = ImageRules {
+        max_pixels: 1_000_000.0,
+        ..rules()
+    };
     let found = check_page(&page(1, Some(WEBP), 1000, 1001), &tight, true);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].code, ViolationCode::TooManyPixels);
@@ -176,7 +214,10 @@ fn downscales_wide_pages_then_slices() {
 
 #[test]
 fn caps_width_to_the_pixel_budget() {
-    let tight = ImageRules { max_pixels: 2_000_000.0, ..rules() };
+    let tight = ImageRules {
+        max_pixels: 2_000_000.0,
+        ..rules()
+    };
     assert_eq!(plan(2400, 2400, PNG, 500_000, &tight, true).width, 1000);
 }
 
@@ -197,7 +238,9 @@ fn refuses_narrow_pages() {
 #[test]
 fn every_planned_output_passes_check_page() {
     let rules = rules();
-    let sizes = [300, 301, 719, 800, 1000, 1080, 2400, 2500, 2501, 3333, 5000, 9999];
+    let sizes = [
+        300, 301, 719, 800, 1000, 1080, 2400, 2500, 2501, 3333, 5000, 9999,
+    ];
     let heights = [1, 300, 1500, 2160, 2161, 3334, 5001, 15_000, 30_000, 65_535];
     for w in sizes {
         for h in heights {

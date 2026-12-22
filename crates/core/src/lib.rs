@@ -10,6 +10,7 @@ pub mod rules;
 mod secret;
 #[cfg(test)]
 mod test_images;
+pub mod upload;
 
 pub use error::{Error, PageFailure, Result};
 pub use events::{Event, Events, no_events};

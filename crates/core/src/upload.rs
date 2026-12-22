@@ -1,0 +1,495 @@
+//! Uploading one chapter, resumable at every step and never creating it twice.
+
+mod store;
+
+use std::fs::{File, TryLockError};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use futures_util::{StreamExt, stream};
+use tokio::time::{Instant, sleep};
+use tokio_util::sync::CancellationToken;
+
+use crate::api::{Api, FinalizeRequest, Job, JobStatus, PresignFile, PresignRequest, is_transient};
+use crate::error::{Error, PageFailure, Result};
+use crate::events::{Event, Events};
+use crate::hash_hex;
+use crate::pages::{PageFile, list_pages};
+use crate::process::{ProcessOptions, process_pages};
+use crate::rules::ImageRules;
+use store::{PageRow, Record, State, Store};
+
+const BATCH: usize = 50;
+const PARALLEL_PUTS: usize = 4;
+/// The server deletes staged files after 48 hours.
+const KEY_LIFETIME_SECS: u64 = 24 * 60 * 60;
+const PRESIGN_ROUNDS: usize = 3;
+const EXISTENCE_CHECKS: usize = 3;
+
+#[derive(Debug, Clone)]
+pub struct UploadRequest {
+    pub folder: PathBuf,
+    pub manga_id: String,
+    pub group_id: i64,
+    pub number: f64,
+    pub title: Option<String>,
+}
+
+pub struct Uploader<'a> {
+    pub api: &'a Api,
+    /// Holds the progress database, processed pages and locks.
+    pub data_dir: PathBuf,
+    pub options: ProcessOptions,
+    pub events: Events,
+    pub cancel: CancellationToken,
+}
+
+/// Everything about one call that the steps share.
+struct Run<'r> {
+    request: &'r UploadRequest,
+    id: String,
+    store: Store,
+}
+
+enum Waited {
+    Done,
+    Failed(Job),
+    /// The server no longer knows the job and the chapter is not there.
+    Gone,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn fingerprint(pages: &[PageFile]) -> String {
+    let parts: Vec<String> = pages
+        .iter()
+        .flat_map(|p| [p.name.clone(), p.size.to_string(), p.modified.to_string()])
+        .collect();
+    hash_hex(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn is_rules_conflict(error: &Error) -> bool {
+    matches!(error, Error::Server { status: 409, message, .. }
+        if message.to_lowercase().contains("aturan upload"))
+}
+
+impl Uploader<'_> {
+    pub async fn upload_chapter(&self, request: &UploadRequest) -> Result<()> {
+        if !request.number.is_finite() || request.number < 0.0 {
+            return Err(Error::BadNumber);
+        }
+        let id = hash_hex(&[
+            self.api.base().as_str(),
+            &request.manga_id,
+            &request.group_id.to_string(),
+            &request.number.to_string(),
+        ]);
+        let _lock = self.lock(&id)?;
+        let run = Run {
+            request,
+            id,
+            store: Store::open(&self.data_dir)?,
+        };
+
+        let record = run.store.load(&run.id)?;
+        if self.guard(self.chapter_exists(request)).await? {
+            // Ours, if a finalize had already been sent for these same pages.
+            let sent = record
+                .as_ref()
+                .filter(|r| matches!(r.state, State::Finalizing | State::Polling));
+            // A folder that can no longer be read cannot have been changed for a retry.
+            let ours = sent.is_some_and(|r| {
+                list_pages(&request.folder)
+                    .map_or(true, |list| fingerprint(&list.pages) == r.fingerprint)
+            });
+            if let Some(record) = &record {
+                self.discard(&run, record)?;
+            }
+            return match ours {
+                true => Ok(()),
+                false => Err(Error::DuplicateChapter(request.number.to_string())),
+            };
+        }
+
+        let listed = list_pages(&request.folder)?;
+        for warning in listed.warnings {
+            (self.events)(Event::Warning(warning));
+        }
+        let fingerprint = fingerprint(&listed.pages);
+
+        if let Some(record) = &record
+            && record.state == State::Polling
+            && let Some(job_id) = &record.job_id
+        {
+            let same = record.fingerprint == fingerprint;
+            match self.guard(self.wait_for_job(request, job_id)).await? {
+                Waited::Done => {
+                    self.discard(&run, record)?;
+                    return match same {
+                        true => Ok(()),
+                        false => Err(Error::DuplicateChapter(request.number.to_string())),
+                    };
+                }
+                Waited::Failed(job) => {
+                    let error = job_failed(&job, &run.store.pages(&run.id)?);
+                    run.store.reset_uploads(&run.id)?;
+                    if same {
+                        return Err(error);
+                    }
+                }
+                Waited::Gone => run.store.reset_uploads(&run.id)?,
+            }
+        }
+
+        let mut rules_changed = false;
+        loop {
+            match self.attempt(&run, &listed.pages, &fingerprint).await {
+                Err(error) if is_rules_conflict(&error) => {
+                    if rules_changed {
+                        return Err(Error::RulesChanged);
+                    }
+                    rules_changed = true;
+                    (self.events)(Event::RulesChanged);
+                }
+                result => return result,
+            }
+        }
+    }
+
+    /// Process (unless already done), upload what is missing, finalize.
+    async fn attempt(&self, run: &Run<'_>, sources: &[PageFile], fingerprint: &str) -> Result<()> {
+        let rules = self.guard(self.api.rules()).await?;
+        let record = self.prepare(run, sources, fingerprint, &rules).await?;
+        self.guard(self.upload_missing(run, &record, &rules))
+            .await?;
+        self.guard(self.finalize(run, &record, &rules)).await
+    }
+
+    fn work_root(&self) -> PathBuf {
+        self.data_dir.join("work")
+    }
+
+    fn lock(&self, id: &str) -> Result<File> {
+        let dir = self.data_dir.join("locks");
+        std::fs::create_dir_all(&dir)?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(format!("{id}.lock")))?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => Err(Error::Busy),
+            Err(TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    async fn guard<T>(&self, step: impl Future<Output = Result<T>>) -> Result<T> {
+        if self.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        self.cancel
+            .run_until_cancelled(step)
+            .await
+            .unwrap_or(Err(Error::Cancelled))
+    }
+
+    async fn chapter_exists(&self, request: &UploadRequest) -> Result<bool> {
+        let chapters = self.api.chapters(&request.manga_id).await?;
+        Ok(chapters
+            .iter()
+            .any(|c| c.group_id() == Some(request.group_id) && c.number == request.number))
+    }
+
+    /// Like [`Self::chapter_exists`], giving a job that is still publishing a moment.
+    async fn chapter_appears(&self, request: &UploadRequest) -> bool {
+        for check in 0..EXISTENCE_CHECKS {
+            if check > 0 {
+                sleep(self.api.timing().job_poll).await;
+            }
+            // Unreachable counts as not seen; the state on disk stays for later.
+            if self.chapter_exists(request).await.unwrap_or(false) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn discard(&self, run: &Run<'_>, record: &Record) -> Result<()> {
+        // Leftover files only cost disk space, so failing to delete them is fine.
+        let _ = std::fs::remove_dir_all(self.work_root().join(&record.work));
+        run.store.remove(&run.id)
+    }
+
+    /// The processed pages for exactly this folder and these rules.
+    async fn prepare(
+        &self,
+        run: &Run<'_>,
+        sources: &[PageFile],
+        fingerprint: &str,
+        rules: &ImageRules,
+    ) -> Result<Record> {
+        if let Some(record) = run.store.load(&run.id)? {
+            let work = self.work_root().join(&record.work);
+            let reusable = record.fingerprint == fingerprint
+                && record.rules_version == rules.version
+                && record.state != State::Processing
+                && run.store.pages(&run.id)?.iter().all(|p| {
+                    std::fs::metadata(work.join(&p.file)).is_ok_and(|m| m.len() == p.size)
+                });
+            if reusable {
+                return Ok(record);
+            }
+            self.discard(run, &record)?;
+        }
+
+        let record = Record {
+            state: State::Processing,
+            job_id: None,
+            fingerprint: fingerprint.to_string(),
+            rules_version: rules.version.clone(),
+            work: hash_hex(&[&run.id, fingerprint, &rules.version]),
+        };
+        let work = self.work_root().join(&record.work);
+        if work.exists() {
+            std::fs::remove_dir_all(&work)?;
+        }
+        std::fs::create_dir_all(&work)?;
+        run.store.begin(&run.id, &record)?;
+
+        let (sources, rules, options) = (sources.to_vec(), rules.clone(), self.options.clone());
+        let (cancel, events) = (self.cancel.clone(), self.events.clone());
+        let pages = tokio::task::spawn_blocking(move || {
+            process_pages(&sources, &rules, &work, &options, &cancel, &events)
+        })
+        .await
+        .map_err(|e| Error::Io(std::io::Error::other(e)))??;
+        run.store.set_pages(&run.id, &pages)?;
+        Ok(Record {
+            state: State::Uploading,
+            ..record
+        })
+    }
+
+    async fn upload_missing(
+        &self,
+        run: &Run<'_>,
+        record: &Record,
+        rules: &ImageRules,
+    ) -> Result<()> {
+        let work = self.work_root().join(&record.work);
+        for round in 0.. {
+            let pages = run.store.pages(&run.id)?;
+            let total = pages.len();
+            let missing: Vec<&PageRow> = pages
+                .iter()
+                .filter(|p| {
+                    p.key.is_none()
+                        || p.uploaded_at
+                            .is_none_or(|at| now().saturating_sub(at) > KEY_LIFETIME_SECS)
+                })
+                .collect();
+            if missing.is_empty() {
+                break;
+            }
+            if round == PRESIGN_ROUNDS {
+                return Err(Error::Storage(403));
+            }
+            let mut done = total - missing.len();
+            for batch in missing.chunks(BATCH) {
+                let urls = self
+                    .api
+                    .presign(&PresignRequest {
+                        manga_id: &run.request.manga_id,
+                        group_id: run.request.group_id,
+                        pipeline: "client",
+                        rules_version: &rules.version,
+                        compress_images: true,
+                        files: batch
+                            .iter()
+                            .map(|p| PresignFile {
+                                content_type: &p.content_type,
+                                size: p.size,
+                            })
+                            .collect(),
+                    })
+                    .await?;
+                if urls.len() != batch.len() {
+                    return Err(Error::BadResponse(
+                        "wrong number of upload addresses".into(),
+                    ));
+                }
+                let puts: Vec<_> = batch
+                    .iter()
+                    .zip(urls)
+                    .map(|(page, target)| {
+                        let file = work.join(&page.file);
+                        async move {
+                            let sent = self
+                                .api
+                                .put_page(&target.url, &file, &page.content_type, page.size)
+                                .await;
+                            (page.index, target.key, sent)
+                        }
+                    })
+                    .collect();
+                let mut puts = stream::iter(puts).buffer_unordered(PARALLEL_PUTS);
+                // The rest of the batch still finishes, so it need not be resent.
+                let mut failure = None;
+                while let Some((index, key, sent)) = puts.next().await {
+                    match sent {
+                        Ok(()) => {
+                            run.store.mark_uploaded(&run.id, index, &key, now())?;
+                            done += 1;
+                            (self.events)(Event::PageUploaded { done, total });
+                        }
+                        // The address expired: the next round asks for a new one.
+                        Err(Error::Storage(403)) => {}
+                        Err(error) => failure = Some(error),
+                    }
+                }
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn finalize(&self, run: &Run<'_>, record: &Record, rules: &ImageRules) -> Result<()> {
+        let request = run.request;
+        let pages = run.store.pages(&run.id)?;
+        let keys: Vec<String> = pages.iter().filter_map(|p| p.key.clone()).collect();
+        let title = request
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        let body = FinalizeRequest {
+            manga_id: &request.manga_id,
+            group_id: request.group_id,
+            number: request.number,
+            title,
+            staging_keys: &keys,
+            compress_images: true,
+            pipeline: "client",
+            rules_version: &rules.version,
+        };
+        // True once an earlier request may have created a job.
+        let mut unknown = record.state == State::Finalizing;
+        let mut resent = false;
+        (self.events)(Event::Finalizing);
+        let job_id = loop {
+            run.store.set_state(&run.id, State::Finalizing, None)?;
+            let error = match self.api.finalize(&body).await {
+                Ok(job_id) => break job_id,
+                Err(error) => error,
+            };
+            match error {
+                _ if is_rules_conflict(&error) => {
+                    run.store.set_state(&run.id, State::Uploading, None)?;
+                    return Err(error);
+                }
+                Error::Server { status: 409, .. } => {
+                    self.discard(run, record)?;
+                    return match unknown {
+                        true => Ok(()),
+                        false => Err(Error::DuplicateChapter(request.number.to_string())),
+                    };
+                }
+                // Refused outright, so this request created nothing.
+                Error::Server {
+                    status: 400..500, ..
+                }
+                | Error::SignedOut
+                | Error::NotSignedIn => {
+                    if !unknown {
+                        run.store.set_state(&run.id, State::Uploading, None)?;
+                    }
+                    return Err(error);
+                }
+                _ => {
+                    unknown = true;
+                    if self.chapter_appears(request).await {
+                        return self.discard(run, record);
+                    }
+                    if resent {
+                        return Err(Error::FinalizeUnknown(Box::new(error)));
+                    }
+                    resent = true;
+                }
+            }
+        };
+        run.store
+            .set_state(&run.id, State::Polling, Some(&job_id))?;
+
+        match self.wait_for_job(request, &job_id).await? {
+            Waited::Done => self.discard(run, record),
+            // A job from a lost request may have created the chapter first.
+            Waited::Failed(_) if unknown && self.chapter_appears(request).await => {
+                self.discard(run, record)
+            }
+            Waited::Failed(job) => {
+                run.store.reset_uploads(&run.id)?;
+                Err(job_failed(&job, &pages))
+            }
+            Waited::Gone => {
+                run.store.reset_uploads(&run.id)?;
+                Err(Error::JobFailed {
+                    message: "Server tidak menemukan proses upload-nya.".into(),
+                    pages: Vec::new(),
+                })
+            }
+        }
+    }
+
+    async fn wait_for_job(&self, request: &UploadRequest, job_id: &str) -> Result<Waited> {
+        let deadline = Instant::now() + self.api.timing().job_limit;
+        (self.events)(Event::Waiting);
+        loop {
+            match self.api.job(job_id).await {
+                Ok(job) if job.status == JobStatus::Done => return Ok(Waited::Done),
+                Ok(job) if job.status == JobStatus::Failed => return Ok(Waited::Failed(job)),
+                Ok(_) => {}
+                Err(Error::Server { status: 404, .. }) => {
+                    return Ok(match self.chapter_exists(request).await? {
+                        true => Waited::Done,
+                        false => Waited::Gone,
+                    });
+                }
+                Err(error) if is_transient(&error) => {}
+                Err(error) => return Err(error),
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::StillProcessing);
+            }
+            sleep(self.api.timing().job_poll).await;
+        }
+    }
+}
+
+/// Maps the server's page positions back to the files the user picked.
+fn job_failed(job: &Job, pages: &[PageRow]) -> Error {
+    let failures = job
+        .validation_errors
+        .iter()
+        .flatten()
+        .map(|e| PageFailure {
+            file: pages
+                .get(e.index)
+                .map_or_else(|| format!("halaman {}", e.index + 1), |p| p.source.clone()),
+            reason: e.message.clone(),
+        })
+        .collect();
+    Error::JobFailed {
+        message: job
+            .error
+            .clone()
+            .unwrap_or_else(|| "penyebabnya tidak disebutkan.".into()),
+        pages: failures,
+    }
+}

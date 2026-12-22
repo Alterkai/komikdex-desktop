@@ -58,10 +58,7 @@ fn failures(result: Result<Vec<OutputPage>>) -> Vec<PageFailure> {
 
 #[test]
 fn converts_and_slices_in_source_order_and_every_output_is_valid() {
-    let run = Run::new(&[
-        ("10.png", png(400, 1600)),
-        ("2.jpg", jpeg(600, 800)),
-    ]);
+    let run = Run::new(&[("10.png", png(400, 1600)), ("2.jpg", jpeg(600, 800))]);
     let pages = run.run().unwrap();
     assert_eq!(
         sizes(&pages),
@@ -73,7 +70,10 @@ fn converts_and_slices_in_source_order_and_every_output_is_valid() {
         let data = fs::read(&page.path).unwrap();
         assert_eq!(data.len() as u64, page.size);
         let decoded = decode(&page.path);
-        assert_eq!((decoded.width(), decoded.height()), (page.width, page.height));
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            (page.width, page.height)
+        );
         let meta = PageMeta {
             bytes: page.size,
             format: Some(page.content_type),
@@ -164,7 +164,13 @@ fn accepts_grayscale_and_16_bit() {
     let deep = image::ImageBuffer::from_pixel(400, 400, image::Rgb([30_000u16, 100, 100]));
     let run = Run::new(&[
         ("1.png", encode(gray.into(), image::ImageFormat::Png)),
-        ("2.png", encode(image::DynamicImage::ImageRgb16(deep), image::ImageFormat::Png)),
+        (
+            "2.png",
+            encode(
+                image::DynamicImage::ImageRgb16(deep),
+                image::ImageFormat::Png,
+            ),
+        ),
     ]);
     assert_eq!(run.run().unwrap().len(), 2);
 }
@@ -197,8 +203,9 @@ fn an_output_over_the_byte_limit_is_a_failure() {
 
 #[test]
 fn a_tiny_memory_budget_still_finishes() {
-    let files: Vec<(String, Vec<u8>)> =
-        (0..6).map(|i| (format!("{i}.png"), png(400, 400))).collect();
+    let files: Vec<(String, Vec<u8>)> = (0..6)
+        .map(|i| (format!("{i}.png"), png(400, 400)))
+        .collect();
     let run = Run::new(
         &files
             .iter()

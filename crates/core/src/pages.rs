@@ -32,9 +32,7 @@ pub fn list_pages(dir: &Path) -> Result<PageList> {
             continue;
         }
         if meta.is_dir() {
-            warnings.push(format!(
-                "Folder \"{name}\" di dalamnya tidak ikut dibaca."
-            ));
+            warnings.push(format!("Folder \"{name}\" di dalamnya tidak ikut dibaca."));
             continue;
         }
         let supported = entry.path().extension().is_some_and(|e| {
@@ -43,7 +41,9 @@ pub fn list_pages(dir: &Path) -> Result<PageList> {
                 .any(|s| e.eq_ignore_ascii_case(s))
         });
         if !supported {
-            warnings.push(format!("File \"{name}\" dilewati karena bukan jpg, png, atau webp."));
+            warnings.push(format!(
+                "File \"{name}\" dilewati karena bukan jpg, png, atau webp."
+            ));
             continue;
         }
         let modified = meta

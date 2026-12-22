@@ -36,7 +36,9 @@ async fn poll(server: &MockServer, response: ResponseTemplate, times: Option<u64
 }
 
 fn api(server: &MockServer) -> Api {
-    Api::new(&server.uri(), None).unwrap().with_timing(Timing::fast())
+    Api::new(&server.uri(), None)
+        .unwrap()
+        .with_timing(Timing::fast())
 }
 
 struct Outcome {

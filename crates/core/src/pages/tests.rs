@@ -32,7 +32,13 @@ fn zero_padding_has_a_stable_order() {
 
 #[test]
 fn skips_junk_silently_and_warns_about_unsupported_files() {
-    let dir = folder(&["1.jpg", ".hidden.jpg", "Thumbs.db", "desktop.ini", "note.txt"]);
+    let dir = folder(&[
+        "1.jpg",
+        ".hidden.jpg",
+        "Thumbs.db",
+        "desktop.ini",
+        "note.txt",
+    ]);
     fs::create_dir(dir.path().join("sub")).unwrap();
     fs::write(dir.path().join("sub/2.jpg"), b"x").unwrap();
     let list = list_pages(dir.path()).unwrap();

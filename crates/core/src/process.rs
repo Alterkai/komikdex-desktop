@@ -147,7 +147,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn unreadable<E>(_: E) -> Failure {
-    Failure::Page("File tidak bisa dibaca sebagai gambar (rusak atau format tidak didukung).".into())
+    Failure::Page(
+        "File tidak bisa dibaca sebagai gambar (rusak atau format tidak didukung).".into(),
+    )
 }
 
 impl Job<'_> {
@@ -282,10 +284,7 @@ impl Job<'_> {
 }
 
 fn is_animated_webp(data: &[u8]) -> bool {
-    data.len() > 20
-        && &data[..4] == b"RIFF"
-        && &data[8..16] == b"WEBPVP8X"
-        && data[20] & 0x02 != 0
+    data.len() > 20 && &data[..4] == b"RIFF" && &data[8..16] == b"WEBPVP8X" && data[20] & 0x02 != 0
 }
 
 #[derive(Clone, Copy)]

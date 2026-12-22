@@ -67,6 +67,12 @@ struct Local {
     dropped: Vec<PathBuf>,
     geometry: Option<Geometry>,
     choices: Choices,
+    /// Manga ids the settings dialog takes a page to try from, and which page.
+    preview_from: Vec<String>,
+    preview_nth: usize,
+    /// Something was tried since the dialog opened.
+    previewed: bool,
+    shown_sample: Option<Arc<komikdex_core::engine::Sample>>,
     /// The library was asked for since signing in, so the tabs can be right.
     asked_library: bool,
     modifiers: winit::keyboard::ModifiersState,
@@ -692,6 +698,12 @@ impl Controller {
         on!(on_stop_job, |this| this.send(Command::StopLibraryJob));
         on!(on_retry_job, |this, page| this.retry_job(page));
         on!(on_toggle_failures, |this, page| this.toggle_failures(page));
+        on!(on_open_settings, |this| this.open_settings());
+        on!(on_settings_edited, |this| this.refresh());
+        on!(on_reset_settings, |this| this.reset_settings());
+        on!(on_save_settings, |this| this.save_settings());
+        on!(on_preview_settings, |this, another| this
+            .preview_settings(another));
         on!(on_restore_backup, |this, choose| this
             .restore_backup(choose));
         on!(on_restore_images, |this, key| this.restore_images(&key));

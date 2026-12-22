@@ -42,6 +42,15 @@ pub enum Command {
     StartBackup(Vec<String>),
     /// Manga ids. Replaces heavy pages on the website with smaller ones.
     StartOptimize(Vec<String>),
+    /// How later optimising converts pages; ignored while one runs.
+    SetOptimizeSettings(OptimizeSettings),
+    /// Tries settings on one heavy page of these manga ids, changing nothing.
+    /// Another number shows another page.
+    PreviewOptimize {
+        mangas: Vec<String>,
+        settings: OptimizeSettings,
+        nth: usize,
+    },
     /// Stops after the current page; what is done stays done.
     StopLibraryJob,
     /// Lists chapters of a backup that the website no longer has as drafts.
@@ -197,11 +206,86 @@ pub struct Library {
     pub mangas: Vec<LibraryManga>,
     /// Whether this account may replace pages.
     pub can_optimize: bool,
+    pub settings: OptimizeSettings,
+    pub preview: Preview,
     pub backup_folder: Option<PathBuf>,
     /// The running job, or the last one until another starts.
     pub job: Option<LibraryJob>,
     /// Chapters optimised from this computer, newest first.
     pub optimized: Vec<OptimizedChapter>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OptimizeFormat {
+    /// Lossy WebP.
+    #[default]
+    Webp,
+    /// Lossless WebP; `quality` below 100 rounds colours off first.
+    WebpLossless,
+}
+
+/// How heavy pages are converted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptimizeSettings {
+    pub format: OptimizeFormat,
+    /// [`Self::MIN_QUALITY`] to 100.
+    pub quality: u8,
+    /// Removes the faint tint of scanned black and white pages.
+    pub gray: bool,
+    /// Wider pages are scaled down to this; 0 leaves it to the website's limit.
+    pub max_width: u32,
+    /// Percent a page has to shrink to be replaced.
+    pub min_saving: u8,
+}
+
+impl OptimizeSettings {
+    pub const MIN_QUALITY: u8 = 30;
+}
+
+impl Default for OptimizeSettings {
+    fn default() -> Self {
+        Self {
+            format: OptimizeFormat::Webp,
+            quality: 82,
+            gray: false,
+            max_width: 0,
+            min_saving: 25,
+        }
+    }
+}
+
+/// The latest [`Command::PreviewOptimize`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Preview {
+    pub busy: bool,
+    pub error: Option<String>,
+    pub sample: Option<Arc<Sample>>,
+}
+
+/// The same part of a page before and after, in the old page's pixels.
+#[derive(Debug, PartialEq)]
+pub struct Sample {
+    /// Such as "Judul Manga chapter 12, halaman 3".
+    pub page: String,
+    pub settings: OptimizeSettings,
+    pub before: SampleSide,
+    pub after: SampleSide,
+    /// Whether an optimisation with these settings would replace the page.
+    pub replaces: bool,
+    /// Files the page becomes; more than one when it is a long strip.
+    pub slices: usize,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct SampleSide {
+    pub bytes: u64,
+    /// Of the whole page.
+    pub width: u32,
+    pub height: u32,
+    pub crop_width: u32,
+    pub crop_height: u32,
+    /// RGB, row by row.
+    pub crop: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -228,7 +312,7 @@ pub struct LibraryJob {
     pub state: LibraryJobState,
     pub chapters_done: usize,
     pub chapters_total: usize,
-    /// Such as "Judul Manga · Chapter 12".
+    /// Such as "Judul Manga chapter 12".
     pub current: String,
     /// Of all its chapters together.
     pub pages_done: usize,

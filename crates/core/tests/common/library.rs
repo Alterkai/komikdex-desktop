@@ -56,8 +56,8 @@ pub struct LibraryWorld {
     /// Sizes of every accepted replacement request.
     pub batches: Vec<usize>,
     pub restores: Vec<String>,
-    /// (chapter, position, old entry)
-    replaced: Vec<(String, usize, String)>,
+    /// (chapter, new entries, old entry)
+    replaced: Vec<(String, Vec<String>, String)>,
     uploads: HashMap<String, u64>,
 }
 
@@ -212,7 +212,7 @@ async fn presign(
         return refused;
     }
     let sizes: Vec<u64> = serde_json::from_value(body["sizes"].clone()).unwrap();
-    assert!((1..=50).contains(&sizes.len()), "{}", sizes.len());
+    assert!((1..=200).contains(&sizes.len()), "{}", sizes.len());
     let urls: Vec<Value> = sizes
         .into_iter()
         .map(|size| {
@@ -272,14 +272,21 @@ async fn replace(
                 json!({"message": "Halaman berubah", "code": "PAGES_CHANGED"}),
             );
         }
-        let key = page["key"].as_str().unwrap();
-        assert!(world.objects.contains_key(key), "not uploaded");
+        let keys = page["keys"].as_array().unwrap();
+        assert!(!keys.is_empty());
+        for key in keys {
+            let key = key.as_str().unwrap();
+            assert!(world.objects.contains_key(key), "not uploaded");
+        }
     }
-    for page in &pages {
+    // From the back, so that the other indexes still hold.
+    for page in pages.iter().rev() {
         let index = page["index"].as_u64().unwrap() as usize;
-        let key = page["key"].as_str().unwrap().to_string();
-        let old = std::mem::replace(&mut world.library.chapters[at].pages[index], key);
-        world.library.replaced.push((id.clone(), index, old));
+        let keys: Vec<String> = serde_json::from_value(page["keys"].clone()).unwrap();
+        let place = index..=index;
+        let now = &mut world.library.chapters[at].pages;
+        let old = now.splice(place, keys.clone()).collect::<String>();
+        world.library.replaced.push((id.clone(), keys, old));
     }
     world.library.batches.push(pages.len());
     if std::mem::take(&mut world.library.lose_answer) {
@@ -310,8 +317,10 @@ async fn restore(
         .partition(|r| r.0 == id);
     world.library.replaced = others;
     let restored = mine.len();
-    for (_, index, old) in mine {
-        world.library.chapters[at].pages[index] = old;
+    for (_, keys, old) in mine {
+        let now = &mut world.library.chapters[at].pages;
+        let start = now.iter().position(|e| *e == keys[0]).unwrap();
+        now.splice(start..start + keys.len(), [old]);
     }
     let version = world.library.chapters[at].version();
     ok(200, json!({"restored": restored, "version": version}))

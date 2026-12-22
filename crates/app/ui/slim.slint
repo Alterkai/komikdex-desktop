@@ -29,7 +29,7 @@ component Optimized inherits VerticalLayout {
             Label {
                 text: root.item.note;
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 13px;
                 wrap: word-wrap;
             }
         }
@@ -37,7 +37,7 @@ component Optimized inherits VerticalLayout {
             alignment: center;
             Button {
                 text: "Kembalikan";
-                label: "Kembalikan " + root.item.heading;
+                label: "Kembalikan " + root.item.heading + ", " + root.item.sub;
                 enabled: root.item.can-restore;
                 clicked => { Actions.restore-images(root.item.key); }
                 focused => { root.focused(); }
@@ -51,15 +51,30 @@ component Optimized inherits VerticalLayout {
 }
 
 export component SlimPage inherits Column {
-    widest: State.recent-count > 0 ? 1100px : 880px;
-
-    Label {
-        text: "Gambar lama sering lebih besar dari perlu. Aplikasi ini memperkecilnya supaya situs lebih cepat dibuka. Gambar aslinya disimpan 30 hari dan bisa dikembalikan.";
-        color: Theme.text-secondary;
-        wrap: word-wrap;
-    }
     if State.library-state != LibraryState.ready: WaitingForList { }
     if State.library-state == LibraryState.ready && State.library-error != "": StaleWarning { }
+    if State.library-state == LibraryState.ready: HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Muted { text: "Pengaturan optimasi"; }
+            Label {
+                text: State.settings-summary;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Ubah";
+                label: "Ubah pengaturan optimasi";
+                enabled: !State.slim-job.running;
+                clicked => { Actions.open-settings(); }
+            }
+        }
+    }
     if State.library-state == LibraryState.ready && State.slim-job.shown: JobPanel {
         job: State.slim-job;
         page: 2;
@@ -102,7 +117,7 @@ export component SlimPage inherits Column {
             preferred-width: 0px;
             spacing: 6px;
             Label {
-                text: "Baru diperkecil";
+                text: "Terakhir dioptimalkan";
                 font-size: 16px;
                 font-weight: 700;
             }

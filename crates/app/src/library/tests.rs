@@ -108,18 +108,24 @@ fn heavy_mangas_are_listed_most_first_and_none_is_ticked() {
     let mut choices = Choices::default();
     let view = slim(&lib, &choices);
     assert_eq!(keys(&view.rows), ["c", "a"]);
-    assert_eq!(view.rows[0].note, "812 gambar bisa diperkecil");
-    assert_eq!(view.light, "1 manga sudah ringan");
-    assert_eq!(view.button, "Perkecil gambar");
+    assert_eq!(view.rows[0].note, "812 gambar JPG/PNG");
+    assert_eq!(
+        view.light,
+        "1 manga lain tidak punya gambar yang perlu dioptimalkan"
+    );
+    assert_eq!(view.button, "Optimalkan gambar");
     assert!(view.start.is_empty() && !view.all);
 
     choices.toggle(2, "c");
     let view = slim(&lib, &choices);
-    assert_eq!(view.button, "Perkecil 812 gambar");
+    assert_eq!(view.button, "Optimalkan 812 gambar");
     assert_eq!((view.images, view.start), (812, vec!["c".to_string()]));
 
     let view = slim(&library(vec![manga("b", 1, 0, 0)]), &choices);
-    assert_eq!(view.empty, "Semua gambar sudah ringan.");
+    assert_eq!(
+        view.empty,
+        "Semua gambar sudah WebP atau sudah pernah dicoba."
+    );
     assert_eq!(view.light, "");
 }
 
@@ -129,7 +135,7 @@ fn job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
         state,
         chapters_done: 4,
         chapters_total: 14,
-        current: "Judul A · Chapter 12".into(),
+        current: "Judul A chapter 12".into(),
         pages_done: 171,
         pages_total: 532,
         bytes: 1_288_490_189,
@@ -143,8 +149,8 @@ fn a_running_job_says_where_it_is() {
     let view = job_view(&running, false, false);
     assert!(view.shown && view.running);
     assert_eq!(view.title, "Menyimpan 5 dari 14 chapter");
-    assert_eq!(view.current, "Judul A · Chapter 12");
-    assert_eq!(view.amount, "171 dari 532 halaman · Sudah disalin 1,2 GB");
+    assert_eq!(view.current, "Judul A chapter 12");
+    assert_eq!(view.amount, "171 dari 532 halaman, 1,2 GB disalin");
     assert!((view.progress - 171.0 / 532.0).abs() < 1e-6);
     assert_eq!(view.waiting, "");
 
@@ -154,8 +160,8 @@ fn a_running_job_says_where_it_is() {
     );
     let view = job_view(&waiting, false, false);
     assert!(view.running);
-    assert_eq!(view.title, "Memperkecil 5 dari 14 chapter");
-    assert_eq!(view.amount, "171 dari 532 halaman · Sudah menghemat 1,2 GB");
+    assert_eq!(view.title, "Mengoptimalkan 5 dari 14 chapter");
+    assert_eq!(view.amount, "171 dari 532 halaman, hemat 1,2 GB");
     assert_eq!(view.waiting, "Menunggu unggahan selesai");
 }
 
@@ -164,7 +170,7 @@ fn a_finished_job_counts_successes_and_keeps_the_failures_folded() {
     let mut done = job(LibraryJobKind::Backup, LibraryJobState::Finished);
     done.chapters_done = 14;
     done.failures = vec![LibraryFailure {
-        chapter: "Judul A · Chapter 3".into(),
+        chapter: "Judul A chapter 3".into(),
         message: "Halaman tidak bisa diunduh.".into(),
     }];
     let view = job_view(&done, false, true);
@@ -172,18 +178,20 @@ fn a_finished_job_counts_successes_and_keeps_the_failures_folded() {
     assert!(!view.running && view.can_retry && !view.expanded);
     // Pages were missing, but nothing is left to do.
     assert_eq!(view.progress, 1.0);
-    assert_eq!(view.amount, "Sudah disalin 1,2 GB");
+    assert_eq!(view.amount, "1,2 GB disalin");
+    done.kind = LibraryJobKind::Optimize;
+    assert_eq!(job_view(&done, false, true).amount, "Hemat 1,2 GB");
     assert_eq!(view.failed, "1 chapter gagal");
     assert_eq!(view.current, "");
     assert_eq!(
         job_view(&done, true, true).failures,
-        "Judul A · Chapter 3: Halaman tidak bisa diunduh."
+        "Judul A chapter 3: Halaman tidak bisa diunduh."
     );
 
     let mut stopped = job(LibraryJobKind::Optimize, LibraryJobState::Stopped);
     stopped.bytes = 0;
     let view = job_view(&stopped, false, true);
-    assert_eq!(view.title, "Dihentikan. 4 chapter diperkecil.");
+    assert_eq!(view.title, "Dihentikan. 4 chapter dioptimalkan.");
     assert_eq!(view.amount, "");
     assert!(!view.can_retry);
 }
@@ -209,8 +217,8 @@ fn old_pages_can_be_put_back_until_the_date() {
         ],
         1_000,
     );
-    assert_eq!(rows[0].heading, "Judul · Chapter 12");
-    assert_eq!(rows[0].sub, "38 halaman · hemat 12,0 MB");
+    assert_eq!(rows[0].heading, "Judul");
+    assert_eq!(rows[0].sub, "Chapter 12, hemat 12,0 MB");
     assert_eq!(rows[0].note, "Bisa dikembalikan sampai 21 Januari");
     assert!(rows[0].can_restore);
     assert_eq!(rows[1].note, "Mengembalikan…");
@@ -257,7 +265,7 @@ fn leaving_asks_about_uploads_and_jobs_together() {
     ));
     assert_eq!(at_work(&lib), Some("cadangan yang sedang disimpan"));
     lib.job = Some(job(LibraryJobKind::Optimize, LibraryJobState::Running));
-    assert_eq!(at_work(&lib), Some("gambar yang sedang diperkecil"));
+    assert_eq!(at_work(&lib), Some("gambar yang sedang dioptimalkan"));
     lib.job = None;
     lib.optimized = vec![OptimizedChapter {
         id: "a".into(),

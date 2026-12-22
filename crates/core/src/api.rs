@@ -536,7 +536,7 @@ impl Api {
             status: status.as_u16(),
             message: body
                 .message
-                .unwrap_or_else(|| format!("Server menolak permintaan ({}).", status.as_u16())),
+                .unwrap_or_else(|| format!("Situs menolak permintaan ({}).", status.as_u16())),
             code: body.code,
             retry_after: body.retry_after.or(header_wait),
         })

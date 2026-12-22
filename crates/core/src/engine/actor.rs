@@ -154,7 +154,7 @@ impl Actor {
             .max(meta.next_id);
         let unreadable = drafts.len() < saved.drafts.len() || queue.len() < saved.queue.len();
         let notice = (damaged || unreadable).then(|| {
-            "Sebagian data upload di komputer ini rusak dan tidak bisa dibuka. Tambahkan lagi folder yang hilang."
+            "Sebagian data unggahan di komputer ini rusak dan tidak bisa dibuka. Tambahkan lagi folder yang hilang."
                 .to_string()
         });
 
@@ -337,6 +337,12 @@ impl Actor {
             Command::SetBackupFolder(folder) => self.set_backup_folder(folder),
             Command::StartBackup(mangas) => self.start_backup(mangas),
             Command::StartOptimize(mangas) => self.start_optimize(mangas),
+            Command::SetOptimizeSettings(settings) => self.set_optimize_settings(settings),
+            Command::PreviewOptimize {
+                mangas,
+                settings,
+                nth,
+            } => self.preview_optimize(mangas, settings, nth),
             Command::StopLibraryJob => self.stop_library_job(),
             Command::RestoreBackup(folder) => self.restore_backup(folder),
             Command::RestoreImages(chapter) => self.restore_images(chapter),
@@ -935,12 +941,12 @@ impl Actor {
     fn snapshot(&self) -> Snapshot {
         let notice = if self.lost_connection {
             Some(
-                "Koneksi ke server terputus. Upload dicoba lagi otomatis; cek internet kamu, atau tekan Lanjutkan untuk coba sekarang."
+                "Koneksi ke situs terputus. Unggahan dicoba lagi otomatis. Cek internet kamu, atau tekan Lanjutkan untuk coba sekarang."
                     .to_string(),
             )
         } else if self.offline_start {
             Some(
-                "Belum bisa terhubung ke server. Cek internet kamu; aplikasi akan mencoba lagi sendiri."
+                "Belum bisa terhubung ke situs. Cek internet kamu. Aplikasi akan mencoba lagi sendiri."
                     .to_string(),
             )
         } else {

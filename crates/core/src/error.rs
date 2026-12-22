@@ -91,11 +91,9 @@ impl Error {
         let text = match self {
             Self::NotSignedIn => "Kamu belum masuk. Masuk dulu, lalu coba lagi.",
             Self::SignedOut => {
-                "Sesi kamu sudah berakhir. Masuk lagi; upload yang belum selesai tetap tersimpan."
+                "Sesi kamu sudah berakhir. Masuk lagi. Unggahan yang belum selesai tetap tersimpan."
             }
-            Self::Network(_) => {
-                "Tidak bisa terhubung ke server. Cek internet kamu, lalu coba lagi."
-            }
+            Self::Network(_) => "Tidak bisa terhubung ke situs. Cek internet kamu, lalu coba lagi.",
             Self::Server {
                 status,
                 message,
@@ -105,16 +103,16 @@ impl Error {
                 return match (*status, retry_after) {
                     (429, Some(wait)) => format!("{message} Coba lagi dalam {wait} detik."),
                     (500.., _) => {
-                        "Server sedang bermasalah. Tunggu sebentar, lalu coba lagi.".into()
+                        "Situs sedang bermasalah. Tunggu sebentar, lalu coba lagi.".into()
                     }
                     _ => message.clone(),
                 };
             }
             Self::BadResponse(_) => {
-                "Jawaban server tidak bisa dibaca. Coba lagi nanti atau perbarui aplikasinya."
+                "Jawaban situs tidak bisa dibaca. Coba lagi nanti atau perbarui aplikasinya."
             }
             Self::Storage(_) => {
-                "Gagal mengirim halaman ke penyimpanan. Coba lagi; halaman yang sudah terkirim tidak diulang."
+                "Gagal mengirim halaman ke penyimpanan. Coba lagi. Halaman yang sudah terkirim tidak diulang."
             }
             Self::Cancelled => "Dibatalkan. Jalankan lagi untuk melanjutkan.",
             Self::Folder(_) => "Folder tidak bisa dibuka. Cek lagi lokasi foldernya.",
@@ -133,30 +131,30 @@ impl Error {
                 );
             }
             Self::BadNumber => "Nomor chapter tidak valid. Isi angka, contohnya 12 atau 12.5.",
-            Self::RulesChanged => "Aturan upload terus berubah. Tunggu sebentar, lalu coba lagi.",
+            Self::RulesChanged => "Aturan unggahan terus berubah. Tunggu sebentar, lalu coba lagi.",
             Self::JobFailed { message, pages } => {
                 return format!(
-                    "Server gagal membuat chapternya: {message}{}\nPerbaiki kalau perlu, lalu coba lagi.",
+                    "Situs gagal membuat chapternya: {message}{}\nPerbaiki kalau perlu, lalu coba lagi.",
                     PageList(pages)
                 );
             }
             Self::FinalizeUnknown(_) => {
-                "Belum jelas apakah chapternya sudah dibuat. Tunggu beberapa menit, lalu jalankan lagi; chapter tidak akan dobel."
+                "Belum jelas apakah chapternya sudah dibuat. Tunggu beberapa menit, lalu jalankan lagi. Chapternya tidak akan dobel."
             }
             Self::StillProcessing => {
-                "Server masih memproses chapternya. Tunggu beberapa menit, lalu jalankan lagi."
+                "Situs masih memproses chapternya. Tunggu beberapa menit, lalu jalankan lagi."
             }
-            Self::Busy => "Upload ini sedang dijalankan di jendela lain. Tunggu sampai selesai.",
+            Self::Busy => "Unggahan ini sedang dijalankan di jendela lain. Tunggu sampai selesai.",
             Self::AlreadyRunning => {
                 "KomikDex sudah terbuka. Pakai jendela yang sudah ada, atau tutup dulu."
             }
-            Self::BadApiUrl => "Alamat server tidak diizinkan. Pakai alamat https.",
+            Self::BadApiUrl => "Alamat situs tidak diizinkan. Pakai alamat https.",
             Self::LoginDenied => {
                 "Permintaan masuk ditolak di browser. Ulangi kalau itu tidak sengaja."
             }
             Self::LoginExpired => "Waktu untuk masuk sudah habis. Ulangi dari awal.",
             Self::UnsafeVerifyUrl => {
-                "Server memberi alamat yang tidak aman, jadi tidak dibuka. Laporkan ke admin."
+                "Situs memberi alamat yang tidak aman, jadi tidak dibuka. Laporkan ke admin."
             }
             Self::TokenStore(_) => {
                 "Tidak bisa menyimpan data masuk di komputer ini. Coba masuk lagi."
@@ -165,7 +163,7 @@ impl Error {
                 "Gagal membaca atau menulis file. Cek ruang disk dan izin foldernya, lalu coba lagi."
             }
             Self::Database(_) => {
-                "Data upload di komputer ini bermasalah. Tutup aplikasi lain, lalu coba lagi."
+                "Data unggahan di komputer ini bermasalah. Tutup aplikasi lain, lalu coba lagi."
             }
         };
         text.to_string()

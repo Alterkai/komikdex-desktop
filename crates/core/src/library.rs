@@ -6,6 +6,7 @@ pub(crate) mod index;
 pub(crate) mod manifest;
 mod names;
 pub(crate) mod optimize;
+pub(crate) mod preview;
 pub(crate) mod restore;
 pub(crate) mod store;
 pub(crate) mod time;
@@ -169,9 +170,9 @@ pub(crate) fn message(error: &Error) -> String {
     text.to_string()
 }
 
-/// Such as "Judul Manga · Chapter 12".
+/// Such as "Judul Manga chapter 12".
 pub(crate) fn label(manga: &str, number: f64) -> String {
-    format!("{manga} · Chapter {number}")
+    format!("{manga} chapter {number}")
 }
 
 #[cfg(test)]

@@ -4,12 +4,11 @@ import { Theme } from "theme.slint";
 import { State, Actions, LibraryState, MangaRow, JobView } from "state.slint";
 import { Button, ButtonKind, TextField, CheckBox, ProgressBar, Surface, Muted, Label } from "components.slint";
 
-// The page in one column, in the middle of a wide window.
+// The page in one column, starting where the upload page does.
 export component Column inherits Rectangle {
-    in property <length> widest: 880px;
     VerticalLayout {
-        x: (parent.width - self.width) / 2;
-        width: min(root.width - 32px, root.widest);
+        x: 16px;
+        width: min(root.width - 32px, 1100px);
         padding-top: 12px;
         padding-bottom: 12px;
         spacing: 10px;
@@ -175,7 +174,7 @@ component PickRow inherits Rectangle {
             alignment: center;
             CheckBox {
                 checked: root.item.ticked;
-                label: (root.page == 1 ? "Simpan " : "Perkecil ") + root.item.title + ", " + root.item.note;
+                label: (root.page == 1 ? "Simpan " : "Optimalkan ") + root.item.title + ", " + root.item.note;
                 toggled => { Actions.tick-manga(root.page, root.item.key); }
                 focused => { root.focused(); }
             }

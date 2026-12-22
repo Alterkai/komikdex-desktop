@@ -83,6 +83,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "slim-list" | "slim-recent" => {
             actions.invoke_tick_manga(2, demo::manga("Frieren: Beyond Journey's End").id.into());
         }
+        "slim-settings" => {
+            actions.invoke_open_settings();
+            actions.invoke_preview_settings(false);
+            controller.apply(engine.snapshot(), Instant::now());
+        }
         "search" => {
             let header = state
                 .get_drafts()

@@ -67,7 +67,7 @@ component DraftHeader inherits Rectangle {
         manga := Button {
             height: 32px;
             y: 1px;
-            text: root.item.manga-state == MangaState.found ? "Ganti"
+            text: root.item.manga-state == MangaState.found ? "Ganti manga"
                 : root.item.manga-state == MangaState.searching ? "Pilih sendiri" : "Pilih manga";
             label: self.text + " untuk " + root.item.series;
             text-color: root.item.manga-state == MangaState.choose ? Theme.warning : Theme.text;
@@ -111,20 +111,6 @@ component DraftRow inherits Rectangle {
     changed wanted => { take(); }
     init => { take(); }
 
-    Rectangle {
-        x: 4px;
-        y: 2px;
-        width: parent.width - 8px;
-        height: parent.height - 4px;
-        border-radius: Theme.radius;
-        background: root.item.problem != "" ? Theme.warning-tint : transparent;
-        if root.item.problem != "": Rectangle {
-            x: 0px;
-            width: 3px;
-            height: parent.height;
-            background: Theme.warning;
-        }
-    }
     HorizontalLayout {
         x: 12px;
         y: 6px;
@@ -186,10 +172,8 @@ component DraftRow inherits Rectangle {
         y: 41px;
         width: root.width - 64px;
         height: 17px;
-        text: root.item.folder + (root.item.problem != "" ? " · Perlu dicek: " + root.item.problem
-            : " · Catatan: " + root.item.warning);
+        text: root.item.problem != "" ? root.item.problem : root.item.warning;
         color: root.item.problem != "" ? Theme.warning : Theme.text-secondary;
-        font-weight: root.item.problem != "" ? 600 : 400;
         overflow: elide;
     }
     Tooltip { text: @markdown("\{root.item.folder}"); }

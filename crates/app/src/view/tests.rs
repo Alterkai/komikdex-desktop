@@ -65,7 +65,7 @@ fn drafts_are_grouped_by_series_and_sorted_by_number() {
     assert_eq!(list.rows[0].count, "2 chapter");
     assert_eq!(list.rows[0].manga, "Judul B");
     assert_eq!(list.rows[0].group, "Tim A");
-    assert_eq!(list.rows[1].meta, "20 hlm · 3,2 MB");
+    assert_eq!(list.rows[1].meta, "20 hlm, 3,2 MB");
     assert_eq!(list.rows[1].folder, "Chapter 9");
     assert_eq!(list.first_problem, None);
 }
@@ -80,7 +80,7 @@ fn problems_come_first_and_are_not_uploaded() {
     assert_eq!(list.start, [1]);
     assert_eq!(list.check, 1);
     assert_eq!(list.first_problem, Some((1, "c2".to_string())));
-    assert_eq!(list.rows[1].problem, "nomor chapter belum diisi");
+    assert_eq!(list.rows[1].problem, "Nomor chapter belum diisi");
     assert!(list.rows[1].bad_number && !list.rows[1].can_tick);
 }
 
@@ -176,8 +176,8 @@ fn queue_states_are_said_in_words() {
     assert_eq!(uploading.progress, 0.75);
     assert_eq!(state(QueuedState::Finishing).state, "Menunggu situs");
     assert_eq!(state(QueuedState::Done).state, "Sudah tayang");
-    assert_eq!(processing.heading, "Judul A · Chapter 1");
-    assert_eq!(processing.sub, "Tim A · 38 halaman");
+    assert_eq!(processing.heading, "Judul A chapter 1");
+    assert_eq!(processing.sub, "Tim A, 38 halaman");
 }
 
 #[test]
@@ -216,15 +216,15 @@ fn overall_line() {
     ];
     assert_eq!(
         overall(&list, false, None),
-        "Mengunggah 3 dari 4 · 1 chapter gagal"
+        "Mengunggah 3 dari 4, 1 chapter gagal"
     );
     assert_eq!(
         overall(&list[..4], false, Some(Duration::from_secs(240))),
-        "Mengunggah 3 dari 4 · sisa sekitar 4 menit"
+        "Mengunggah 3 dari 4, sisa sekitar 4 menit"
     );
     assert_eq!(
         overall(&list[..4], true, None),
-        "Dijeda · 2 chapter belum diunggah"
+        "Dijeda, 2 chapter belum diunggah"
     );
     assert_eq!(overall(&list[..2], false, None), "Semua sudah tayang");
     assert_eq!(overall(&[], false, None), "");
@@ -316,14 +316,14 @@ fn an_account_without_any_group_is_told_so() {
 
     // Offline or still loading: the groups are not known yet.
     let list = drafts(&snap, &mut Memory::default());
-    assert_eq!(list.rows[1].problem, "grup belum dipilih");
+    assert_eq!(list.rows[1].problem, "Grup belum dipilih");
     assert!(!list.no_group);
 
     snap.groups_known = true;
     let list = drafts(&snap, &mut Memory::default());
     assert_eq!(
         list.rows[1].problem,
-        "akunmu belum tergabung di grup mana pun"
+        "Akunmu belum tergabung di grup mana pun"
     );
     assert!(list.no_group);
 }

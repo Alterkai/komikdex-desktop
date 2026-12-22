@@ -46,7 +46,7 @@ fn failure(error: &Error) -> ItemState {
         ),
         Error::JobFailed { message, pages } => (
             format!(
-                "Server gagal membuat chapternya: {message}\nPerbaiki kalau perlu, lalu coba lagi."
+                "Situs gagal membuat chapternya: {message}\nPerbaiki kalau perlu, lalu coba lagi."
             ),
             pages.clone(),
         ),

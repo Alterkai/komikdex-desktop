@@ -3,7 +3,14 @@ use crate::test_images::{jpeg, png, webp, with_orientation};
 
 fn run(data: &[u8], rules: &ImageRules) -> Converted {
     let budget = Budget::new(1 << 30);
-    convert(data, rules, &budget, &CancellationToken::new()).unwrap()
+    convert(
+        data,
+        rules,
+        &OptimizeSettings::default(),
+        &budget,
+        &CancellationToken::new(),
+    )
+    .unwrap()
 }
 
 /// A PNG far heavier than the same picture as WebP, however it is scaled.
@@ -15,21 +22,65 @@ fn noise(width: u32, height: u32) -> Vec<u8> {
 }
 
 fn dimensions(converted: Converted) -> (u32, u32) {
-    let Converted::Smaller(data) = converted else {
+    let [size] = slices(converted)[..] else {
+        panic!("cut")
+    };
+    size
+}
+
+fn slices(converted: Converted) -> Vec<(u32, u32)> {
+    let Converted::Smaller(files) = converted else {
         panic!("{converted:?}")
     };
-    ImageReader::new(Cursor::new(data))
-        .with_guessed_format()
-        .unwrap()
-        .into_dimensions()
-        .unwrap()
+    let size = |file| {
+        let reader = ImageReader::new(Cursor::new(file)).with_guessed_format();
+        reader.unwrap().into_dimensions().unwrap()
+    };
+    files.into_iter().map(size).collect()
 }
 
 #[test]
-fn keeps_the_size_and_never_slices() {
+fn keeps_the_size() {
     let rules = ImageRules::default();
-    assert_eq!(dimensions(run(&png(400, 2000), &rules)), (400, 2000));
+    assert_eq!(dimensions(run(&png(400, 800), &rules)), (400, 800));
     assert_eq!(dimensions(run(&jpeg(600, 400), &rules)), (600, 400));
+}
+
+#[test]
+fn a_long_strip_is_cut_as_uploads_are() {
+    let rules = ImageRules::default();
+    let strip = slices(run(&png(400, 2000), &rules));
+    assert_eq!(strip, [(400, 533), (400, 533), (400, 533), (400, 401)]);
+    // As tall as no single WebP can be.
+    let long = slices(run(&png(300, 17_000), &rules));
+    assert_eq!((long.len(), long[42]), (43, (300, 200)));
+    // Scaled first, then cut.
+    let narrow = with(|s| s.max_width = 1200);
+    let scaled = slices(run_with(&noise(1600, 4000), &narrow));
+    assert_eq!(scaled, [(1200, 1600), (1200, 1400)]);
+}
+
+#[test]
+fn the_slices_are_the_strip() {
+    let page = noise(300, 900);
+    let lossless = with(|s| {
+        s.format = OptimizeFormat::WebpLossless;
+        s.quality = 100;
+        s.min_saving = 0;
+    });
+    // Whether it saves anything does not matter here.
+    let (budget, cancel) = (Budget::new(1 << 30), CancellationToken::new());
+    let cut = shrink(&page, &ImageRules::default(), &lossless, &budget, &cancel).unwrap();
+    let Converted::Smaller(files) = cut else {
+        panic!("{cut:?}")
+    };
+    assert_eq!(files.len(), 3);
+    let joined: Vec<u8> = files
+        .iter()
+        .flat_map(|f| image::load_from_memory(f).unwrap().into_rgb8().into_raw())
+        .collect();
+    let exact = image::load_from_memory(&page).unwrap().into_rgb8();
+    assert!(joined == exact.into_raw());
 }
 
 #[test]
@@ -53,7 +104,16 @@ fn scales_only_what_is_wider_than_allowed() {
 fn leaves_what_cannot_or_should_not_change() {
     let rules = ImageRules::default();
     assert!(matches!(run(&webp(400, 400), &rules), Converted::NotWorth));
-    assert!(matches!(run(&png(1, 17_000), &rules), Converted::NotWorth));
+    assert!(matches!(
+        run(
+            &png(17_000, 2),
+            &ImageRules {
+                max_width: 0.0,
+                ..ImageRules::default()
+            }
+        ),
+        Converted::NotWorth
+    ));
     assert!(matches!(
         run(b"\x89PNG\r\n\x1a\nrusak", &rules),
         Converted::Unreadable
@@ -80,7 +140,16 @@ fn pages_of_one_chapter_stay_within_the_memory_budget() {
     let rules = ImageRules::default();
     std::thread::scope(|scope| {
         for _ in 0..8 {
-            scope.spawn(|| convert(&data, &rules, &budget, &cancel).unwrap());
+            scope.spawn(|| {
+                convert(
+                    &data,
+                    &rules,
+                    &OptimizeSettings::default(),
+                    &budget,
+                    &cancel,
+                )
+                .unwrap()
+            });
         }
     });
     assert!(budget.peak() > 0 && budget.peak() <= 2 * 500 * 500 * 4);
@@ -100,4 +169,98 @@ fn leaves_animated_pictures_alone() {
         run(&data, &ImageRules::default()),
         Converted::NotWorth
     ));
+}
+
+fn with(change: impl FnOnce(&mut OptimizeSettings)) -> OptimizeSettings {
+    let mut settings = OptimizeSettings::default();
+    change(&mut settings);
+    settings
+}
+
+fn run_with(data: &[u8], settings: &OptimizeSettings) -> Converted {
+    let (budget, cancel) = (Budget::new(1 << 30), CancellationToken::new());
+    convert(data, &ImageRules::default(), settings, &budget, &cancel).unwrap()
+}
+
+fn decoded(converted: Converted) -> image::RgbImage {
+    let Converted::Smaller(files) = converted else {
+        panic!("{converted:?}")
+    };
+    assert_eq!(files.len(), 1);
+    image::load_from_memory(&files[0]).unwrap().into_rgb8()
+}
+
+#[test]
+fn a_lower_quality_is_smaller() {
+    let page = noise(600, 600);
+    let size = |quality| match run_with(&page, &with(|s| s.quality = quality)) {
+        Converted::Smaller(files) => files[0].len(),
+        other => panic!("{other:?}"),
+    };
+    assert!(size(40) < size(82));
+}
+
+#[test]
+fn lossless_changes_no_pixel_until_told_to() {
+    let page = png(600, 400);
+    let exact = image::load_from_memory(&page).unwrap().into_rgb8();
+    let lossless = |quality| {
+        with(|s| {
+            s.format = OptimizeFormat::WebpLossless;
+            s.quality = quality;
+            s.min_saving = 0;
+        })
+    };
+    assert_eq!(decoded(run_with(&page, &lossless(100))), exact);
+    let page = noise(400, 400);
+    let exact = image::load_from_memory(&page).unwrap().into_rgb8();
+    let rounded = decoded(run_with(&page, &lossless(30)));
+    assert_ne!(rounded, exact);
+    let off = |(a, b): (&u8, &u8)| a.abs_diff(*b);
+    assert!(rounded.iter().zip(exact.iter()).map(off).max().unwrap() <= 32);
+}
+
+#[test]
+fn scales_to_the_chosen_width_only_when_wider() {
+    let narrow = with(|s| s.max_width = 1200);
+    assert_eq!(
+        dimensions(run_with(&noise(1600, 2400), &narrow)),
+        (1200, 1800)
+    );
+    assert_eq!(dimensions(run_with(&noise(800, 900), &narrow)), (800, 900));
+    // Never past what the website allows.
+    let wide = with(|s| s.max_width = 9000);
+    assert_eq!(dimensions(run_with(&noise(3000, 300), &wide)), (2500, 250));
+}
+
+#[test]
+fn the_saving_asked_for_decides() {
+    let rules = ImageRules::default();
+    let worth = |after, percent| {
+        let settings = with(|s| s.min_saving = percent);
+        is_worth(1000, &[vec![0; after]], &rules, &settings)
+    };
+    assert!(worth(750, 25) && !worth(751, 25));
+    assert!(worth(900, 10) && !worth(700, 40));
+    assert!(worth(999, 0) && !worth(1000, 0));
+    // A strip that is cut only has to be smaller.
+    let cut = |last| is_worth(1000, &[vec![0; 500], vec![0; last]], &rules, &with(|_| ()));
+    assert!(cut(499) && !cut(500));
+}
+
+#[test]
+fn takes_the_tint_out_of_gray_pages_only() {
+    let page = |mark: bool| {
+        let image = image::RgbImage::from_fn(300, 300, |x, y| match (mark, x < 30 && y < 30) {
+            (true, true) => image::Rgb([220, 30, 30]),
+            _ => image::Rgb([(x % 200) as u8 + 20, (x % 200) as u8 + 10, (x % 200) as u8]),
+        });
+        image.into_raw()
+    };
+    let mut tinted = page(false);
+    remove_tint(&mut tinted, 3);
+    assert!(tinted.chunks(3).all(|p| p[0] == p[1] && p[1] == p[2]));
+    let mut colored = page(true);
+    remove_tint(&mut colored, 3);
+    assert_eq!(colored, page(true));
 }

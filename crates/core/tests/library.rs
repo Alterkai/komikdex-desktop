@@ -11,7 +11,7 @@ use komikdex_core::api::Timing;
 use komikdex_core::auth::TokenStore;
 use komikdex_core::engine::{
     Account, Command, Config, Delays, Engine, LibraryJob, LibraryJobKind, LibraryJobState,
-    MangaMatch, Problem, QueuedState, RealEngine, Snapshot,
+    MangaMatch, OptimizeSettings, Preview, Problem, QueuedState, RealEngine, Snapshot,
 };
 use komikdex_core::process::ProcessOptions;
 use komikdex_core::{Result, Secret};
@@ -527,7 +527,7 @@ fn unreadable_pages_leave_an_incomplete_backup_that_is_tried_again() {
     bench.set(|w| w.library.no_url.insert("uploads/m1-1/b.webp".into()));
     let done = bench.backup();
     assert_eq!(done.failures.len(), 1, "{done:?}");
-    assert_eq!(done.failures[0].chapter, "Judul Manga · Chapter 1");
+    assert_eq!(done.failures[0].chapter, "Judul Manga chapter 1");
     assert_eq!(entries(&bench.path(FIRST)), ["001.jpg", "chapter.json"]);
     assert_eq!(bench.wait(settled).library.mangas[0].backed_up, 1);
 
@@ -694,7 +694,7 @@ fn kinds(world: &mut World) {
         1.0,
         vec![
             ("0.jpg", jpeg(400, 600, 100, 1)),
-            ("1.PNG.png", png(400, 1200, 2)),
+            ("1.PNG.png", png(400, 800, 2)),
             ("2.jpeg", sideways(jpeg(600, 400, 100, 3))),
             ("3.png", png(3000, 400, 4)),
             ("4.webp", webp(400, 400, 5)),
@@ -720,7 +720,7 @@ fn optimising_shrinks_heavy_pages_and_can_be_undone() {
     assert_eq!(pages.len(), originals.len());
     for (i, size) in [
         (0, (400, 600)),
-        (1, (400, 1200)),
+        (1, (400, 800)),
         (2, (400, 600)),
         (3, (2500, 333)),
     ] {
@@ -759,6 +759,62 @@ fn optimising_shrinks_heavy_pages_and_can_be_undone() {
     bench.optimize();
     assert_eq!(bench.downloads(), 0);
     assert_eq!(bench.set(|w| w.page_bytes("m1-1")), originals);
+}
+
+#[test]
+fn a_long_strip_is_cut_and_can_be_put_back() {
+    let bench = Bench::new(|w| {
+        let pages = vec![
+            ("0.jpg", jpeg(400, 600, 100, 1)),
+            ("1.jpg", jpeg(400, 2000, 100, 2)),
+            ("2.jpg", jpeg(400, 600, 100, 3)),
+        ];
+        w.add_chapter("m1-1", 1.0, pages);
+    });
+    let originals = bench.set(|w| w.page_bytes("m1-1"));
+    let done = bench.optimize();
+    assert!(done.failures.is_empty(), "{done:?}");
+    assert_eq!((done.pages_done, done.pages_total), (3, 3));
+    let pages = bench.set(|w| w.page_bytes("m1-1"));
+    let sizes: Vec<_> = pages.iter().map(|p| dimensions(p).1).collect();
+    assert_eq!(
+        sizes,
+        [
+            (400, 600),
+            (400, 533),
+            (400, 533),
+            (400, 533),
+            (400, 401),
+            (400, 600)
+        ]
+    );
+    let bytes = |pages: &[Vec<u8>]| pages.iter().map(Vec::len).sum::<usize>();
+    assert_eq!(done.bytes as usize, bytes(&originals) - bytes(&pages));
+    assert_eq!(bench.wait(settled).library.optimized[0].pages, 3);
+
+    bench.after(Command::RestoreImages("m1-1".into()), |s| {
+        s.library.optimized.is_empty() && settled(s)
+    });
+    assert_eq!(bench.set(|w| w.page_bytes("m1-1")), originals);
+}
+
+#[test]
+fn many_slices_are_sent_in_parts() {
+    // Eight slices each, of which a request holds 200.
+    let bench = Bench::new(|w| {
+        let pages = (0..30u64)
+            .map(|i| {
+                let name: &'static str = Box::leak(format!("{i}.png").into_boxed_str());
+                (name, png(60, 640, i))
+            })
+            .collect();
+        w.add_chapter("m1-1", 1.0, pages);
+    });
+    let done = bench.optimize();
+    assert!(done.failures.is_empty(), "{done:?}");
+    assert_eq!((done.pages_done, done.pages_total), (30, 30));
+    assert_eq!(bench.set(|w| w.library.batches.clone()), [25, 5]);
+    assert_eq!(bench.set(|w| w.page_bytes("m1-1").len()), 240);
 }
 
 fn many(count: u32) -> impl FnOnce(&mut World) {
@@ -848,4 +904,65 @@ fn optimising_needs_the_permission() {
     assert_eq!(done.state, LibraryJobState::Stopped);
     assert!(done.failures[0].message.contains("tidak boleh"), "{done:?}");
     assert_eq!(bench.downloads(), 0);
+}
+
+#[test]
+fn settings_are_kept_and_give_skipped_pages_another_chance() {
+    let mut bench = Bench::new(kinds);
+    bench.optimize();
+    assert_eq!(bench.wait(settled).library.mangas[0].heavy_pages, 1);
+    let settings = OptimizeSettings {
+        quality: 40,
+        min_saving: 1,
+        ..Default::default()
+    };
+    let s = bench.after(Command::SetOptimizeSettings(settings), |s| {
+        s.library.settings == settings
+    });
+    // The one that was not worth it, and the one without an address.
+    assert_eq!(s.library.mangas[0].heavy_pages, 2);
+
+    bench.engine = None;
+    bench.seen = Seen::default();
+    bench.start();
+    let s = bench.after(Command::LoadLibrary, settled);
+    assert_eq!(s.library.settings, settings);
+}
+
+#[test]
+fn a_preview_changes_nothing() {
+    let bench = Bench::new(kinds);
+    let originals = bench.set(|w| w.page_bytes("m1-1"));
+    let preview = |mangas: Vec<String>, nth| Command::PreviewOptimize {
+        mangas,
+        settings: OptimizeSettings::default(),
+        nth,
+    };
+    // Being busy may pass too quickly to be seen, so the answer has to be new.
+    let mut last = Preview::default();
+    let mut answer = |command| {
+        let s = bench.after(command, |s| {
+            !s.library.preview.busy && s.library.preview != last
+        });
+        last = s.library.preview.clone();
+        last.clone()
+    };
+    let mut pages = std::collections::HashSet::new();
+    for nth in 0..3 {
+        let shown = answer(preview(vec!["m1".into()], nth));
+        if let Some(sample) = &shown.sample {
+            assert!(sample.after.bytes > 0);
+            pages.insert(sample.page.clone());
+        } else {
+            assert!(shown.error.is_some());
+        }
+    }
+    assert!(pages.len() > 1, "{pages:?}");
+    assert_eq!(bench.set(|w| w.page_bytes("m1-1")), originals);
+
+    let nothing = answer(preview(vec!["tidak-ada".into()], 0));
+    assert_eq!(
+        nothing.error.as_deref(),
+        Some("Tidak ada halaman yang bisa dicoba.")
+    );
 }

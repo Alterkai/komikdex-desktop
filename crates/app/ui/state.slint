@@ -46,6 +46,42 @@ export struct SearchItem {
     title: string,
 }
 
+// Loading and failed only until the first answer; after that the old data stays.
+export enum LibraryState { loading, failed, ready }
+
+// A manga that can be ticked, on either library page.
+export struct MangaRow {
+    key: string,
+    title: string,
+    note: string,
+    // Nothing left to do for it.
+    done: bool,
+    ticked: bool,
+}
+
+export struct RecentRow {
+    key: string,
+    heading: string,
+    sub: string,
+    note: string,
+    can-restore: bool,
+}
+
+// The progress or the outcome of the latest job of one page.
+export struct JobView {
+    shown: bool,
+    running: bool,
+    title: string,
+    current: string,
+    waiting: string,
+    amount: string,
+    progress: float,
+    failed: string,
+    failures: string,
+    expanded: bool,
+    can-retry: bool,
+}
+
 // Everything the window draws; filled from Rust.
 export global State {
     in property <string> font;
@@ -90,6 +126,43 @@ export global State {
     in property <bool> search-failed;
     in property <string> search-caption;
 
+    // 0 uploads, 1 backup, 2 smaller images.
+    in-out property <int> page: 0;
+    in property <string> upload-badge;
+    in property <string> backup-badge;
+    in property <string> slim-badge;
+    in property <bool> can-optimize;
+
+    in property <LibraryState> library-state;
+    in property <string> library-error;
+    in property <bool> job-running;
+
+    in property <string> backup-folder;
+    in property <string> backup-folder-full;
+    in property <string> backup-summary;
+    in property <[MangaRow]> backup-rows;
+    in property <bool> backup-searchable;
+    in property <string> backup-search;
+    in property <bool> backup-all;
+    in property <string> backup-empty;
+    in property <string> backup-button;
+    in property <bool> backup-ready;
+    in property <string> backup-hint;
+    in property <JobView> backup-job;
+
+    in property <[MangaRow]> slim-rows;
+    in property <bool> slim-searchable;
+    in property <string> slim-search;
+    in property <bool> slim-all;
+    in property <string> slim-empty;
+    in property <string> slim-light;
+    in property <string> slim-button;
+    in property <bool> slim-ready;
+    in property <string> slim-hint;
+    in property <JobView> slim-job;
+    in property <[RecentRow]> recent;
+    in property <int> recent-count;
+
     in property <string> confirm-title;
     in property <string> confirm-body;
     in property <string> confirm-yes;
@@ -124,6 +197,21 @@ export global Actions {
     callback open-group-menu(key: string, x: length, y: length);
     callback open-account-menu(x: length, y: length);
     callback menu-chosen(index: int);
+
+    callback open-page(page: int);
+    callback reload-library();
+    callback choose-backup-folder();
+    callback open-backup-folder();
+    // `page` below is 1 for backup and 2 for smaller images.
+    callback search-mangas(page: int, text: string);
+    callback tick-manga(page: int, key: string);
+    callback tick-all(page: int);
+    callback start-job(page: int);
+    callback stop-job();
+    callback retry-job(page: int);
+    callback toggle-failures(page: int);
+    callback restore-backup(choose: bool);
+    callback restore-images(key: string);
 
     callback confirmed();
 }

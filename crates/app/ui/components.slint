@@ -22,6 +22,7 @@ export component Button inherits Rectangle {
     in property <image> icon;
     in property <image> trailing-icon;
     in property <bool> selected;
+    in property <bool> bold;
     in property <string> label: text;
     in property <length> font-size: 14px;
     in property <color> text-color: !enabled ? Theme.text-muted
@@ -70,7 +71,7 @@ export component Button inherits Rectangle {
             text: root.text;
             color: root.text-color;
             font-size: root.font-size;
-            font-weight: root.kind == ButtonKind.primary ? 600 : 500;
+            font-weight: root.bold ? 700 : root.kind == ButtonKind.primary ? 600 : 500;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;

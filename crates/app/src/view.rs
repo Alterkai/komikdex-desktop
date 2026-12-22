@@ -102,7 +102,7 @@ fn number_value(number: &str) -> f64 {
     number.trim().replace(',', ".").parse().unwrap_or(f64::MAX)
 }
 
-fn size_words(bytes: u64) -> String {
+pub(crate) fn size_words(bytes: u64) -> String {
     const MB: f64 = 1024.0 * 1024.0;
     let mb = bytes as f64 / MB;
     if mb >= 1024.0 {

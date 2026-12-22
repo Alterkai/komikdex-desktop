@@ -64,8 +64,9 @@ fn drafts_are_grouped_by_series_and_sorted_by_number() {
     assert_eq!(list.start, [3, 1, 2]);
     assert_eq!(list.rows[0].count, "2 chapter");
     assert_eq!(list.rows[0].manga, "Judul B");
-    assert_eq!(list.rows[1].meta, "Chapter 9 · 20 halaman · 3,2 MB");
-    assert_eq!(list.rows[1].group, "Tim A");
+    assert_eq!(list.rows[0].group, "Tim A");
+    assert_eq!(list.rows[1].meta, "20 hlm · 3,2 MB");
+    assert_eq!(list.rows[1].folder, "Chapter 9");
     assert_eq!(list.first_problem, None);
 }
 
@@ -270,4 +271,36 @@ fn search_states() {
     assert!(search(&state, "onf", none).results.is_empty(), "stale");
     state.error = Some("Tidak bisa terhubung.".into());
     assert!(search(&state, "one", none).failed);
+}
+
+#[test]
+fn a_title_equal_to_the_series_name_is_not_repeated() {
+    let mut same = draft(1, "Blue Lock", "1");
+    same.manga = MangaMatch::Found(MangaRef {
+        id: "b".into(),
+        title: "blue lock".into(),
+    });
+    let list = drafts(&snapshot(vec![same]), &mut Memory::default());
+    assert_eq!(list.rows[0].manga, "");
+    assert_eq!(list.rows[0].manga_state, MangaState::Found);
+}
+
+#[test]
+fn the_header_names_the_group_of_the_whole_series() {
+    let header = |groups: [Option<i64>; 2]| {
+        let mut list = vec![draft(1, "A", "1"), draft(2, "A", "2")];
+        list[0].group = groups[0];
+        list[1].group = groups[1];
+        let mut snap = snapshot(list);
+        snap.groups.push(GroupRef {
+            id: 2,
+            name: "Tim B".into(),
+        });
+        let rows = drafts(&snap, &mut Memory::default()).rows;
+        (rows[0].group.to_string(), rows[0].group_unset)
+    };
+    assert_eq!(header([Some(2), Some(2)]), ("Tim B".into(), false));
+    assert_eq!(header([Some(1), Some(2)]), ("Beragam".into(), false));
+    assert_eq!(header([None, None]), ("Pilih grup".into(), true));
+    assert_eq!(header([Some(1), None]), ("Beragam".into(), true));
 }

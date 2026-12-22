@@ -18,7 +18,10 @@ export struct DraftItem {
     problem: string,
     bad-number: bool,
     warning: string,
+    folder: string,
+    // Header rows: the series' group, and whether a chapter still lacks one.
     group: string,
+    group-unset: bool,
 }
 
 export enum Tone { neutral, active, good, bad }

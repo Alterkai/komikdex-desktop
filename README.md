@@ -27,8 +27,8 @@ cargo run -p komikdex-desktop --features demo -- --demo both     # imitated engi
 cargo run -p komikdex-desktop --features demo -- --shot drafts out.png [--light] [--size 860x560]
 ```
 
-Scenes: `signin`, `signin-code`, `empty`, `drafts`, `queue`, `both`, `many`; `--shot`
-also has `search`, `drop`, `menu`, `problems`, `about` and `signout`.
+Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `both`, `many`;
+`--shot` also has `search`, `drop`, `menu`, `problems`, `about` and `signout`.
 
 It draws in software, so it needs no graphics driver and stays small in memory.
 

@@ -48,17 +48,29 @@ component EmptyDrop inherits Surface {
     }
 }
 
-component Home inherits VerticalLayout {
+component Home inherits Rectangle {
     in property <bool> narrow;
-    padding: 16px;
-    padding-top: 12px;
-    spacing: 12px;
 
     property <bool> nothing: State.draft-count == 0 && State.queue-count == 0;
+    // The queue side only exists once something was uploaded.
+    property <bool> queued: State.queue-count > 0;
+    property <bool> switched: narrow && queued;
+    property <length> pad: 16px;
+    property <length> inner: self.width - 2 * pad;
+    property <length> top: switched ? 58px : 12px;
+    property <length> tall: self.height - top - 12px;
 
-    if root.nothing: EmptyDrop { }
-
-    if !root.nothing && root.narrow: HorizontalLayout {
+    if root.nothing: EmptyDrop {
+        x: root.pad;
+        y: 12px;
+        width: root.inner;
+        height: parent.height - 28px;
+    }
+    if !root.nothing && root.switched: HorizontalLayout {
+        x: root.pad;
+        y: 12px;
+        width: root.inner;
+        height: 34px;
         spacing: 4px;
         Button {
             text: "Siap diunggah (" + State.draft-count + ")";
@@ -77,19 +89,21 @@ component Home inherits VerticalLayout {
             clicked => { Actions.add-folder(); }
         }
     }
-    if !root.nothing && root.narrow && State.tab == 0: DraftsPane { }
-    if !root.nothing && root.narrow && State.tab == 1: QueuePane { }
-    if !root.nothing && !root.narrow: HorizontalLayout {
-        spacing: 16px;
-        DraftsPane {
-            show-title: true;
-            horizontal-stretch: 0;
-            width: (root.width - 48px) * 0.56;
-        }
-        QueuePane {
-            show-title: true;
-            width: (root.width - 48px) * 0.44;
-        }
+    if !root.nothing: DraftsPane {
+        visible: !root.switched || State.tab == 0;
+        show-title: !root.switched;
+        x: root.pad;
+        y: root.top;
+        width: root.queued && !root.narrow ? (root.inner - 16px) * 0.57 : root.inner;
+        height: root.tall;
+    }
+    if !root.nothing && root.queued: QueuePane {
+        visible: !root.switched || State.tab == 1;
+        show-title: !root.switched;
+        x: root.narrow ? root.pad : root.pad + (root.inner - 16px) * 0.57 + 16px;
+        y: root.top;
+        width: root.narrow ? root.inner : (root.inner - 16px) * 0.43;
+        height: root.tall;
     }
 }
 
@@ -191,7 +205,10 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        Home { narrow: root.width < 1000px; }
+        Home {
+            narrow: root.width < 1000px;
+            vertical-stretch: 1;
+        }
     }
 
     if State.drop-hover && State.screen == Screen.main: Rectangle {

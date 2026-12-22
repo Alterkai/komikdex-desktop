@@ -185,6 +185,11 @@ pub fn scene(name: &str) -> Snapshot {
             snapshot.drafts = sample_drafts();
             snapshot.queue = sample_queue();
         }
+        "drafts-many" => {
+            snapshot.drafts = (1..=24)
+                .map(|n| draft(n, "Dungeon Meshi", &n.to_string(), 20 + (n as usize % 7)))
+                .collect();
+        }
         "many" => {
             snapshot.drafts = (1..=500)
                 .map(|n| draft(n, "Dungeon Meshi", &n.to_string(), 20))

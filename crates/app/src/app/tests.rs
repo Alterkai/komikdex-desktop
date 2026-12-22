@@ -282,3 +282,43 @@ fn without_an_engine_the_window_says_why() {
     assert_eq!(state.get_screen(), Screen::Broken);
     assert_eq!(state.get_reason(), "KomikDex sudah terbuka.");
 }
+
+#[test]
+fn a_row_can_grow_its_second_line_while_it_is_typed_in() {
+    let clean: Vec<Draft> = (1..=40).map(draft).collect();
+    let harness = Harness::new(signed_in(clean.clone()));
+    while harness.editing().as_deref() != Some("c30n") {
+        harness.key(Key::Tab);
+    }
+    harness.press("1");
+    let mut bad = clean.clone();
+    bad[29].problems = vec![Problem::Repeated];
+    harness.apply(signed_in(bad));
+    assert_eq!(harness.editing().as_deref(), Some("c30n"));
+    harness.press("2");
+    harness.apply(signed_in(clean));
+    harness.press("3");
+    let typed: Vec<String> = harness
+        .take()
+        .into_iter()
+        .map(|command| match command {
+            Command::SetNumber(30, text) => text,
+            other => panic!("typed elsewhere: {other:?}"),
+        })
+        .collect();
+    // Tabbing in selects the old number, and the typing then stays whole.
+    assert_eq!(typed, ["1", "12", "123"]);
+}
+
+#[test]
+fn the_folder_tooltip_does_not_swallow_clicks() {
+    let harness = Harness::new(signed_in(vec![draft(1)]));
+    let window = harness.controller.window().window();
+    let position = slint::LogicalPosition::new(130.0, 180.0);
+    let button = slint::platform::PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    harness.draw();
+    assert_eq!(harness.editing().as_deref(), Some("c1n"));
+}

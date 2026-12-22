@@ -120,7 +120,7 @@ export component SearchDialog inherits Dialog {
             self.select-all();
         }
     }
-    Muted {
+    if State.search-caption != "": Muted {
         height: 18px;
         text: State.search-caption;
     }

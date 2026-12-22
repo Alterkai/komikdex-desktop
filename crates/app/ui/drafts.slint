@@ -3,16 +3,15 @@ import { Theme } from "theme.slint";
 import { State, Actions, DraftItem, MangaState } from "state.slint";
 import { Button, ButtonKind, TextField, CheckBox, Surface, Muted, Label } from "components.slint";
 
-// All rows are equally tall, so the list can jump to any of them exactly.
-export global Metrics {
-    out property <length> draft-row: 84px;
-}
-
 component DraftHeader inherits Rectangle {
     in property <DraftItem> item;
     in property <bool> first;
     in property <bool> wanted: State.focus-key == item.key;
+    // One line while there is room for it.
+    property <bool> wide: root.width >= 560px;
     callback focused;
+
+    height: wide ? 46px : 80px;
 
     function take() {
         if root.wanted {
@@ -24,65 +23,70 @@ component DraftHeader inherits Rectangle {
     init => { take(); }
 
     if !root.first: Rectangle {
-        y: 8px;
+        y: 2px;
         height: 1px;
         background: Theme.border;
     }
-    VerticalLayout {
-        padding-top: 14px;
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-bottom: 4px;
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: root.item.series;
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 700;
-                overflow: elide;
-                horizontal-stretch: 0;
-                accessible-role: text;
-            }
-            Muted { text: root.item.count; }
-            Rectangle { horizontal-stretch: 1; }
+    // Positioned by hand, so the buttons stay the same ones when the width changes.
+    name := HorizontalLayout {
+        x: 12px;
+        y: 8px;
+        width: root.wide ? min(self.preferred-width, root.width * 0.34) : root.width - 24px;
+        height: 34px;
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: root.item.series;
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: text;
         }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            height: 34px;
-            if root.item.manga-state == MangaState.found: Label {
-                text: "Manga:";
-                color: Theme.text-muted;
+        Muted {
+            text: root.item.count;
+            horizontal-stretch: 0;
+            min-width: self.preferred-width;
+        }
+    }
+    HorizontalLayout {
+        x: root.wide ? name.x + name.width + 12px : 12px;
+        y: root.wide ? 8px : 42px;
+        width: root.width - self.x - 8px;
+        height: 34px;
+        spacing: 8px;
+        alignment: start;
+        if root.item.manga != "": Label {
+            text: root.item.manga;
+            color: Theme.text-secondary;
+            max-width: max(60px, root.width * 0.22);
+            overflow: elide;
+        }
+        if root.item.manga-state == MangaState.searching: Muted { text: "Mencari judul…"; }
+        manga := Button {
+            height: 32px;
+            y: 1px;
+            text: root.item.manga-state == MangaState.found ? "Ganti"
+                : root.item.manga-state == MangaState.searching ? "Pilih sendiri" : "Pilih manga";
+            label: self.text + " untuk " + root.item.series;
+            text-color: root.item.manga-state == MangaState.choose ? Theme.warning : Theme.text;
+            clicked => { Actions.pick-manga(root.item.key); }
+            focused => { root.focused(); }
+        }
+        if State.has-groups: Button {
+            height: 32px;
+            y: 1px;
+            max-width: 190px;
+            text: "Grup: " + root.item.group;
+            label: "Grup untuk semua chapter " + root.item.series + ": " + root.item.group;
+            text-color: root.item.group-unset ? Theme.warning : Theme.text;
+            trailing-icon: @image-url("icons/chevron.svg");
+            clicked => {
+                Actions.open-group-menu(root.item.key,
+                    self.absolute-position.x, self.absolute-position.y + self.height);
             }
-            if root.item.manga-state == MangaState.found: Label {
-                text: root.item.manga;
-                max-width: max(80px, root.width - 260px);
-                overflow: elide;
-            }
-            if root.item.manga-state == MangaState.searching: Label {
-                text: "Mencari judul…";
-                color: Theme.text-muted;
-            }
-            manga := Button {
-                text: root.item.manga-state == MangaState.found ? "Ganti"
-                    : root.item.manga-state == MangaState.searching ? "Pilih sendiri" : "Pilih manga";
-                label: self.text + " untuk " + root.item.series;
-                text-color: root.item.manga-state == MangaState.choose ? Theme.warning : Theme.text;
-                clicked => { Actions.pick-manga(root.item.key); }
-                focused => { root.focused(); }
-            }
-            if State.has-groups: whole := Button {
-                text: "Grup untuk semua";
-                label: "Grup untuk semua chapter " + root.item.series;
-                trailing-icon: @image-url("icons/chevron.svg");
-                clicked => {
-                    Actions.open-group-menu(root.item.key,
-                        self.absolute-position.x, self.absolute-position.y + self.height);
-                }
-                focused => { root.focused(); }
-            }
+            focused => { root.focused(); }
         }
     }
 }
@@ -90,7 +94,12 @@ component DraftHeader inherits Rectangle {
 component DraftRow inherits Rectangle {
     in property <DraftItem> item;
     in property <bool> wanted: State.focus-key == item.key;
+    property <bool> noted: item.problem != "" || item.warning != "";
     callback focused;
+
+    height: noted ? 62px : 44px;
+    accessible-role: groupbox;
+    accessible-label: item.folder;
 
     function take() {
         if root.wanted {
@@ -108,7 +117,7 @@ component DraftRow inherits Rectangle {
         width: parent.width - 8px;
         height: parent.height - 4px;
         border-radius: Theme.radius;
-        background: root.item.problem != "" ? Theme.warning-tint : Theme.surface-2.with-alpha(0.45);
+        background: root.item.problem != "" ? Theme.warning-tint : transparent;
         if root.item.problem != "": Rectangle {
             x: 0px;
             width: 3px;
@@ -116,89 +125,74 @@ component DraftRow inherits Rectangle {
             background: Theme.warning;
         }
     }
-    VerticalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-top: 8px;
-        padding-bottom: 4px;
-        spacing: 2px;
-        HorizontalLayout {
-            height: 34px;
-            spacing: 8px;
-            CheckBox {
-                y: 1px;
-                checked: root.item.ticked;
-                enabled: root.item.can-tick;
-                label: "Ikut diunggah: " + root.item.meta;
-                toggled => { Actions.toggle(root.item.key); }
-                focused => { root.focused(); }
-            }
-            Muted { text: "Ch."; }
-            number := TextField {
-                width: 68px;
-                horizontal-stretch: 0;
-                key: root.item.key;
-                value: root.item.number;
-                placeholder: "Nomor";
-                label: "Nomor chapter, " + root.item.meta;
-                invalid: root.item.bad-number;
-                edited(t) => { Actions.set-number(root.item.key, t); }
-                focus-changed(f) => {
-                    Actions.field-focus(root.item.key + "n", f);
-                    if f { root.focused(); }
-                }
-            }
-            TextField {
-                key: root.item.key;
-                value: root.item.title;
-                placeholder: "Judul chapter (boleh kosong)";
-                label: "Judul chapter, " + root.item.meta;
-                edited(t) => { Actions.set-title(root.item.key, t); }
-                focus-changed(f) => {
-                    Actions.field-focus(root.item.key + "t", f);
-                    if f { root.focused(); }
-                }
-            }
-            if State.has-groups: Button {
-                text: root.item.group == "" ? "Pilih grup" : root.item.group;
-                label: "Grup untuk " + root.item.meta;
-                width: 132px;
-                trailing-icon: @image-url("icons/chevron.svg");
-                clicked => {
-                    Actions.open-group-menu(root.item.key,
-                        self.absolute-position.x, self.absolute-position.y + self.height);
-                }
-                focused => { root.focused(); }
-            }
-            Button {
-                kind: ButtonKind.ghost;
-                icon: @image-url("icons/close.svg");
-                label: "Buang " + root.item.meta;
-                clicked => { Actions.remove-draft(root.item.key); }
-                focused => { root.focused(); }
+    HorizontalLayout {
+        x: 12px;
+        y: 6px;
+        width: root.width - 20px;
+        height: 32px;
+        spacing: 8px;
+        CheckBox {
+            checked: root.item.ticked;
+            enabled: root.item.can-tick;
+            label: "Ikut diunggah: " + root.item.folder;
+            toggled => { Actions.toggle(root.item.key); }
+            focused => { root.focused(); }
+        }
+        Muted { text: "Ch."; }
+        number := TextField {
+            height: 32px;
+            width: 68px;
+            horizontal-stretch: 0;
+            key: root.item.key;
+            value: root.item.number;
+            placeholder: "Nomor";
+            label: "Nomor chapter, " + root.item.folder;
+            invalid: root.item.bad-number;
+            edited(t) => { Actions.set-number(root.item.key, t); }
+            focus-changed(f) => {
+                Actions.field-focus(root.item.key + "n", f);
+                if f { root.focused(); }
             }
         }
-        HorizontalLayout {
-            padding-left: 40px;
-            Muted {
-                height: 17px;
-                text: root.item.meta;
-                color: root.item.problem != "" ? Theme.text-secondary : Theme.text-muted;
-                overflow: elide;
+        TextField {
+            height: 32px;
+            key: root.item.key;
+            value: root.item.title;
+            placeholder: "Judul (boleh kosong)";
+            label: "Judul chapter, " + root.item.folder;
+            edited(t) => { Actions.set-title(root.item.key, t); }
+            focus-changed(f) => {
+                Actions.field-focus(root.item.key + "t", f);
+                if f { root.focused(); }
             }
         }
-        HorizontalLayout {
-            padding-left: 40px;
-            Muted {
-                height: 17px;
-                text: root.item.problem != "" ? "Perlu dicek: " + root.item.problem
-                    : root.item.warning != "" ? "Catatan: " + root.item.warning : "";
-                color: root.item.problem != "" ? Theme.warning : Theme.text-secondary;
-                font-weight: root.item.problem != "" ? 600 : 400;
-                overflow: elide;
-            }
+        Muted {
+            text: root.item.meta;
+            width: 110px;
+            horizontal-alignment: right;
+            color: root.item.problem != "" ? Theme.text-secondary : Theme.text-muted;
+        }
+        Button {
+            height: 32px;
+            kind: ButtonKind.ghost;
+            icon: @image-url("icons/close.svg");
+            label: "Buang " + root.item.folder;
+            clicked => { Actions.remove-draft(root.item.key); }
+            focused => { root.focused(); }
         }
     }
+    if root.noted: Muted {
+        x: 52px;
+        y: 41px;
+        width: root.width - 64px;
+        height: 17px;
+        text: root.item.folder + (root.item.problem != "" ? " · Perlu dicek: " + root.item.problem
+            : " · Catatan: " + root.item.warning);
+        color: root.item.problem != "" ? Theme.warning : Theme.text-secondary;
+        font-weight: root.item.problem != "" ? 600 : 400;
+        overflow: elide;
+    }
+    Tooltip { text: @markdown("\{root.item.folder}"); }
 }
 
 export component DraftsPane inherits VerticalLayout {
@@ -245,35 +239,34 @@ export component DraftsPane inherits VerticalLayout {
             padding-top: 2px;
             padding-bottom: 2px;
             list := ListView {
-                function reveal(top: length) {
-                    // Keeps a neighbour on screen too, so Tab can reach it.
-                    if top + self.content-y < 48px {
-                        self.content-y = min(0px, 48px - top);
-                    } else if top + Metrics.draft-row + self.content-y > self.visible-height - 48px {
-                        self.content-y = max(min(0px, self.visible-height - self.content-height),
-                            self.visible-height - 48px - Metrics.draft-row - top);
-                    }
+                property <int> last-focused;
+                // Keeps the next row on screen too, so Tab and Shift+Tab can reach it.
+                function reveal(index: int) {
+                    self.ensure-row-visible(
+                        clamp(index >= self.last-focused ? index + 1 : index - 1,
+                            0, State.drafts.length - 1),
+                        ScrollBehavior.instant);
+                    self.last-focused = index;
                 }
                 function jump() {
                     if State.jump-row >= 0 {
-                        self.content-y = max(min(0px, self.visible-height - State.drafts.length * Metrics.draft-row),
-                            min(0px, (1 - State.jump-row) * Metrics.draft-row));
+                        self.last-focused = State.jump-row;
+                        self.ensure-row-visible(State.jump-row, ScrollBehavior.instant);
                         State.jump-row = -1;
                     }
                 }
                 property <int> wanted: State.jump-row;
                 changed wanted => { self.jump(); }
 
-                for item[index] in State.drafts: Rectangle {
-                    height: Metrics.draft-row;
+                for item[index] in State.drafts: VerticalLayout {
                     if item.header: DraftHeader {
                         item: item;
                         first: index == 0;
-                        focused => { list.reveal(index * Metrics.draft-row); }
+                        focused => { list.reveal(index); }
                     }
                     if !item.header: DraftRow {
                         item: item;
-                        focused => { list.reveal(index * Metrics.draft-row); }
+                        focused => { list.reveal(index); }
                     }
                 }
             }

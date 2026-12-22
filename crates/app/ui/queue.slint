@@ -13,8 +13,8 @@ component QueueRow inherits VerticalLayout {
 
     padding-left: 12px;
     padding-right: 12px;
-    padding-top: 10px;
-    padding-bottom: 10px;
+    padding-top: 4px;
+    padding-bottom: 8px;
     spacing: 4px;
 
     HorizontalLayout {
@@ -70,7 +70,8 @@ component QueueRow inherits VerticalLayout {
         if root.item.has-pages: Button {
             kind: ButtonKind.ghost;
             text: root.item.expanded ? "Sembunyikan halaman" : "Lihat halaman";
-            trailing-icon: @image-url("icons/chevron.svg");
+            trailing-icon: root.item.expanded ? @image-url("icons/chevron-up.svg")
+                : @image-url("icons/chevron.svg");
             clicked => { Actions.toggle-pages(root.item.key); }
             focused => { root.focused(); }
         }

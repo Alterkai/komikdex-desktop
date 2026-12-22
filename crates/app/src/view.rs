@@ -167,6 +167,12 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
     for ((series, manga_id), members) in groups {
         let header_key = format!("h{series}\u{1}{}", manga_id.unwrap_or_default());
         let (state, title) = match &members[0].manga {
+            // The series name already says it.
+            MangaMatch::Found(manga)
+                if manga.title.trim().to_lowercase() == series.to_lowercase() =>
+            {
+                (MangaState::Found, String::new())
+            }
             MangaMatch::Found(manga) => (MangaState::Found, manga.title.clone()),
             _ if members.iter().any(|d| d.manga == MangaMatch::Searching) => {
                 (MangaState::Searching, String::new())
@@ -174,7 +180,10 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
             _ => (MangaState::Choose, String::new()),
         };
         let header_row = result.rows.len();
+        let (group, group_unset) = series_group(snapshot, &members);
         result.rows.push(DraftItem {
+            group: group.into(),
+            group_unset,
             key: header_key.as_str().into(),
             header: true,
             series: series.into(),
@@ -204,11 +213,6 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                     });
                 }
             }
-            let group = draft
-                .group
-                .and_then(|id| snapshot.groups.iter().find(|g| g.id == id))
-                .map(|g| g.name.clone())
-                .unwrap_or_default();
             result.rows.push(DraftItem {
                 key: chapter_key(draft.id).into(),
                 header: false,
@@ -216,13 +220,8 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                 title: draft.title.as_str().into(),
                 ticked: ticked && can_start(draft),
                 can_tick: can_start(draft),
-                meta: format!(
-                    "{} · {} halaman · {}",
-                    folder_name(&draft.folder),
-                    draft.pages,
-                    size_words(draft.bytes)
-                )
-                .into(),
+                folder: folder_name(&draft.folder).into(),
+                meta: format!("{} hlm · {}", draft.pages, size_words(draft.bytes)).into(),
                 problem: problem_words(draft).into(),
                 bad_number: draft.problems.iter().any(|p| {
                     matches!(
@@ -234,13 +233,28 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                     )
                 }),
                 warning: draft.warnings.join("; ").into(),
-                group: group.into(),
                 ..Default::default()
             });
         }
     }
     result.first_problem = problem_row;
     result
+}
+
+/// What the header says about the group, and whether it still needs choosing.
+fn series_group(snapshot: &Snapshot, members: &[&Draft]) -> (String, bool) {
+    let mut groups = members.iter().map(|d| d.group);
+    let first = groups.next().flatten();
+    let same = groups.all(|group| group == first);
+    let unset = members.iter().any(|d| d.group.is_none());
+    let name = if same {
+        first
+            .and_then(|id| snapshot.groups.iter().find(|g| g.id == id))
+            .map_or("Pilih grup", |g| g.name.as_str())
+    } else {
+        "Beragam"
+    };
+    (name.to_string(), unset)
 }
 
 fn fraction(done: usize, total: usize) -> f32 {

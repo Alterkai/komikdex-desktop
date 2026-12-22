@@ -53,28 +53,6 @@ component Optimized inherits VerticalLayout {
 export component SlimPage inherits Column {
     if State.library-state != LibraryState.ready: WaitingForList { }
     if State.library-state == LibraryState.ready && State.library-error != "": StaleWarning { }
-    if State.library-state == LibraryState.ready: HorizontalLayout {
-        spacing: 8px;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            Muted { text: "Pengaturan optimasi"; }
-            Label {
-                text: State.settings-summary;
-                overflow: elide;
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Ubah";
-                label: "Ubah pengaturan optimasi";
-                enabled: !State.slim-job.running;
-                clicked => { Actions.open-settings(); }
-            }
-        }
-    }
     if State.library-state == LibraryState.ready && State.slim-job.shown: JobPanel {
         job: State.slim-job;
         page: 2;
@@ -93,6 +71,13 @@ export component SlimPage inherits Column {
                 search: State.slim-search;
                 all: State.slim-all;
                 empty: State.slim-empty;
+            }
+            if State.slim-stronger: HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: "Coba metode yang lebih kuat";
+                    clicked => { Actions.try-stronger(); }
+                }
             }
             if State.slim-light != "": Muted { text: State.slim-light; }
             if (State.slim-rows.length > 0 || State.slim-searchable) && !State.slim-job.running: HorizontalLayout {

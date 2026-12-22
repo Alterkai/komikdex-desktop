@@ -3,7 +3,7 @@
 
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader};
@@ -60,7 +60,7 @@ pub(super) fn decode(data: &[u8]) -> Option<Picture> {
 }
 
 /// The slices of a page under each other again.
-fn join(files: &[Vec<u8>]) -> Option<Picture> {
+pub(super) fn join(files: &[Vec<u8>]) -> Option<Picture> {
     let (first, rest) = files.split_first()?;
     let mut whole = decode(first)?;
     for file in rest {
@@ -72,6 +72,19 @@ fn join(files: &[Vec<u8>]) -> Option<Picture> {
 }
 
 impl Picture {
+    pub(super) fn resized(self, (width, height): (u32, u32)) -> Option<Self> {
+        let from = (self.width, self.height);
+        if from == (width, height) {
+            return Some(self);
+        }
+        let pixels = process::resize(self.pixels, Layout::Rgb, from, (width, height)).ok()?;
+        Some(Self {
+            pixels,
+            width,
+            height,
+        })
+    }
+
     fn crop(&self, (left, top): (u32, u32), (width, height): (u32, u32)) -> Vec<u8> {
         let row = self.width as usize * 3;
         let mut out = Vec::with_capacity((width * height * 3) as usize);
@@ -146,18 +159,11 @@ fn compare(
         return Err(unreadable);
     };
     let (width, height) = (new.width, new.height);
-    if (width, height) != (old.width, old.height) {
-        // Shown as large as before, so that lost detail can be seen.
-        let to = (old.width, old.height);
-        let Ok(pixels) = process::resize(new.pixels, Layout::Rgb, (width, height), to) else {
-            return Err(unreadable);
-        };
-        new = Picture {
-            pixels,
-            width: to.0,
-            height: to.1,
-        };
-    }
+    // Shown as large as before, so that lost detail can be seen.
+    new = match new.resized((old.width, old.height)) {
+        Some(new) => new,
+        None => return Err(unreadable),
+    };
     let bytes = small.iter().map(Vec::len).sum();
     let size = (CROP.0.min(old.width), CROP.1.min(old.height));
     let at = old.busiest(size);
@@ -199,21 +205,50 @@ pub(super) async fn fetch(
     Ok(data)
 }
 
+/// The page looked at last, so that another try of it needs no download.
+#[derive(Clone, Default)]
+pub(crate) struct Kept(Arc<Mutex<Option<Page>>>);
+
+#[derive(Clone)]
+struct Page {
+    chapter: String,
+    version: String,
+    round: usize,
+    name: String,
+    data: Arc<Vec<u8>>,
+    rules: ImageRules,
+}
+
+impl Kept {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Page>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn forget(&self) {
+        *self.lock() = None;
+    }
+}
+
 /// The `nth` page to look at, going through the chapters before going deeper
 /// into one. Starts in the middle: first pages are often covers.
-pub(crate) async fn run(
+async fn page(
     api: &Api,
-    // With the titles of their mangas.
-    chapters: Vec<(String, LibraryChapter)>,
-    settings: OptimizeSettings,
+    chapters: &[(String, LibraryChapter)],
     nth: usize,
     work: &Path,
-    cancel: CancellationToken,
-) -> std::result::Result<Sample, Failure> {
+    kept: &Kept,
+) -> std::result::Result<Page, Failure> {
     const NOTHING: Failure = Failure::Says("Tidak ada halaman yang bisa dicoba.");
     let Some((manga, chapter)) = chapters.get(nth % chapters.len().max(1)) else {
         return Err(NOTHING);
     };
+    let round = nth / chapters.len();
+    let known = kept.lock().clone();
+    if let Some(page) = known
+        .filter(|p| p.chapter == chapter.id && p.version == chapter.version && p.round == round)
+    {
+        return Ok(page);
+    }
     let detail = api.library_chapter(&chapter.id).await?;
     let heavy: Vec<_> = detail
         .pages
@@ -222,19 +257,50 @@ pub(crate) async fn run(
         .filter(|(_, p)| is_heavy(&p.entry))
         .filter_map(|(i, p)| Some((i, p.url.as_ref()?)))
         .collect();
-    let round = nth / chapters.len();
     let Some(&(index, url)) = heavy.get((heavy.len() / 2 + round) % heavy.len().max(1)) else {
         return Err(NOTHING);
     };
     let rules = api.rules().await?;
     std::fs::create_dir_all(work).map_err(Error::Io)?;
     let data = fetch(api, url, &work.join("page")).await?;
-    let page = format!("{}, halaman {}", label(manga, chapter.number), index + 1);
+    let page = Page {
+        chapter: chapter.id.clone(),
+        version: chapter.version.clone(),
+        round,
+        name: format!("{}, halaman {}", label(manga, chapter.number), index + 1),
+        data: Arc::new(data),
+        rules,
+    };
+    *kept.lock() = Some(page.clone());
+    Ok(page)
+}
+
+pub(crate) async fn run(
+    api: &Api,
+    // With the titles of their mangas.
+    chapters: Vec<(String, LibraryChapter)>,
+    settings: OptimizeSettings,
+    nth: usize,
+    work: &Path,
+    kept: Kept,
+    cancel: CancellationToken,
+) -> std::result::Result<Sample, Failure> {
+    let page = tokio::select! {
+        () = cancel.cancelled() => return Err(Error::Cancelled.into()),
+        page = page(api, &chapters, nth, work, &kept) => page?,
+    };
     let sample = tokio::task::spawn_blocking(move || {
         let _priority = process::LowPriority::new();
         // One page at a time, so it may take what it needs.
         let budget = Budget::new(u64::MAX);
-        compare(page, &data, &rules, settings, &budget, &cancel)
+        compare(
+            page.name,
+            &page.data,
+            &page.rules,
+            settings,
+            &budget,
+            &cancel,
+        )
     });
     sample
         .await

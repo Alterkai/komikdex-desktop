@@ -61,8 +61,11 @@ export struct MangaRow {
 
 export struct PresetRow {
     name: string,
+    // What the method does; what it did to the pages once those were analysed.
     note: string,
     gain: string,
+    size: string,
+    recommended: bool,
 }
 
 export struct RecentRow {
@@ -169,13 +172,18 @@ export global State {
     in property <[RecentRow]> recent;
     in property <int> recent-count;
 
-    // What the settings dialog holds until it is saved.
-    in property <string> settings-summary;
+    // Nothing is listed, but the strongest method was not tried yet.
+    in property <bool> slim-stronger;
+
+    // The analysis dialog: which images, which method, and what comes of it.
+    in property <string> analysis-subject;
+    in property <string> analysis-note;
+    in property <string> optimize-button;
+    in property <bool> optimize-ready;
     // The ready-made choices, or every setting by itself.
     in-out property <bool> opt-auto: true;
     in property <[PresetRow]> opt-presets;
     in property <int> opt-preset;
-    in property <string> estimate-note;
     in-out property <int> opt-format;
     in-out property <int> opt-quality: 82;
     in property <int> opt-quality-min: 30;
@@ -187,13 +195,17 @@ export global State {
     in-out property <int> opt-saving;
 
     in property <bool> preview-shown;
+    // Pages are shown from here on; not before the analysis is there.
+    in property <bool> preview-asked;
     in property <bool> preview-busy;
-    in property <bool> preview-ready;
+    // The page shown was made with the settings chosen now.
+    in property <bool> preview-current;
     in property <string> preview-page;
     in property <string> preview-note;
     in property <image> preview-before;
     in property <string> preview-before-size;
     in property <image> preview-after;
+    in property <string> preview-after-name;
     in property <string> preview-after-size;
 
     in property <string> confirm-title;
@@ -246,12 +258,12 @@ export global Actions {
     callback restore-backup(choose: bool);
     callback restore-images(key: string);
 
-    callback open-settings();
+    callback close-analysis();
+    callback optimize();
+    callback try-stronger();
     callback settings-edited();
     callback set-auto(auto: bool);
     callback choose-preset(index: int);
-    callback reset-settings();
-    callback save-settings();
     callback preview-settings(another: bool);
 
     callback confirmed();

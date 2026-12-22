@@ -960,6 +960,16 @@ fn a_preview_changes_nothing() {
     assert!(pages.len() > 1, "{pages:?}");
     assert_eq!(bench.set(|w| w.page_bytes("m1-1")), originals);
 
+    // The page looked at last is still there for other settings.
+    answer(preview(vec!["m1".into()], 0));
+    bench.downloads();
+    let mut other = preview(vec!["m1".into()], 0);
+    if let Command::PreviewOptimize { settings, .. } = &mut other {
+        settings.quality = 40;
+    }
+    assert_eq!(answer(other).sample.unwrap().settings.quality, 40);
+    assert_eq!(bench.downloads(), 0);
+
     let nothing = answer(preview(vec!["tidak-ada".into()], 0));
     assert_eq!(
         nothing.error.as_deref(),
@@ -988,6 +998,7 @@ fn an_estimate_covers_every_heavy_page_and_changes_nothing() {
     let all: usize = originals.iter().map(Vec::len).sum();
     assert!(estimate.before.abs_diff(all as u64) < all as u64 / 10);
     assert!(estimate.after[0] < estimate.before);
+    assert!(estimate.likeness[0] < 1000);
     // Settings that would replace next to nothing.
     assert!(estimate.after[1] > estimate.before * 9 / 10);
     assert_eq!(bench.downloads(), 4);

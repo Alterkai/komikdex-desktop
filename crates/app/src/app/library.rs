@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use komikdex_core::engine::{
@@ -116,6 +117,7 @@ impl Controller {
         state.set_slim_all(slim.all);
         state.set_slim_empty(slim.empty.into());
         state.set_slim_light(slim.light.into());
+        state.set_slim_stronger(slim.stronger && !busy);
         state.set_slim_button(slim.button.into());
         state.set_slim_ready(!busy && !slim.start.is_empty());
         state.set_slim_hint(match of(LibraryJobKind::Backup) {
@@ -124,19 +126,21 @@ impl Controller {
         });
         sync::sync(&*self.slim_rows, slim.rows, |row| &row.key);
 
-        state.set_settings_summary(library::settings_words(&lib.settings).into());
-        let preset = library::preset_of(&dialog_settings(&state));
+        let analysis = library::analysis(lib, &local.preview_from);
+        let settings = dialog_settings(&state);
+        let preset = library::preset_of(&settings);
         state.set_opt_preset(preset.map_or(-1, |i| i as i32));
-        sync::sync(&*self.presets, library::preset_rows(&lib.estimate), |row| {
+        sync::sync(&*self.presets, library::preset_rows(&analysis), |row| {
             &row.name
         });
-        state.set_estimate_note(library::estimate_words(lib).into());
+        state.set_analysis_subject(library::subject(lib, &local.preview_from).into());
+        state.set_analysis_note(library::advice(&analysis).into());
+        state.set_preview_asked(local.previewed);
         state.set_preview_busy(lib.preview.busy);
-        state.set_preview_ready(!local.preview_from.is_empty());
-        let sample = lib.preview.sample.as_ref().filter(|_| local.previewed);
-        if local.shown_sample.as_ref().map(std::sync::Arc::as_ptr)
-            != sample.map(std::sync::Arc::as_ptr)
-        {
+        let old = local.old_sample.as_ref().map(Arc::as_ptr);
+        let sample = lib.preview.sample.as_ref();
+        let sample = sample.filter(|s| local.previewed && Some(Arc::as_ptr(s)) != old);
+        if local.shown_sample.as_ref().map(Arc::as_ptr) != sample.map(Arc::as_ptr) {
             if let Some(sample) = sample {
                 show_sample(&state, sample);
             } else {
@@ -145,16 +149,17 @@ impl Controller {
             state.set_preview_shown(sample.is_some());
             local.shown_sample = sample.cloned();
         }
-        let changed = sample.is_some_and(|s| s.settings != dialog_settings(&state));
+        let current = sample.is_some_and(|s| s.settings == settings);
+        state.set_preview_current(current);
         let error = lib.preview.error.as_ref().filter(|_| local.previewed);
         state.set_preview_note(match (sample, error) {
-            _ if lib.preview.busy => SharedString::default(),
+            _ if lib.preview.busy && local.previewed => "Menyiapkan contoh…".into(),
             (_, Some(error)) => error.into(),
-            (Some(_), _) if changed => {
-                "Pengaturannya sudah diubah. Tekan Coba lagi untuk melihat hasilnya.".into()
+            (Some(_), _) if !current => {
+                "Pengaturannya sudah diubah. Lihat dulu contoh hasilnya.".into()
             }
             (Some(sample), _) if !sample.replaces => {
-                "Dengan pengaturan ini, halaman ini tidak diganti karena hematnya kurang.".into()
+                "Halaman ini tidak akan diganti karena hematnya kurang.".into()
             }
             (Some(sample), _) if sample.slices > 1 => format!(
                 "Halaman panjang ini dipotong menjadi {} gambar.",
@@ -162,9 +167,18 @@ impl Controller {
             )
             .into(),
             (Some(_), _) => SharedString::default(),
-            (None, None) => {
-                "Lihat dulu hasilnya di satu halaman. Gambar di situs tidak berubah.".into()
-            }
+            (None, None) => "Contohnya muncul setelah analisis selesai.".into(),
+        });
+        // Not before there was something to choose by.
+        let looked = if state.get_opt_auto() {
+            !analysis.busy
+        } else {
+            !lib.preview.busy && (current || error.is_some())
+        };
+        state.set_optimize_ready(looked && !busy && !local.preview_from.is_empty());
+        state.set_optimize_button(match preset {
+            Some(preset) => format!("Optimalkan dengan {}", library::PRESETS[preset].0).into(),
+            None => "Optimalkan dengan pengaturan ini".into(),
         });
 
         let now = SystemTime::now()
@@ -237,65 +251,42 @@ impl Controller {
         });
     }
 
-    /// The main button of a library page.
+    /// The main button of a library page. Images are analysed first.
     pub(super) fn start_job(&self, page: i32) {
-        let (shown, confirmed) = {
+        let start = {
             let local = self.local.borrow();
             if job_running(&local.snapshot) {
                 return;
             }
             let lib = &local.snapshot.library;
-            let shown = if page == BACKUP {
-                library::backup(lib, &local.choices)
+            if page == BACKUP {
+                library::backup(lib, &local.choices).start
             } else {
-                library::slim(lib, &local.choices)
-            };
-            (shown, local.choices.confirmed)
+                library::slim(lib, &local.choices).start
+            }
         };
-        if shown.start.is_empty() {
+        if start.is_empty() {
             return;
         }
-        if page == SLIM && !confirmed {
-            self.ask(
-                Confirm::Optimize(shown.start),
-                &format!("Optimalkan {} gambar?", shown.images),
-                "Gambar di situs diganti dengan yang lebih kecil. Gambar lamanya \
-                 disimpan 30 hari, jadi masih bisa dikembalikan.",
-                "Optimalkan",
-                "Batal",
-            );
+        if page == SLIM {
+            self.analyse(start);
         } else {
-            self.start(page, shown.start);
+            self.start(page, start);
         }
     }
 
-    pub(super) fn optimize_confirmed(&self, ids: Vec<String>) {
-        self.local.borrow_mut().choices.confirmed = true;
-        self.start(SLIM, ids);
-    }
-
-    pub(super) fn open_settings(&self) {
+    fn analyse(&self, mangas: Vec<String>) {
         let state = self.window.global::<State>();
         {
             let local = &mut *self.local.borrow_mut();
-            let lib = &local.snapshot.library;
-            if job_running(&local.snapshot)
-                && lib
-                    .job
-                    .as_ref()
-                    .is_some_and(|j| j.kind == LibraryJobKind::Optimize)
-            {
-                return;
-            }
-            // The ticked ones, else the one with most to do.
-            let mut from = library::slim(lib, &local.choices).start;
-            if from.is_empty() {
-                let most = lib.mangas.iter().filter(|m| m.heavy_pages > 0);
-                from.extend(most.max_by_key(|m| m.heavy_pages).map(|m| m.id.clone()));
-            }
-            local.preview_from = from;
+            local.preview_from.clone_from(&mangas);
             local.preview_nth = 0;
             local.previewed = false;
+            local.awaiting_analysis = true;
+            local.method_chosen = false;
+            local
+                .old_sample
+                .clone_from(&local.snapshot.library.preview.sample);
             state.set_opt_widths(words(
                 library::WIDTHS.iter().map(|w| library::width_words(*w)),
             ));
@@ -304,37 +295,64 @@ impl Controller {
             ));
             state.set_opt_savings(words(library::SAVINGS.iter().map(|s| format!("{s}%"))));
             state.set_opt_quality_min(OptimizeSettings::MIN_QUALITY.into());
-            fill_dialog(&state, &lib.settings);
-            state.set_opt_auto(library::preset_of(&lib.settings).is_some());
+            fill_dialog(&state, &OptimizeSettings::default());
+            state.set_opt_auto(true);
         }
-        self.estimate();
+        let tries = library::PRESETS.iter().map(|(_, preset)| *preset);
+        self.send(Command::EstimateOptimize {
+            mangas,
+            tries: tries.collect(),
+        });
         self.refresh();
-        self.window.invoke_open_settings();
+        self.window.invoke_open_analysis();
+        // The same images may have been analysed already.
+        self.follow_analysis();
     }
 
-    /// Only while the ready-made choices are shown: it downloads a few pages.
-    fn estimate(&self) {
-        if !self.window.global::<State>().get_opt_auto() {
-            return;
+    /// Once the analysis is there: shows a page under the method it recommends,
+    /// unless another one was chosen meanwhile.
+    pub(super) fn follow_analysis(&self) {
+        let best = {
+            let local = &mut *self.local.borrow_mut();
+            if !local.awaiting_analysis {
+                return;
+            }
+            let analysis = library::analysis(&local.snapshot.library, &local.preview_from);
+            if analysis.busy {
+                return;
+            }
+            local.awaiting_analysis = false;
+            library::recommended(&analysis).filter(|_| !local.method_chosen)
+        };
+        if let Some(best) = best {
+            fill_dialog(&self.window.global::<State>(), &library::PRESETS[best].1);
         }
-        let mangas = self.local.borrow().preview_from.clone();
-        if !mangas.is_empty() {
-            let tries = library::PRESETS.iter().map(|(_, preset)| *preset);
-            self.send(Command::EstimateOptimize {
-                mangas,
-                tries: tries.collect(),
-            });
-        }
+        self.preview_settings(false);
+        self.refresh();
+    }
+
+    pub(super) fn close_analysis(&self) {
+        self.local.borrow_mut().awaiting_analysis = false;
     }
 
     pub(super) fn set_auto(&self, auto: bool) {
         let state = self.window.global::<State>();
         state.set_opt_auto(auto);
-        if auto && library::preset_of(&dialog_settings(&state)).is_none() {
-            fill_dialog(&state, &OptimizeSettings::default());
+        let settings = dialog_settings(&state);
+        let (saved, best) = {
+            let local = self.local.borrow();
+            let lib = &local.snapshot.library;
+            let analysis = library::analysis(lib, &local.preview_from);
+            (lib.settings, library::recommended(&analysis))
+        };
+        if !auto && library::preset_of(&saved).is_none() {
+            // What was set by hand the last time.
+            fill_dialog(&state, &saved);
+        } else if auto && library::preset_of(&settings).is_none() {
+            let best = best.map_or_else(OptimizeSettings::default, |i| library::PRESETS[i].1);
+            fill_dialog(&state, &best);
         }
-        self.estimate();
-        self.refresh();
+        self.look_again();
     }
 
     pub(super) fn choose_preset(&self, index: i32) {
@@ -342,17 +360,41 @@ impl Controller {
         if let Some((_, preset)) = preset.and_then(|i| library::PRESETS.get(i)) {
             fill_dialog(&self.window.global::<State>(), preset);
         }
+        self.look_again();
+    }
+
+    /// Shows the page under the settings chosen now, if it does not already.
+    fn look_again(&self) {
+        let settings = dialog_settings(&self.window.global::<State>());
+        let needed = {
+            let mut local = self.local.borrow_mut();
+            local.method_chosen = true;
+            let preview = &local.snapshot.library.preview;
+            let shown = preview.sample.as_ref().map(|s| s.settings);
+            // The first page comes with the analysis.
+            !local.awaiting_analysis && (preview.busy || shown != Some(settings))
+        };
+        if needed {
+            self.preview_settings(false);
+        }
         self.refresh();
     }
 
-    pub(super) fn reset_settings(&self) {
-        fill_dialog(&self.window.global::<State>(), &OptimizeSettings::default());
-        self.set_auto(true);
+    /// Starts with what the analysis dialog shows.
+    pub(super) fn optimize(&self) {
+        let state = self.window.global::<State>();
+        let mangas = self.local.borrow().preview_from.clone();
+        if !state.get_optimize_ready() || mangas.is_empty() {
+            return;
+        }
+        self.close_analysis();
+        self.send(Command::SetOptimizeSettings(dialog_settings(&state)));
+        self.start(SLIM, mangas);
     }
 
-    pub(super) fn save_settings(&self) {
-        let settings = dialog_settings(&self.window.global::<State>());
-        self.send(Command::SetOptimizeSettings(settings));
+    /// Lists the pages that the last method left alone once more.
+    pub(super) fn try_stronger(&self) {
+        self.send(Command::SetOptimizeSettings(library::PRESETS[0].1));
     }
 
     pub(super) fn preview_settings(&self, another: bool) {
@@ -478,6 +520,10 @@ fn show_sample(state: &State<'_>, sample: &Sample) {
     state.set_preview_before(picture(&sample.before));
     state.set_preview_before_size(library::side_words(&sample.before, None).into());
     state.set_preview_after(picture(&sample.after));
+    state.set_preview_after_name(match library::preset_of(&sample.settings) {
+        Some(preset) => format!("Sesudah, {}", library::PRESETS[preset].0).into(),
+        None => "Sesudah".into(),
+    });
     state.set_preview_after_size(
         library::side_words(&sample.after, Some(sample.before.bytes)).into(),
     );

@@ -113,12 +113,12 @@ fn heavy_mangas_are_listed_most_first_and_none_is_ticked() {
         view.light,
         "1 manga lain tidak punya gambar yang perlu dioptimalkan"
     );
-    assert_eq!(view.button, "Optimalkan gambar");
+    assert_eq!(view.button, "Analisis gambar");
     assert!(view.start.is_empty() && !view.all);
 
     choices.toggle(2, "c");
     let view = slim(&lib, &choices);
-    assert_eq!(view.button, "Optimalkan 812 gambar");
+    assert_eq!(view.button, "Analisis 812 gambar");
     assert_eq!((view.images, view.start), (812, vec!["c".to_string()]));
 
     let view = slim(&library(vec![manga("b", 1, 0, 0)]), &choices);
@@ -293,47 +293,91 @@ fn leaving_asks_about_uploads_and_jobs_together() {
     );
 }
 
-#[test]
-fn presets_say_what_they_would_save() {
-    assert_eq!(preset_of(&OptimizeSettings::default()), Some(1));
-    assert_eq!(
-        settings_words(&PRESETS[2].1),
-        "Kualitas: WebP kualitas 90, lebar asli, ganti kalau hemat minimal 25%"
-    );
-    let mut library = Library {
-        mangas: vec![manga("a", 3, 0, 60)],
-        ..Default::default()
-    };
-    assert_eq!(estimate_words(&library), "");
-    library.estimate = Estimate {
+/// An analysis of 100 MB; `methods` are what is left in MB and the likeness.
+fn analysed(methods: [(u64, u16); 3]) -> Estimate {
+    Estimate {
         mangas: vec!["a".into()],
         heavy_pages: 60,
-        busy: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        estimate_words(&library),
-        "Menghitung perkiraan untuk Judul a (60 gambar)."
-    );
-    assert_eq!(preset_rows(&library.estimate)[0].gain, "Menghitung…");
-    library.estimate = Estimate {
-        busy: false,
-        sampled: 6,
+        sampled: 4,
         before: 100 << 20,
-        after: vec![20 << 20, 45 << 20, 100 << 20],
-        ..library.estimate
-    };
-    let gains: Vec<_> = preset_rows(&library.estimate)
-        .into_iter()
-        .map(|row| row.gain.to_string())
+        after: methods.iter().map(|m| m.0 << 20).collect(),
+        likeness: methods.iter().map(|m| m.1).collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_method_is_recommended_by_what_was_measured() {
+    let best = |methods| recommended(&analysed(methods));
+    // The smallest one, as long as it still looks right.
+    assert_eq!(best([(30, 965), (45, 985), (60, 992)]), Some(0));
+    assert_eq!(best([(30, 890), (45, 985), (60, 992)]), Some(1));
+    // Not for a few percent.
+    assert_eq!(best([(30, 965), (34, 985), (60, 992)]), Some(1));
+    assert_eq!(best([(30, 965), (34, 985), (35, 992)]), Some(2));
+    // Only the one that takes detail away saves anything, or none does.
+    assert_eq!(best([(60, 861), (100, 1000), (100, 1000)]), None);
+    assert_eq!(best([(99, 1000), (100, 1000), (100, 1000)]), None);
+    assert_eq!(recommended(&Estimate::default()), None);
+}
+
+#[test]
+fn methods_say_what_they_would_do() {
+    let mut estimate = analysed([(20, 890), (45, 985), (100, 1000)]);
+    let rows = preset_rows(&estimate);
+    let said: Vec<_> = rows
+        .iter()
+        .map(|r| (r.gain.as_str(), r.size.as_str(), r.note.as_str()))
         .collect();
     assert_eq!(
-        gains,
+        said,
         [
-            "Hemat sekitar 80%, 100,0 MB jadi 20,0 MB",
-            "Hemat sekitar 55%, 100,0 MB jadi 45,0 MB",
-            "Hampir tidak hemat"
+            (
+                "Hemat 80%",
+                "100,0 MB jadi 20,0 MB",
+                "Arsir dan garis halus berkurang"
+            ),
+            (
+                "Hemat 55%",
+                "100,0 MB jadi 45,0 MB",
+                "Nyaris sama dengan aslinya"
+            ),
+            ("Hampir tidak hemat", "", "Paling dekat dengan aslinya"),
         ]
     );
-    assert!(estimate_words(&library).ends_with("dihitung dari 6 halaman contoh."));
+    assert!(rows[1].recommended && !rows[0].recommended);
+    assert_eq!(
+        advice(&estimate),
+        "Seimbang paling cocok: Agresif memang lebih kecil, tetapi detail halusnya \
+         ikut hilang. Dihitung dari 4 halaman contoh."
+    );
+    assert!(advice(&analysed([(30, 965), (45, 985), (60, 992)])).starts_with("Agresif paling"));
+    assert!(
+        advice(&analysed([(30, 965), (34, 985), (60, 992)])).contains("hampir sekecil Agresif")
+    );
+    assert!(advice(&analysed([(60, 861), (100, 1000), (100, 1000)])).contains("Periksa contohnya"));
+    assert!(advice(&analysed([(99, 1000), (100, 1000), (100, 1000)])).contains("sudah kecil"));
+
+    estimate.busy = true;
+    assert_eq!(preset_rows(&estimate)[0].gain, "Menghitung…");
+    estimate.busy = false;
+    estimate.error = Some("Tidak ada internet.".into());
+    assert_eq!(advice(&estimate), "Analisisnya gagal. Tidak ada internet.");
+}
+
+#[test]
+fn an_analysis_of_other_mangas_does_not_count() {
+    let library = Library {
+        mangas: vec![manga("a", 3, 0, 60), manga("b", 3, 0, 40)],
+        estimate: analysed([(20, 890), (45, 985), (100, 1000)]),
+        ..Default::default()
+    };
+    let (a, b) = ("a".to_string(), "b".to_string());
+    assert!(!analysis(&library, std::slice::from_ref(&a)).busy);
+    assert!(analysis(&library, &[a.clone(), b.clone()]).busy);
+    assert_eq!(
+        subject(&library, std::slice::from_ref(&a)),
+        "Judul a, 60 gambar"
+    );
+    assert_eq!(subject(&library, &[a, b]), "2 manga, 100 gambar");
 }

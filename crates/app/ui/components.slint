@@ -1,0 +1,332 @@
+import { Theme } from "theme.slint";
+
+// Keyboard focus is outlined; a mouse click is not.
+component FocusRing inherits Rectangle {
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-width: 2px;
+        border-color: Theme.blue-text;
+        border-radius: Theme.radius + 3px;
+    }
+}
+
+export enum ButtonKind { primary, secondary, ghost, danger }
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <ButtonKind> kind: ButtonKind.secondary;
+    in property <bool> enabled: true;
+    in property <image> icon;
+    in property <image> trailing-icon;
+    in property <bool> selected;
+    in property <string> label: text;
+    in property <length> font-size: 14px;
+    in property <color> text-color: !enabled ? Theme.text-muted
+        : kind == ButtonKind.primary ? white
+        : kind == ButtonKind.danger ? Theme.danger
+        : Theme.text;
+    in property <TextHorizontalAlignment> alignment: center;
+    out property <bool> has-focus: scope.has-focus;
+    callback clicked;
+    callback focused;
+    public function take-focus() { scope.focus(); }
+
+    private property <bool> ring;
+
+    height: 34px;
+    min-width: max(34px, content.min-width);
+    horizontal-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: kind == ButtonKind.secondary || kind == ButtonKind.danger || (kind == ButtonKind.primary && !enabled) ? 1px : 0px;
+    border-color: Theme.border-strong;
+    background: kind == ButtonKind.primary
+        ? (!enabled ? Theme.surface-2 : touch.has-hover ? Theme.blue-hover : Theme.blue)
+        : root.selected ? Theme.surface-3
+        : (!enabled ? transparent : touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : transparent);
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.selected;
+    accessible-checked: root.selected;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    content := HorizontalLayout {
+        padding-left: root.text == "" ? 8px : 14px;
+        padding-right: root.text == "" ? 8px : 14px;
+        spacing: 6px;
+        alignment: root.alignment == TextHorizontalAlignment.left ? start : center;
+        if root.icon.width > 0: Image {
+            source: root.icon;
+            colorize: root.text-color;
+            width: 16px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.text != "": Text {
+            text: root.text;
+            color: root.text-color;
+            font-size: root.font-size;
+            font-weight: root.kind == ButtonKind.primary ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if root.trailing-icon.width > 0: Image {
+            source: root.trailing-icon;
+            colorize: root.text-color;
+            width: 14px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    scope := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        focus-gained(reason) => {
+            if reason != FocusReason.pointer-click { root.ring = true; }
+            root.focused();
+        }
+        focus-lost(reason) => {
+            if reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+                root.ring = false;
+            }
+        }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if root.ring && scope.has-focus: FocusRing { }
+}
+
+export component TextField inherits Rectangle {
+    // The row a recycled field belongs to; text is replaced when it changes.
+    in property <string> key;
+    // Shown whenever the field does not have the keyboard, so typing is never overwritten.
+    in property <string> value;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <bool> invalid;
+    in property <bool> read-only;
+    out property <string> text: input.text;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+    callback focus-changed(bool);
+    callback key-pressed(KeyEvent) -> EventResult;
+    public function take-focus() { input.focus(); }
+    public function select-all() { input.select-all(); }
+    public function copy-all() {
+        input.select-all();
+        input.copy();
+    }
+
+    height: 34px;
+    min-width: 48px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.blue-text : root.invalid ? Theme.warning : Theme.border-strong;
+    background: Theme.canvas;
+    forward-focus: input;
+
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-value <=> input.text;
+    accessible-placeholder-text: root.placeholder;
+    accessible-read-only: root.read-only;
+    accessible-action-set-value(v) => {
+        input.text = v;
+        root.edited(v);
+    }
+
+    changed value => { if !input.has-focus { input.text = root.value; } }
+    changed key => { input.text = root.value; }
+    init => { input.text = root.value; }
+
+    Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        clip: true;
+        if input.text == "": Text {
+            width: 100%;
+            text: root.placeholder;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        input := TextInput {
+            property <length> scroll;
+            x: min(0px, max(parent.width - self.width, self.scroll));
+            width: max(parent.width, self.preferred-width);
+            height: 100%;
+            vertical-alignment: center;
+            single-line: true;
+            read-only: root.read-only;
+            color: Theme.text;
+            selection-background-color: Theme.blue;
+            selection-foreground-color: white;
+            accessible-role: none;
+            cursor-position-changed(p) => {
+                if p.x + self.scroll < 0px {
+                    self.scroll = -p.x;
+                } else if p.x + self.scroll > parent.width - 2px {
+                    self.scroll = parent.width - p.x - 2px;
+                }
+            }
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(self.text); }
+            key-pressed(event) => { root.key-pressed(event) }
+            changed has-focus => {
+                if !self.has-focus {
+                    self.scroll = 0px;
+                    self.text = root.value;
+                }
+                root.focus-changed(self.has-focus);
+            }
+        }
+    }
+}
+
+export component CheckBox inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled;
+    callback focused;
+
+    width: 32px;
+    height: 32px;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.toggled(); } }
+
+    Rectangle {
+        width: 20px;
+        height: 20px;
+        border-radius: Theme.radius-badge;
+        border-width: root.checked && root.enabled ? 0px : 1px;
+        border-color: root.enabled ? Theme.text-muted : Theme.border-strong;
+        background: root.checked && root.enabled ? Theme.blue : transparent;
+        if root.checked && root.enabled: Image {
+            source: @image-url("icons/check.svg");
+            colorize: white;
+            width: 14px;
+            height: 14px;
+            accessible-role: none;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+    scope := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        focus-gained => { root.focused(); }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.toggled();
+                return accept;
+            }
+            reject
+        }
+    }
+    if scope.has-focus: FocusRing { }
+}
+
+export component ProgressBar inherits Rectangle {
+    in property <float> value;
+    in property <color> fill: Theme.blue;
+    in property <string> label;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.surface-3;
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: round(root.value * 100) + "%";
+    Rectangle {
+        x: 0px;
+        width: parent.width * clamp(root.value, 0, 1);
+        border-radius: 3px;
+        background: root.fill;
+    }
+}
+
+export component Surface inherits Rectangle {
+    background: Theme.surface-1;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: Theme.radius-surface;
+}
+
+export component Label inherits Text {
+    color: Theme.text;
+    vertical-alignment: center;
+}
+
+export component Muted inherits Text {
+    color: Theme.text-muted;
+    font-size: 12px;
+    vertical-alignment: center;
+}
+
+export component Logo inherits Rectangle {
+    width: self.height * 940 / 796;
+    accessible-role: image;
+    accessible-label: "KomikDex";
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("../assets/logo-strokes.png");
+        accessible-role: none;
+    }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("../assets/logo-k.png");
+        colorize: Theme.text;
+        accessible-role: none;
+    }
+}
+
+export component Wordmark inherits HorizontalLayout {
+    in property <length> font-size: 18px;
+    spacing: 0px;
+    horizontal-stretch: 0;
+    Text {
+        text: "KomikDex";
+        color: Theme.text;
+        font-size: root.font-size;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    Text {
+        text: ".";
+        color: Theme.blue-text;
+        font-size: root.font-size * 1.3;
+        font-weight: 800;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}

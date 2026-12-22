@@ -1,8 +1,9 @@
 # KomikDex Desktop
 
-Chapter uploader for KomikDex. This first stage is the upload engine (`komikdex_core`)
-and `kdx`, a small command line tool to test it. A native window comes later on the
-same library.
+Chapter uploader for KomikDex: the upload engine (`komikdex_core`), the window
+(`komikdex-desktop`, Slint) and `kdx`, a small command line tool to test the engine.
+The window keeps its data in the same folder as `kdx` and reads the same `KDX_API` and
+`KDX_DATA_DIR`.
 
 The engine converts pages on your computer the same way the web app does, uploads them,
 and can be stopped at any point: running the same upload again continues it.
@@ -15,6 +16,21 @@ Needs stable Rust and a C compiler (MSVC Build Tools on Windows).
 cargo build --release -p kdx
 cargo test --workspace
 ```
+
+## Window
+
+On Linux, building it also needs `libfontconfig1-dev`; running it under X11 needs
+`libxkbcommon-x11-0`.
+
+```sh
+cargo run -p komikdex-desktop --features demo -- --demo both     # imitated engine
+cargo run -p komikdex-desktop --features demo -- --shot drafts out.png [--light] [--size 860x560]
+```
+
+Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `both`, `many`;
+`--shot` also has `search`, `drop`, `menu`, `problems`, `about` and `signout`.
+
+It draws in software, so it needs no graphics driver and stays small in memory.
 
 ## Usage
 
@@ -43,6 +59,7 @@ private file in the data directory, meant for development only.
 
 ```
 crates/core   engine: rules, pages, process, api, auth, upload
+crates/app    komikdex-desktop: the window
 crates/cli    kdx
 ```
 

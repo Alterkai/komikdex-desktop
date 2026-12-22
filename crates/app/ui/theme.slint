@@ -1,0 +1,29 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme != ColorScheme.light;
+
+    out property <color> canvas: dark ? #121212 : #f7f7f7;
+    out property <color> surface-1: dark ? #181818 : #efefef;
+    out property <color> surface-2: dark ? #212121 : #e6e6e6;
+    out property <color> surface-3: dark ? #2c2c2c : #dadada;
+    out property <color> border: dark ? #ffffff14 : #0000001a;
+    out property <color> border-strong: dark ? #ffffff29 : #00000033;
+    out property <color> text: dark ? #ededed : #171717;
+    out property <color> text-secondary: dark ? #b3b3b3 : #474747;
+    out property <color> text-muted: dark ? #949494 : #636363;
+    out property <color> blue: #426bbf;
+    out property <color> blue-hover: dark ? #4a72c4 : #36589e;
+    out property <color> blue-text: dark ? #85a3dc : #2f559f;
+    out property <color> blue-tint: dark ? #426bbf29 : #426bbf24;
+    out property <color> danger: dark ? #f07a7a : #b42323;
+    out property <color> success: dark ? #6fcf97 : #14693f;
+    out property <color> warning: dark ? #e8b45a : #854e00;
+    out property <color> danger-tint: dark ? #f07a7a24 : #b423231a;
+    out property <color> success-tint: dark ? #6fcf9724 : #14693f1a;
+    out property <color> warning-tint: dark ? #e8b45a24 : #854e001a;
+
+    out property <length> radius: 6px;
+    out property <length> radius-surface: 10px;
+    out property <length> radius-badge: 3px;
+}

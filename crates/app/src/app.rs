@@ -1,0 +1,747 @@
+//! Connects the window to the engine: commands go out, snapshots come in.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use komikdex_core::engine::{
+    Account, ChapterId, Command, Engine, MangaMatch, MangaRef, OnChange, QueuedState, Snapshot,
+};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+
+use crate::eta::Estimator;
+use crate::geometry::{self, Geometry};
+use crate::view::{self, Memory, parse_chapter_key};
+use crate::{Actions, AppWindow, DraftItem, QueueItem, Screen, SearchItem, State, sync};
+
+/// Files of one drop arrive as separate events within this time.
+const DROP_SETTLES: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy)]
+enum Confirm {
+    SignOut,
+    Close,
+}
+
+enum Menu {
+    Account,
+    Group(Vec<ChapterId>),
+}
+
+/// The manga search that is open.
+struct Picking {
+    ids: Vec<ChapterId>,
+    suggestions: Vec<MangaRef>,
+    typed: String,
+    shown: Vec<MangaRef>,
+}
+
+#[derive(Default)]
+struct Local {
+    snapshot: Snapshot,
+    memory: Memory,
+    /// Which draft field has the keyboard.
+    editing: Option<String>,
+    groups: HashMap<String, Vec<ChapterId>>,
+    start: Vec<ChapterId>,
+    first_problem: Option<(usize, String)>,
+    estimator: Estimator,
+    dismissed_notice: Option<String>,
+    picking: Option<Picking>,
+    menu: Option<Menu>,
+    confirm: Option<Confirm>,
+    choosing_folder: bool,
+    dropped: Vec<PathBuf>,
+    geometry: Option<Geometry>,
+}
+
+pub struct Controller {
+    window: AppWindow,
+    engine: Option<Arc<dyn Engine>>,
+    local: RefCell<Local>,
+    drafts: Rc<VecModel<DraftItem>>,
+    queue: Rc<VecModel<QueueItem>>,
+    drop_timer: Timer,
+    /// The newest snapshot the engine pushed and the window has not drawn.
+    inbox: Arc<Mutex<Option<Snapshot>>>,
+}
+
+impl Controller {
+    /// `create` makes the engine; its error is shown in place of the app.
+    pub fn new(
+        create: impl FnOnce(OnChange) -> Result<Arc<dyn Engine>, String>,
+    ) -> Result<Rc<Self>, slint::PlatformError> {
+        let window = AppWindow::new()?;
+        let inbox: Arc<Mutex<Option<Snapshot>>> = Arc::default();
+        let on_change: OnChange = {
+            let inbox = inbox.clone();
+            let window = window.as_weak();
+            Arc::new(move |snapshot| {
+                let was_empty = inbox
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .replace(snapshot)
+                    .is_none();
+                if was_empty
+                    && window
+                        .upgrade_in_event_loop(|window| window.invoke_engine_changed())
+                        .is_err()
+                {
+                    // Nothing will collect it, so the next one has to try again.
+                    inbox.lock().unwrap_or_else(PoisonError::into_inner).take();
+                }
+            })
+        };
+        let (engine, failure) = match create(on_change) {
+            Ok(engine) => (Some(engine), String::new()),
+            Err(message) => (None, message),
+        };
+        let controller = Rc::new(Self {
+            engine,
+            window,
+            local: RefCell::default(),
+            drafts: Rc::default(),
+            queue: Rc::default(),
+            drop_timer: Timer::default(),
+            inbox,
+        });
+
+        let state = controller.window.global::<State>();
+        state.set_drafts(ModelRc::from(controller.drafts.clone()));
+        state.set_queue(ModelRc::from(controller.queue.clone()));
+        state.set_version(env!("CARGO_PKG_VERSION").into());
+        if cfg!(windows) {
+            state.set_font("Segoe UI".into());
+        }
+        controller.bind();
+        match &controller.engine {
+            Some(engine) => controller.apply(engine.snapshot(), Instant::now()),
+            None => {
+                state.set_reason(failure.into());
+                state.set_screen(Screen::Broken);
+            }
+        }
+        Ok(controller)
+    }
+
+    pub fn window(&self) -> &AppWindow {
+        &self.window
+    }
+
+    fn send(&self, command: Command) {
+        if let Some(engine) = &self.engine {
+            engine.send(command);
+        }
+    }
+
+    /// Draws `snapshot`; `now` feeds the time estimate.
+    pub fn apply(&self, snapshot: Snapshot, now: Instant) {
+        let signed_out;
+        {
+            let mut local = self.local.borrow_mut();
+            let was_in = matches!(local.snapshot.account, Account::SignedIn { .. });
+            signed_out = was_in && !matches!(snapshot.account, Account::SignedIn { .. });
+            local.snapshot = snapshot;
+
+            let busy =
+                !local.snapshot.paused
+                    && local.snapshot.queue.iter().any(|c| {
+                        !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. })
+                    });
+            if busy {
+                let (done, _) = view::work(&local.snapshot.queue);
+                local.estimator.record(now, done);
+            } else {
+                local.estimator.reset();
+            }
+        }
+        if signed_out {
+            self.window.invoke_close_popups();
+            let mut local = self.local.borrow_mut();
+            local.memory = Memory::default();
+            local.editing = None;
+            local.picking = None;
+        }
+        self.refresh();
+    }
+
+    /// Writes everything derived from the snapshot into the window.
+    fn refresh(&self) {
+        let state = self.window.global::<State>();
+        let mut local = self.local.borrow_mut();
+        let local = &mut *local;
+        let snapshot = &local.snapshot;
+
+        match &snapshot.account {
+            Account::Loading => state.set_screen(Screen::Loading),
+            Account::SignedOut { reason } => {
+                state.set_screen(Screen::SignedOut);
+                state.set_reason(reason.clone().unwrap_or_default().into());
+            }
+            Account::SigningIn { code, url } => {
+                state.set_screen(Screen::SigningIn);
+                state.set_code(code.into());
+                state.set_url(url.into());
+            }
+            Account::SignedIn { name } => {
+                state.set_screen(Screen::Main);
+                state.set_account_name(name.into());
+            }
+        }
+
+        if snapshot.notice.is_none() {
+            local.dismissed_notice = None;
+        }
+        let notice = snapshot
+            .notice
+            .as_ref()
+            .filter(|&notice| local.dismissed_notice.as_ref() != Some(notice));
+        state.set_notice(notice.cloned().unwrap_or_default().into());
+
+        // A field whose chapter is gone cannot report losing the keyboard.
+        if local.editing.as_deref().is_some_and(|field| {
+            let chapter = parse_chapter_key(&field[..field.len() - 1]);
+            !snapshot.drafts.iter().any(|d| Some(d.id) == chapter)
+        }) {
+            local.editing = None;
+        }
+        local.memory.editing = local.editing.is_some();
+        let list = view::drafts(snapshot, &mut local.memory);
+        state.set_draft_count(snapshot.drafts.len() as i32);
+        state.set_start_count(list.start.len() as i32);
+        state.set_check_count(list.check as i32);
+        state.set_scanning(snapshot.scanning);
+        state.set_no_group(list.no_group);
+        state.set_has_groups(snapshot.groups.len() > 1);
+        local.groups = list.groups;
+        local.start = list.start;
+        local.first_problem = list.first_problem;
+        sync::sync(&*self.drafts, list.rows, |row| &row.key);
+
+        let rows = view::queue(snapshot, &local.memory);
+        state.set_queue_count(rows.len() as i32);
+        sync::sync(&*self.queue, rows, |row| &row.key);
+        let (_, left) = view::work(&snapshot.queue);
+        state.set_overall(
+            view::overall(
+                &snapshot.queue,
+                snapshot.paused,
+                local.estimator.remaining(left),
+            )
+            .into(),
+        );
+        state.set_paused(snapshot.paused);
+        state.set_can_pause(
+            snapshot
+                .queue
+                .iter()
+                .any(|c| !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. })),
+        );
+        state.set_has_finished(snapshot.queue.iter().any(|c| c.state == QueuedState::Done));
+
+        if let Some(picking) = &mut local.picking {
+            let found = view::search(&snapshot.search, &picking.typed, &picking.suggestions);
+            state.set_search_caption(found.caption.into());
+            state.set_search_status(found.status.into());
+            state.set_search_failed(found.failed);
+            if picking.shown != found.results {
+                let items: Vec<SearchItem> = found
+                    .results
+                    .iter()
+                    .map(|manga| SearchItem {
+                        title: manga.title.as_str().into(),
+                    })
+                    .collect();
+                state.set_search_results(ModelRc::new(VecModel::from(items)));
+                picking.shown = found.results;
+            }
+        }
+    }
+
+    /// The chapters behind a row: one, or a whole group for a header.
+    fn chapters(&self, key: &str) -> Vec<ChapterId> {
+        match parse_chapter_key(key) {
+            Some(id) => vec![id],
+            None => self
+                .local
+                .borrow()
+                .groups
+                .get(key)
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    fn pick_manga(&self, key: &str) {
+        let ids = self.chapters(key);
+        let (series, suggestions) = {
+            let local = self.local.borrow();
+            let members: Vec<_> = local
+                .snapshot
+                .drafts
+                .iter()
+                .filter(|d| ids.contains(&d.id))
+                .collect();
+            let Some(first) = members.first() else { return };
+            let suggestions = members
+                .iter()
+                .find_map(|d| match &d.manga {
+                    MangaMatch::Unsure(list) if !list.is_empty() => Some(list.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            (first.guessed_series.trim().to_string(), suggestions)
+        };
+        let state = self.window.global::<State>();
+        state.set_search_series(
+            format!(
+                "Untuk: {} ({} chapter)",
+                if series.is_empty() {
+                    "Tanpa nama"
+                } else {
+                    &series
+                },
+                ids.len()
+            )
+            .into(),
+        );
+        // With suggestions to show, the field starts empty.
+        let typed = if suggestions.is_empty() {
+            series
+        } else {
+            String::new()
+        };
+        state.set_search_initial(typed.as_str().into());
+        state.set_search_results(ModelRc::default());
+        self.local.borrow_mut().picking = Some(Picking {
+            ids,
+            suggestions,
+            typed: typed.clone(),
+            shown: Vec::new(),
+        });
+        if !typed.is_empty() {
+            self.send(Command::SearchManga(typed));
+        }
+        self.refresh();
+        self.window.invoke_open_search();
+    }
+
+    /// The engine waits for a pause in typing before it asks the server.
+    fn search_edited(&self, text: SharedString) {
+        let typed = text.trim().to_string();
+        if let Some(picking) = &mut self.local.borrow_mut().picking {
+            picking.typed = typed.clone();
+        }
+        self.refresh();
+        if !typed.is_empty() {
+            self.send(Command::SearchManga(typed));
+        }
+    }
+
+    fn choose_manga(&self, index: i32) {
+        let chosen = self.local.borrow().picking.as_ref().and_then(|picking| {
+            let manga = picking.shown.get(usize::try_from(index).ok()?)?;
+            Some((picking.ids.clone(), manga.clone()))
+        });
+        if let Some((ids, manga)) = chosen {
+            self.local.borrow_mut().picking = None;
+            self.window.invoke_close_search();
+            self.send(Command::SetManga(ids, manga));
+        }
+    }
+
+    fn open_menu(&self, menu: Menu, items: Vec<SharedString>, current: i32, x: f32, y: f32) {
+        let state = self.window.global::<State>();
+        state.set_menu_items(ModelRc::new(VecModel::from(items)));
+        state.set_menu_current(current);
+        self.local.borrow_mut().menu = Some(menu);
+        self.window.invoke_open_menu(x, y);
+    }
+
+    fn open_group_menu(&self, key: &str, x: f32, y: f32) {
+        let ids = self.chapters(key);
+        let (items, current) = {
+            let local = self.local.borrow();
+            let snapshot = &local.snapshot;
+            let items: Vec<SharedString> = snapshot
+                .groups
+                .iter()
+                .map(|g| g.name.as_str().into())
+                .collect();
+            let mut groups = snapshot
+                .drafts
+                .iter()
+                .filter(|d| ids.contains(&d.id))
+                .map(|d| d.group);
+            let first = groups.next().flatten();
+            let same = groups.all(|g| g == first);
+            let current = snapshot
+                .groups
+                .iter()
+                .position(|g| same && Some(g.id) == first)
+                .map_or(-1, |at| at as i32);
+            (items, current)
+        };
+        self.open_menu(Menu::Group(ids), items, current, x, y);
+    }
+
+    fn menu_chosen(&self, index: i32) {
+        let menu = self.local.borrow_mut().menu.take();
+        let index = usize::try_from(index).ok();
+        match (menu, index) {
+            (Some(Menu::Account), Some(0)) => self.sign_out(),
+            (Some(Menu::Account), Some(1)) => self.window.invoke_open_about(),
+            (Some(Menu::Group(ids)), Some(index)) => {
+                let group = self.local.borrow().snapshot.groups.get(index).map(|g| g.id);
+                if let Some(group) = group {
+                    self.send(Command::SetGroup(ids, group));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn sign_out(&self) {
+        let left = view::uploads_left(&self.local.borrow().snapshot);
+        if left == 0 {
+            self.send(Command::SignOut);
+            return;
+        }
+        self.ask(
+            Confirm::SignOut,
+            "Keluar dari akun?",
+            &format!(
+                "Masih ada {left} chapter di daftar unggahan yang belum selesai. \
+                 Kalau kamu keluar, unggahannya berhenti dulu."
+            ),
+            "Keluar",
+            "Batal",
+        );
+    }
+
+    fn ask(&self, kind: Confirm, title: &str, body: &str, yes: &str, no: &str) {
+        let state = self.window.global::<State>();
+        state.set_confirm_title(title.into());
+        state.set_confirm_body(body.into());
+        state.set_confirm_yes(yes.into());
+        state.set_confirm_no(no.into());
+        self.local.borrow_mut().confirm = Some(kind);
+        self.window.invoke_open_confirm();
+    }
+
+    fn confirmed(&self) {
+        let kind = self.local.borrow_mut().confirm.take();
+        match kind {
+            Some(Confirm::SignOut) => self.send(Command::SignOut),
+            Some(Confirm::Close) => {
+                self.save_geometry();
+                let _ = self.window.hide();
+                let _ = slint::quit_event_loop();
+            }
+            None => {}
+        }
+    }
+
+    fn add_folder(self: &Rc<Self>) {
+        if std::mem::replace(&mut self.local.borrow_mut().choosing_folder, true) {
+            return;
+        }
+        let mut dialog = rfd::AsyncFileDialog::new().set_title("Pilih folder chapter atau manga");
+        if let Some(parented) = self
+            .window
+            .window()
+            .with_winit_window(|window| dialog.clone().set_parent(window))
+        {
+            dialog = parented;
+        }
+        let this = Rc::downgrade(self);
+        let chosen = dialog.pick_folders();
+        let spawned = slint::spawn_local(async move {
+            let folders = chosen.await;
+            let Some(this) = this.upgrade() else { return };
+            this.local.borrow_mut().choosing_folder = false;
+            if let Some(folders) = folders {
+                let paths = folders.iter().map(|f| f.path().to_path_buf()).collect();
+                this.send(Command::AddPaths(paths));
+            }
+        });
+        if spawned.is_err() {
+            self.local.borrow_mut().choosing_folder = false;
+        }
+    }
+
+    fn open_browser(&self) {
+        let url = match &self.local.borrow().snapshot.account {
+            Account::SigningIn { url, .. } => url.clone(),
+            _ => return,
+        };
+        if url.starts_with("https://") || url.starts_with("http://") {
+            // Starting a browser can take a while.
+            std::thread::spawn(move || {
+                let _ = webbrowser::open(&url);
+            });
+        }
+    }
+
+    fn jump_to_problem(&self) {
+        let target = self.local.borrow().first_problem.clone();
+        if let Some((row, key)) = target {
+            let state = self.window.global::<State>();
+            state.set_tab(0);
+            state.set_jump_row(row as i32);
+            state.set_focus_key(key.into());
+        }
+    }
+
+    fn bind(self: &Rc<Self>) {
+        macro_rules! on {
+            ($register:ident, |$this:ident $(, $arg:ident)*| $body:expr) => {{
+                let weak = Rc::downgrade(self);
+                self.window.global::<Actions>().$register(move |$($arg),*| {
+                    if let Some($this) = weak.upgrade() {
+                        $body;
+                    }
+                });
+            }};
+        }
+
+        on!(on_sign_in, |this| this.send(Command::SignIn));
+        on!(on_cancel_sign_in, |this| this.send(Command::CancelSignIn));
+        on!(on_open_browser, |this| this.open_browser());
+        on!(on_add_folder, |this| this.add_folder());
+        on!(on_dismiss_notice, |this| {
+            {
+                let mut local = this.local.borrow_mut();
+                local.dismissed_notice = local.snapshot.notice.clone();
+            }
+            this.refresh();
+        });
+        on!(on_toggle, |this, key| {
+            if let Some(id) = parse_chapter_key(&key) {
+                let unticked = &mut this.local.borrow_mut().memory.unticked;
+                if !unticked.remove(&id) {
+                    unticked.insert(id);
+                }
+            }
+            this.refresh();
+        });
+        on!(on_set_number, |this, key, text| {
+            if let Some(id) = parse_chapter_key(&key) {
+                this.send(Command::SetNumber(id, text.into()));
+            }
+        });
+        on!(on_set_title, |this, key, text| {
+            if let Some(id) = parse_chapter_key(&key) {
+                this.send(Command::SetTitle(id, text.into()));
+            }
+        });
+        on!(on_field_focus, |this, field, focused| {
+            let mut local = this.local.borrow_mut();
+            if focused {
+                local.editing = Some(field.into());
+            } else if local.editing.as_deref() == Some(field.as_str()) {
+                local.editing = None;
+            }
+        });
+        on!(on_remove_draft, |this, key| {
+            let ids = this.chapters(&key);
+            this.send(Command::Remove(ids));
+        });
+        on!(on_start, |this| {
+            let ids = this.local.borrow().start.clone();
+            if !ids.is_empty() {
+                this.window.global::<State>().set_tab(1);
+                this.send(Command::Start(ids));
+            }
+        });
+        on!(on_jump_to_problem, |this| this.jump_to_problem());
+        on!(on_pick_manga, |this, key| this.pick_manga(&key));
+        on!(on_search_edited, |this, text| this.search_edited(text));
+        on!(on_choose_manga, |this, index| this.choose_manga(index));
+        on!(on_pause_resume, |this| {
+            let paused = this.local.borrow().snapshot.paused;
+            this.send(if paused {
+                Command::Resume
+            } else {
+                Command::Pause
+            });
+        });
+        on!(on_clear_finished, |this| this.send(Command::ClearFinished));
+        on!(on_retry, |this, key| {
+            let ids = parse_chapter_key(&key).into_iter().collect();
+            this.send(Command::Retry(ids));
+        });
+        on!(on_remove_queued, |this, key| {
+            let ids = parse_chapter_key(&key).into_iter().collect();
+            this.send(Command::Remove(ids));
+        });
+        on!(on_toggle_pages, |this, key| {
+            if let Some(id) = parse_chapter_key(&key) {
+                let expanded = &mut this.local.borrow_mut().memory.expanded;
+                if !expanded.remove(&id) {
+                    expanded.insert(id);
+                }
+            }
+            this.refresh();
+        });
+        on!(on_open_group_menu, |this, key, x, y| this
+            .open_group_menu(&key, x, y));
+        on!(on_open_account_menu, |this, x, y| this.open_menu(
+            Menu::Account,
+            vec!["Keluar".into(), "Tentang".into()],
+            -1,
+            x,
+            y
+        ));
+        on!(on_menu_chosen, |this, index| this.menu_chosen(index));
+        on!(on_confirmed, |this| this.confirmed());
+
+        let weak = Rc::downgrade(self);
+        self.window.on_engine_changed(move || {
+            let Some(this) = weak.upgrade() else { return };
+            let snapshot = this
+                .inbox
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(snapshot) = snapshot {
+                this.apply(snapshot, Instant::now());
+            }
+        });
+    }
+
+    fn save_geometry(&self) {
+        if let Some(mut geometry) = self.local.borrow().geometry {
+            geometry.maximized = self.window.window().is_maximized();
+            geometry::save(geometry);
+        }
+    }
+
+    /// Restores the window, watches drops, moves and the close button.
+    pub fn attach_desktop(self: &Rc<Self>) {
+        let window = self.window.window();
+        let saved = geometry::load();
+        let (width, height) = saved.map_or(geometry::DEFAULT_SIZE, |g| (g.width, g.height));
+        window.set_size(slint::LogicalSize::new(width, height));
+        if let Some(saved) = saved {
+            window.set_position(slint::PhysicalPosition::new(saved.x, saved.y));
+            window.set_maximized(saved.maximized);
+            self.local.borrow_mut().geometry = Some(saved);
+        }
+
+        let weak = Rc::downgrade(self);
+        window.on_close_requested(move || {
+            let Some(this) = weak.upgrade() else {
+                return slint::CloseRequestResponse::HideWindow;
+            };
+            if view::running(&this.local.borrow().snapshot) {
+                this.ask(
+                    Confirm::Close,
+                    "Tutup aplikasi?",
+                    "Masih ada yang diunggah. Kalau ditutup sekarang, \
+                     unggahannya dilanjutkan lain kali kamu membuka aplikasi.",
+                    "Tutup",
+                    "Tetap buka",
+                );
+                slint::CloseRequestResponse::KeepWindowShown
+            } else {
+                this.save_geometry();
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        let mut placed = false;
+        window.on_winit_window_event(move |window, event| {
+            use winit::event::WindowEvent;
+            let Some(this) = weak.upgrade() else {
+                return EventResult::Propagate;
+            };
+            if !std::mem::replace(&mut placed, true) {
+                window.with_winit_window(keep_on_screen);
+            }
+            match event {
+                WindowEvent::HoveredFile(_) => this.window.global::<State>().set_drop_hover(true),
+                WindowEvent::HoveredFileCancelled => {
+                    this.window.global::<State>().set_drop_hover(false)
+                }
+                WindowEvent::DroppedFile(path) => this.dropped(path.clone()),
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    window.with_winit_window(|w| this.track_geometry(w));
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        });
+    }
+
+    fn dropped(self: &Rc<Self>, path: PathBuf) {
+        self.local.borrow_mut().dropped.push(path);
+        let weak = Rc::downgrade(self);
+        self.drop_timer
+            .start(TimerMode::SingleShot, DROP_SETTLES, move || {
+                let Some(this) = weak.upgrade() else { return };
+                this.window.global::<State>().set_drop_hover(false);
+                let paths = std::mem::take(&mut this.local.borrow_mut().dropped);
+                let signed_in = matches!(
+                    this.local.borrow().snapshot.account,
+                    Account::SignedIn { .. }
+                );
+                if signed_in {
+                    this.window.global::<State>().set_tab(0);
+                    this.send(Command::AddPaths(paths));
+                }
+            });
+    }
+
+    fn track_geometry(&self, window: &winit::window::Window) {
+        if window.is_maximized() || window.is_minimized() == Some(true) {
+            return;
+        }
+        let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+        // Wayland does not tell where a window is.
+        let position = window.outer_position().unwrap_or_default();
+        self.local.borrow_mut().geometry = Some(Geometry {
+            width: size.width,
+            height: size.height,
+            x: position.x,
+            y: position.y,
+            maximized: false,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Moves a window that was restored onto a screen which is no longer there.
+fn keep_on_screen(window: &winit::window::Window) {
+    let Ok(position) = window.outer_position() else {
+        return;
+    };
+    let screens: Vec<_> = window
+        .available_monitors()
+        .map(|m| {
+            (
+                m.position().x,
+                m.position().y,
+                m.size().width,
+                m.size().height,
+            )
+        })
+        .collect();
+    let here = Geometry {
+        width: 0.0,
+        height: 0.0,
+        x: position.x,
+        y: position.y,
+        maximized: false,
+    };
+    if let (false, Some(&(x, y, ..))) = (here.visible_on(&screens), screens.first()) {
+        window.set_outer_position(winit::dpi::PhysicalPosition::new(x + 60, y + 60));
+    }
+}

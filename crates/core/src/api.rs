@@ -114,9 +114,38 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Manga {
     pub id: String,
     pub title: String,
+    /// Whatever shape the server uses for it; read it through [`Manga::other_titles`].
+    #[serde(default)]
+    pub alternative_titles: serde_json::Value,
+}
+
+impl Manga {
+    /// The other names of the title; anything unexpected is ignored.
+    pub fn other_titles(&self) -> Vec<&str> {
+        fn collect<'a>(value: &'a serde_json::Value, depth: u8, out: &mut Vec<&'a str>) {
+            use serde_json::Value;
+            match value {
+                Value::String(text) => out.extend(text.split(['\n', ';']).map(str::trim)),
+                Value::Array(list) if depth > 0 => {
+                    list.iter().for_each(|v| collect(v, depth - 1, out));
+                }
+                Value::Object(map) if depth > 0 => match map.get("title").or(map.get("name")) {
+                    Some(title) => collect(title, depth - 1, out),
+                    // Such as one entry per language.
+                    None => map.values().for_each(|v| collect(v, depth - 1, out)),
+                },
+                _ => {}
+            }
+        }
+        let mut titles = Vec::new();
+        collect(&self.alternative_titles, 3, &mut titles);
+        titles.retain(|t| !t.is_empty());
+        titles
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

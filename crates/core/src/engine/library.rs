@@ -66,6 +66,7 @@ pub(super) struct LibraryState {
     preview: Preview,
     /// Only the newest preview counts; the others are cancelled.
     previews: (u64, CancellationToken),
+    preview_page: preview::Kept,
     estimate: Estimate,
     /// As for previews.
     estimates: (u64, CancellationToken),
@@ -95,6 +96,7 @@ impl LibraryState {
             settings,
             preview: Preview::default(),
             previews: (0, CancellationToken::new()),
+            preview_page: preview::Kept::default(),
             estimate: Estimate::default(),
             estimates: (0, CancellationToken::new()),
         })
@@ -328,7 +330,7 @@ impl Actor {
         let Some((id, job)) = self.new_job(LibraryJobKind::Optimize) else {
             return;
         };
-        self.forget_estimate();
+        self.forget_samples();
         let (data_dir, options) = (self.data_dir.clone(), self.options.clone());
         let settings = self.library.settings;
         let uploading = self.uploading.subscribe();
@@ -389,8 +391,9 @@ impl Actor {
         state.preview.error = None;
         let (api, tx) = (self.api.clone(), self.tx.clone());
         let work = self.data_dir.join(format!("preview-{id}"));
+        let kept = self.library.preview_page.clone();
         tokio::spawn(async move {
-            let made = preview::run(&api, chapters, settings, nth, &work, cancel).await;
+            let made = preview::run(&api, chapters, settings, nth, &work, kept, cancel).await;
             let _ = std::fs::remove_dir_all(&work);
             let _ = tx.send(ActorMsg::Library(Msg::Previewed(id, made.map(Arc::new))));
         });
@@ -461,6 +464,12 @@ impl Actor {
         state.estimate = Estimate::default();
     }
 
+    /// What was looked at may be different on the website now.
+    fn forget_samples(&mut self) {
+        self.forget_estimate();
+        self.library.preview_page.forget();
+    }
+
     fn estimated(&mut self, id: u64, made: std::result::Result<Measured, Failure>) {
         if id != self.library.estimates.0 {
             return;
@@ -476,6 +485,7 @@ impl Actor {
                 estimate.sampled = measured.pages;
                 estimate.before = all(measured.before);
                 estimate.after = measured.after.into_iter().map(all).collect();
+                estimate.likeness = measured.likeness;
             }
             Err(Failure::Error(error @ (Error::SignedOut | Error::NotSignedIn))) => {
                 self.end_session(Some(error.message()));
@@ -502,7 +512,7 @@ impl Actor {
         state.previews.0 += 1;
         state.previews.1.cancel();
         state.preview = Preview::default();
-        self.forget_estimate();
+        self.forget_samples();
         let state = &mut self.library;
         state.mangas.clear();
         state.restoring.clear();

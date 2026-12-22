@@ -31,8 +31,6 @@ mod library_actions;
 enum Confirm {
     SignOut,
     Close,
-    /// Manga ids.
-    Optimize(Vec<String>),
     /// Chapter id.
     RestoreImages(String),
 }
@@ -68,11 +66,17 @@ struct Local {
     dropped: Vec<PathBuf>,
     geometry: Option<Geometry>,
     choices: Choices,
-    /// Manga ids the settings dialog takes a page to try from, and which page.
+    /// Manga ids being analysed, and which page of them is shown.
     preview_from: Vec<String>,
     preview_nth: usize,
-    /// Something was tried since the dialog opened.
+    /// A page was asked for since the dialog opened.
     previewed: bool,
+    /// The dialog still has to show a page once the analysis is there.
+    awaiting_analysis: bool,
+    /// A method was picked by hand, so the recommended one does not replace it.
+    method_chosen: bool,
+    /// The page of an earlier analysis.
+    old_sample: Option<Arc<komikdex_core::engine::Sample>>,
     shown_sample: Option<Arc<komikdex_core::engine::Sample>>,
     /// The library was asked for since signing in, so the tabs can be right.
     asked_library: bool,
@@ -211,6 +215,7 @@ impl Controller {
             local.asked_library |= ask;
             ask
         };
+        self.follow_analysis();
         if ask {
             self.load_library();
         }
@@ -507,7 +512,6 @@ impl Controller {
                 let _ = self.window.hide();
                 let _ = slint::quit_event_loop();
             }
-            Some(Confirm::Optimize(ids)) => self.optimize_confirmed(ids),
             Some(Confirm::RestoreImages(id)) => self.send(Command::RestoreImages(id)),
             None => {}
         }
@@ -702,12 +706,12 @@ impl Controller {
         on!(on_stop_job, |this| this.send(Command::StopLibraryJob));
         on!(on_retry_job, |this, page| this.retry_job(page));
         on!(on_toggle_failures, |this, page| this.toggle_failures(page));
-        on!(on_open_settings, |this| this.open_settings());
+        on!(on_close_analysis, |this| this.close_analysis());
+        on!(on_optimize, |this| this.optimize());
+        on!(on_try_stronger, |this| this.try_stronger());
         on!(on_settings_edited, |this| this.refresh());
         on!(on_set_auto, |this, auto| this.set_auto(auto));
         on!(on_choose_preset, |this, index| this.choose_preset(index));
-        on!(on_reset_settings, |this| this.reset_settings());
-        on!(on_save_settings, |this| this.save_settings());
         on!(on_preview_settings, |this, another| this
             .preview_settings(another));
         on!(on_restore_backup, |this, choose| this

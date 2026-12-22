@@ -1,8 +1,8 @@
 //! The two library pages, driven through the real window.
 
 use komikdex_core::engine::{
-    Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizeFormat,
-    OptimizeSettings, OptimizedChapter,
+    Estimate, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizeFormat,
+    OptimizeSettings, OptimizedChapter, Sample, SampleSide,
 };
 
 use super::*;
@@ -112,22 +112,6 @@ fn a_backup_can_be_tried_again_with_the_same_mangas() {
 }
 
 #[test]
-fn making_images_smaller_is_confirmed_the_first_time_only() {
-    let harness = Harness::new(with(library()));
-    harness.controller.shortcut(2);
-    harness.take();
-    actions(&harness).invoke_tick_manga(2, "a".into());
-    actions(&harness).invoke_start_job(2);
-    assert_eq!(harness.take(), []);
-    assert_eq!(state(&harness).get_confirm_title(), "Optimalkan 40 gambar?");
-    actions(&harness).invoke_confirmed();
-    let start = Command::StartOptimize(vec!["a".into()]);
-    assert_eq!(harness.take(), std::slice::from_ref(&start));
-    actions(&harness).invoke_start_job(2);
-    assert_eq!(harness.take(), [start]);
-}
-
-#[test]
 fn old_images_are_put_back_only_after_a_yes() {
     let mut lib = library();
     lib.optimized = vec![OptimizedChapter {
@@ -223,35 +207,158 @@ fn a_thousand_mangas_are_listed_and_ticked_by_keyboard() {
     assert_eq!(state(&harness).get_backup_rows().row_count(), 1);
 }
 
-#[test]
-fn settings_are_tried_and_saved_from_the_dialog() {
+fn sample(settings: OptimizeSettings) -> Arc<Sample> {
+    let side = |bytes| SampleSide {
+        bytes,
+        width: 1,
+        height: 1,
+        crop_width: 1,
+        crop_height: 1,
+        crop: vec![0; 3],
+    };
+    Arc::new(Sample {
+        page: "A chapter 1, halaman 2".into(),
+        settings,
+        before: side(100),
+        after: side(40),
+        replaces: true,
+        slices: 1,
+    })
+}
+
+/// What an analysis of the manga finds: the strongest method takes detail away.
+fn analysed(mut library: Library) -> Library {
+    library.estimate = Estimate {
+        mangas: vec!["a".into()],
+        tries: crate::library::PRESETS.iter().map(|p| p.1).collect(),
+        heavy_pages: 40,
+        sampled: 4,
+        before: 1000,
+        after: vec![200, 400, 600],
+        likeness: vec![880, 985, 995],
+        ..Default::default()
+    };
+    library
+}
+
+fn preview(settings: OptimizeSettings, nth: usize) -> Command {
+    Command::PreviewOptimize {
+        mangas: vec!["a".into()],
+        settings,
+        nth,
+    }
+}
+
+/// The optimising page with its manga ticked and the analysis asked for.
+fn analysing() -> Harness {
     let harness = Harness::new(with(library()));
     harness.controller.shortcut(2);
+    actions(&harness).invoke_tick_manga(2, "a".into());
     harness.take();
-    actions(&harness).invoke_open_settings();
-    let state = state(&harness);
-    assert_eq!((state.get_opt_quality(), state.get_opt_saving()), (82, 1));
-    assert!(state.get_opt_auto() && state.get_opt_preset() == 1);
+    actions(&harness).invoke_start_job(2);
+    harness
+}
+
+#[test]
+fn images_are_analysed_before_they_can_be_optimised() {
+    let harness = analysing();
+    let [_, balanced, quality] = crate::library::PRESETS.map(|p| p.1);
     let tries = crate::library::PRESETS.iter().map(|p| p.1).collect();
     let mangas = vec!["a".into()];
     assert_eq!(
         harness.take(),
         [Command::EstimateOptimize { mangas, tries }]
     );
+    let state = state(&harness);
+    assert_eq!(state.get_analysis_subject(), "A, 40 gambar");
+    // Nothing to choose by yet.
+    actions(&harness).invoke_optimize();
+    assert!(!state.get_optimize_ready());
+    assert_eq!(harness.take(), []);
+
+    // The recommended method shows a page by itself, once.
+    let mut lib = analysed(library());
+    harness.controller.apply(with(lib.clone()), Instant::now());
+    harness.controller.apply(with(lib.clone()), Instant::now());
+    assert_eq!(harness.take(), [preview(balanced, 0)]);
+    assert_eq!(state.get_opt_preset(), 1);
+    assert_eq!(state.get_optimize_button(), "Optimalkan dengan Seimbang");
+
+    // Choosing another one shows the same page under it.
+    lib.preview.sample = Some(sample(balanced));
+    harness.controller.apply(with(lib), Instant::now());
+    assert!(state.get_preview_shown() && state.get_preview_current());
+    assert_eq!(state.get_preview_after_name(), "Sesudah, Seimbang");
+    actions(&harness).invoke_choose_preset(1);
+    assert_eq!(harness.take(), []);
+    actions(&harness).invoke_preview_settings(true);
+    actions(&harness).invoke_choose_preset(2);
+    assert_eq!(harness.take(), [preview(balanced, 1), preview(quality, 1)]);
+
+    actions(&harness).invoke_optimize();
+    assert_eq!(
+        harness.take(),
+        [
+            Command::SetOptimizeSettings(quality),
+            Command::StartOptimize(vec!["a".into()])
+        ]
+    );
+}
+
+#[test]
+fn a_method_chosen_early_and_a_failed_analysis_are_respected() {
+    let harness = analysing();
+    harness.take();
     actions(&harness).invoke_choose_preset(0);
-    assert_eq!((state.get_opt_quality(), state.get_opt_preset()), (65, 0));
+    assert_eq!(harness.take(), []);
+    let mut failed = library();
+    failed.estimate = Estimate {
+        mangas: vec!["a".into()],
+        error: Some("Tidak ada internet.".into()),
+        ..Default::default()
+    };
+    harness.controller.apply(with(failed), Instant::now());
+    let strongest = crate::library::PRESETS[0].1;
+    assert_eq!(harness.take(), [preview(strongest, 0)]);
+    // The person may still go on.
+    assert!(state(&harness).get_optimize_ready());
+}
+
+#[test]
+fn a_closed_analysis_downloads_no_page() {
+    let harness = analysing();
+    harness.take();
+    actions(&harness).invoke_close_analysis();
+    harness
+        .controller
+        .apply(with(analysed(library())), Instant::now());
+    assert_eq!(harness.take(), []);
+}
+
+#[test]
+fn settings_made_by_hand_are_looked_at_first() {
+    let harness = analysing();
+    let mut lib = analysed(library());
+    harness.controller.apply(with(lib.clone()), Instant::now());
+    harness.take();
+    let state = state(&harness);
+    let balanced = crate::library::PRESETS[1].1;
+    lib.preview.sample = Some(sample(balanced));
+    harness.controller.apply(with(lib.clone()), Instant::now());
+
     // The controls start from the choice made.
     actions(&harness).invoke_set_auto(false);
-    assert_eq!((state.get_opt_quality(), state.get_opt_width()), (65, 2));
-    state.set_opt_saving(1);
+    assert_eq!((state.get_opt_quality(), state.get_opt_width()), (82, 0));
+    assert!(state.get_optimize_ready());
     state.set_opt_format(1);
     state.set_opt_quality(60);
     state.set_opt_width(2);
     state.set_opt_gray(3);
     actions(&harness).invoke_settings_edited();
-    actions(&harness).invoke_preview_settings(false);
-    actions(&harness).invoke_preview_settings(true);
-    actions(&harness).invoke_save_settings();
+    assert!(!state.get_optimize_ready() && !state.get_preview_current());
+    actions(&harness).invoke_optimize();
+    assert_eq!(harness.take(), []);
+
     let settings = OptimizeSettings {
         format: OptimizeFormat::WebpLossless,
         quality: 60,
@@ -259,20 +366,40 @@ fn settings_are_tried_and_saved_from_the_dialog() {
         grays: 16,
         ..Default::default()
     };
-    // Nothing is ticked, so it looks at the manga with most to do.
-    let preview = |nth| Command::PreviewOptimize {
-        mangas: vec!["a".into()],
-        settings,
-        nth,
-    };
+    actions(&harness).invoke_preview_settings(false);
+    lib.preview.sample = Some(sample(settings));
+    lib.settings = settings;
+    harness.controller.apply(with(lib), Instant::now());
+    assert!(state.get_optimize_ready());
+    actions(&harness).invoke_optimize();
     assert_eq!(
         harness.take(),
         [
-            preview(0),
-            preview(1),
-            Command::SetOptimizeSettings(settings)
+            preview(settings, 0),
+            Command::SetOptimizeSettings(settings),
+            Command::StartOptimize(vec!["a".into()])
         ]
     );
-    actions(&harness).invoke_reset_settings();
+
+    // Back to the ready-made ones, and to what was set by hand the last time.
+    actions(&harness).invoke_set_auto(true);
     assert_eq!((state.get_opt_quality(), state.get_opt_preset()), (82, 1));
+    actions(&harness).invoke_set_auto(false);
+    assert_eq!((state.get_opt_quality(), state.get_opt_width()), (60, 2));
+}
+
+#[test]
+fn a_stronger_method_is_offered_when_nothing_is_left() {
+    let mut lib = library();
+    lib.mangas[0].heavy_pages = 0;
+    let harness = Harness::new(with(lib.clone()));
+    harness.controller.shortcut(2);
+    harness.take();
+    assert!(state(&harness).get_slim_stronger());
+    actions(&harness).invoke_try_stronger();
+    let strongest = crate::library::PRESETS[0].1;
+    assert_eq!(harness.take(), [Command::SetOptimizeSettings(strongest)]);
+    lib.settings = strongest;
+    harness.controller.apply(with(lib), Instant::now());
+    assert!(!state(&harness).get_slim_stronger());
 }

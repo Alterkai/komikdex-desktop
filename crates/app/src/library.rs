@@ -29,8 +29,6 @@ pub struct Choices {
     pub failures_open: [bool; 2],
     /// The mangas of the last job of each page, for trying again.
     pub last: [Vec<String>; 2],
-    /// Making images smaller was confirmed once.
-    pub confirmed: bool,
 }
 
 pub fn index(page: i32) -> usize {
@@ -97,6 +95,8 @@ pub struct PageView {
     pub start: Vec<String>,
     /// Images behind the main button.
     pub images: usize,
+    /// Smaller images: nothing is listed, but the strongest method was not tried.
+    pub stronger: bool,
 }
 
 fn missing(manga: &LibraryManga) -> usize {
@@ -178,13 +178,15 @@ pub fn slim(library: &Library, choices: &Choices) -> PageView {
         format!("{} gambar JPG/PNG", manga.heavy_pages)
     });
 
-    view.button = "Optimalkan gambar".into();
+    view.button = "Analisis gambar".into();
     if mangas.is_empty() {
         view.empty = if library.mangas.is_empty() {
             "Belum ada chapter di situs."
         } else {
             "Semua gambar sudah WebP atau sudah pernah dicoba."
         };
+        // Pages the last method left alone may still do with a stronger one.
+        view.stronger = !library.mangas.is_empty() && library.settings != PRESETS[0].1;
         return view;
     }
     let light = library.mangas.len() - mangas.len();
@@ -198,9 +200,10 @@ pub fn slim(library: &Library, choices: &Choices) -> PageView {
         }
     }
     if view.images > 0 {
-        view.button = format!("Optimalkan {} gambar", view.images);
+        view.button = format!("Analisis {} gambar", view.images);
+        view.hint = "Bandingkan dulu hasil tiap metode. Gambar di situs belum berubah.";
     } else {
-        view.hint = "Centang dulu manga yang mau dioptimalkan.";
+        view.hint = "Centang dulu manga yang mau dianalisis.";
     }
     view
 }
@@ -249,60 +252,137 @@ pub fn preset_of(settings: &OptimizeSettings) -> Option<usize> {
     PRESETS.iter().position(|(_, preset)| preset == settings)
 }
 
-/// What each preset would leave, such as "Hemat sekitar 72%, 1,1 GB jadi 310 MB".
+/// How alike a page has to stay before a method is recommended. Judged by eye on
+/// scanned and digital pages: from here on only a magnified page shows a
+/// difference, and well below it screentones turn to plain gray.
+const ALIKE: u16 = 950;
+const SAME: u16 = 980;
+/// Percent saved below which optimising is hardly worth it.
+const WORTH: u64 = 3;
+/// Percent of the old size that a gentler method may give away.
+const CLOSE: u64 = 5;
+
+/// The analysis of `mangas`, or a busy one while the engine still has another.
+pub fn analysis(library: &Library, mangas: &[String]) -> Estimate {
+    if library.estimate.mangas == mangas {
+        return library.estimate.clone();
+    }
+    Estimate {
+        busy: true,
+        ..Default::default()
+    }
+}
+
+fn saved_percent(estimate: &Estimate, method: usize) -> u64 {
+    let after = estimate
+        .after
+        .get(method)
+        .copied()
+        .unwrap_or(estimate.before);
+    estimate.before.saturating_sub(after) * 100 / estimate.before.max(1)
+}
+
+fn stays_alike(estimate: &Estimate, method: usize) -> bool {
+    estimate.likeness.get(method).is_some_and(|l| *l >= ALIKE)
+}
+
+/// The smallest result that still looks like the old pages, or a gentler method
+/// that comes close to it. `None` when no method is good.
+pub fn recommended(estimate: &Estimate) -> Option<usize> {
+    if estimate.busy || estimate.sampled == 0 {
+        return None;
+    }
+    let good = |i: &usize| saved_percent(estimate, *i) >= WORTH && stays_alike(estimate, *i);
+    let good: Vec<usize> = (0..PRESETS.len()).filter(good).collect();
+    let best = good.iter().map(|i| saved_percent(estimate, *i)).max()?;
+    good.into_iter()
+        .rfind(|i| saved_percent(estimate, *i) + CLOSE >= best)
+}
+
+/// What each method would leave and how it would look.
 pub fn preset_rows(estimate: &Estimate) -> Vec<PresetRow> {
     let notes = [
         "File paling kecil, lebar maksimal 1600 px",
-        "File kecil, bedanya hampir tidak kelihatan",
+        "Ukuran file dan ketajaman sama-sama dijaga",
         "Paling dekat dengan aslinya",
     ];
+    let best = recommended(estimate);
     let row = |(i, note): (usize, &str)| {
-        let gain = match estimate.after.get(i) {
-            _ if estimate.busy => "Menghitung…".into(),
-            None => String::new(),
-            Some(&after) => {
-                let saved = estimate.before.saturating_sub(after);
-                match saved * 100 / estimate.before.max(1) {
-                    0 => "Hampir tidak hemat".into(),
-                    percent => format!(
-                        "Hemat sekitar {percent}%, {} jadi {}",
-                        size_words(estimate.before),
-                        size_words(after)
-                    ),
-                }
-            }
-        };
-        PresetRow {
+        let mut row = PresetRow {
             name: PRESETS[i].0.into(),
             note: note.into(),
-            gain: gain.into(),
+            recommended: best == Some(i),
+            ..Default::default()
+        };
+        if estimate.busy {
+            row.gain = "Menghitung…".into();
+        } else if let (Some(&after), Some(&likeness)) =
+            (estimate.after.get(i), estimate.likeness.get(i))
+        {
+            let percent = saved_percent(estimate, i);
+            if percent == 0 {
+                row.gain = "Hampir tidak hemat".into();
+                return row;
+            }
+            row.gain = format!("Hemat {percent}%").into();
+            row.size = format!("{} jadi {}", size_words(estimate.before), size_words(after)).into();
+            row.note = match likeness {
+                SAME.. => "Nyaris sama dengan aslinya",
+                ALIKE.. => "Bedanya baru kelihatan kalau diperbesar",
+                _ => "Arsir dan garis halus berkurang",
+            }
+            .into();
         }
+        row
     };
     notes.into_iter().enumerate().map(row).collect()
 }
 
-/// What the estimate is about, or why there is none.
-pub fn estimate_words(library: &Library) -> String {
-    let estimate = &library.estimate;
+/// Which method suits the pages looked at, and why.
+pub fn advice(estimate: &Estimate) -> String {
     if let Some(error) = &estimate.error {
-        return format!("Perkiraannya belum ada. {error}");
+        return format!("Analisisnya gagal. {error}");
     }
-    let what = match &estimate.mangas[..] {
-        [] => return String::new(),
-        [id] => match library.mangas.iter().find(|m| &m.id == id) {
-            Some(manga) => manga.title.clone(),
-            None => return String::new(),
-        },
-        many => format!("{} manga", many.len()),
+    if estimate.busy || estimate.sampled == 0 {
+        return "Memeriksa beberapa halaman contoh…".into();
+    }
+    let saved = |i: &usize| saved_percent(estimate, *i);
+    let smallest = (0..PRESETS.len()).rev().max_by_key(saved).unwrap_or(0);
+    let words = match recommended(estimate) {
+        _ if saved(&smallest) < WORTH => {
+            "Gambarnya sudah kecil. Dioptimalkan pun hampir tidak berubah.".to_string()
+        }
+        None => "Hasilnya lebih kecil, tetapi detail halusnya berkurang. \
+                 Periksa contohnya sebelum lanjut."
+            .to_string(),
+        Some(best) => {
+            let name = PRESETS[best].0;
+            let other = PRESETS[smallest].0;
+            let why = if best == smallest {
+                "filenya paling kecil dan detail gambarnya tetap terjaga".to_string()
+            } else if stays_alike(estimate, smallest) {
+                format!("ukurannya hampir sekecil {other}, gambarnya lebih dekat ke aslinya")
+            } else {
+                format!("{other} memang lebih kecil, tetapi detail halusnya ikut hilang")
+            };
+            format!("{name} paling cocok: {why}.")
+        }
     };
-    let pages = estimate.heavy_pages;
-    if estimate.busy {
-        return format!("Menghitung perkiraan untuk {what} ({pages} gambar).");
+    format!("{words} Dihitung dari {} halaman contoh.", estimate.sampled)
+}
+
+/// Which mangas are analysed, such as "Frieren, 812 gambar".
+pub fn subject(library: &Library, mangas: &[String]) -> String {
+    let of: Vec<_> = library
+        .mangas
+        .iter()
+        .filter(|m| mangas.contains(&m.id))
+        .collect();
+    let pages: usize = of.iter().map(|m| m.heavy_pages).sum();
+    match &of[..] {
+        [manga] => format!("{}, {pages} gambar", manga.title),
+        many => format!("{} manga, {pages} gambar", many.len()),
     }
-    format!(
-        "Perkiraan untuk {what} ({pages} gambar), dihitung dari {} halaman contoh.",
-        estimate.sampled
-    )
 }
 
 pub fn grays_words(grays: u16) -> String {
@@ -317,29 +397,6 @@ pub fn width_words(width: u32) -> String {
         0 => "Asli".into(),
         width => format!("{width} px"),
     }
-}
-
-/// Such as "WebP kualitas 82, lebar asli".
-pub fn settings_words(settings: &OptimizeSettings) -> String {
-    let mut words = String::new();
-    if let Some(preset) = preset_of(settings) {
-        words += &format!("{}: ", PRESETS[preset].0);
-    }
-    words += &match settings.format {
-        OptimizeFormat::Webp => format!("WebP kualitas {}", settings.quality),
-        OptimizeFormat::WebpLossless if settings.quality == 100 => "WebP lossless".into(),
-        OptimizeFormat::WebpLossless => {
-            format!("WebP lossless, detail warna {}%", settings.quality)
-        }
-    };
-    words += &match settings.max_width {
-        0 => ", lebar asli".to_string(),
-        width => format!(", lebar maksimum {width} px"),
-    };
-    if settings.grays > 0 {
-        words += &format!(", hitam putih {} warna", settings.grays);
-    }
-    words + &format!(", ganti kalau hemat minimal {}%", settings.min_saving)
 }
 
 /// The size of one side of a sample. `before` is the size it is compared with.

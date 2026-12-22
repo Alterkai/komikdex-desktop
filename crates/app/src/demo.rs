@@ -623,6 +623,7 @@ impl Demo {
                     mangas,
                     tries,
                     heavy_pages,
+                    likeness: vec![941, 986, 995],
                     sampled: 4,
                     before,
                     ..Default::default()

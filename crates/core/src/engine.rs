@@ -285,6 +285,9 @@ pub struct Estimate {
     pub before: u64,
     /// The same under each of `tries`.
     pub after: Vec<u64>,
+    /// How alike the pages would look under each of `tries`, going by the worst
+    /// one looked at: 1000 is no difference at all.
+    pub likeness: Vec<u16>,
 }
 
 /// The same part of a page before and after, in the old page's pixels.

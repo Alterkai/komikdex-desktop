@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { State, Actions } from "state.slint";
+import { State, Actions, PresetRow } from "state.slint";
 import { Button, ButtonKind, Choice, Slider, Muted, Label } from "components.slint";
 import { Dialog } from "dialogs.slint";
 
@@ -51,16 +51,15 @@ component Row inherits VerticalLayout {
 }
 
 component Preset inherits Rectangle {
-    in property <string> name;
-    in property <string> note;
-    in property <string> gain;
+    in property <PresetRow> item;
     in property <bool> selected;
     callback clicked;
     height: texts.preferred-height;
     Button {
         width: 100%;
         height: 100%;
-        label: root.name + ", " + root.note + ", " + root.gain;
+        label: root.item.name + (root.item.recommended ? ", disarankan" : "") + ", "
+            + root.item.gain + ", " + root.item.size + ", " + root.item.note;
         selected: root.selected;
         border-color: self.selected ? Theme.blue-text : Theme.border-strong;
         clicked => { root.clicked(); }
@@ -68,38 +67,79 @@ component Preset inherits Rectangle {
     texts := VerticalLayout {
         padding: 12px;
         spacing: 2px;
+        HorizontalLayout {
+            spacing: 8px;
+            height: 20px;
+            Label {
+                text: root.item.name;
+                font-weight: 600;
+                accessible-role: none;
+            }
+            if root.item.recommended: Rectangle {
+                background: Theme.success-tint;
+                border-radius: Theme.radius-badge;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Label {
+                        text: "Disarankan";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.success;
+                        accessible-role: none;
+                    }
+                }
+            }
+            Label {
+                text: root.item.gain;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                horizontal-alignment: right;
+                accessible-role: none;
+            }
+        }
+        // Always there, so that nothing moves when the numbers come.
         Label {
-            text: root.name;
-            font-weight: 600;
+            height: 18px;
+            text: root.item.size;
+            font-size: 13px;
+            color: Theme.text-secondary;
             accessible-role: none;
         }
         Muted {
-            text: root.note;
-            accessible-role: none;
-        }
-        Label {
-            text: root.gain;
-            font-size: 13px;
+            text: root.item.note;
             accessible-role: none;
         }
     }
 }
 
-export component SettingsDialog inherits Dialog {
-    name: "Pengaturan optimasi";
+// The narrowest window has room for the whole width, so the columns are fixed.
+export component AnalysisDialog inherits Dialog {
+    name: "Pilih metode optimasi";
     card-width: 828px;
     HorizontalLayout {
-        Label {
-            text: "Pengaturan optimasi";
-            font-size: 18px;
-            font-weight: 700;
+        spacing: 16px;
+        VerticalLayout {
             horizontal-stretch: 1;
+            spacing: 2px;
+            Label {
+                text: "Pilih metode optimasi";
+                font-size: 18px;
+                font-weight: 700;
+            }
+            Muted {
+                text: State.analysis-subject;
+                overflow: elide;
+            }
         }
-        Choice {
-            label: "Cara mengatur";
-            options: ["Otomatis", "Atur sendiri"];
-            selected: State.opt-auto ? 0 : 1;
-            chosen(i) => { Actions.set-auto(i == 0); }
+        VerticalLayout {
+            alignment: center;
+            Choice {
+                label: "Cara mengatur";
+                options: ["Otomatis", "Atur sendiri"];
+                selected: State.opt-auto ? 0 : 1;
+                chosen(i) => { Actions.set-auto(i == 0); }
+            }
         }
     }
     HorizontalLayout {
@@ -109,21 +149,18 @@ export component SettingsDialog inherits Dialog {
             spacing: 8px;
             alignment: start;
             for preset[index] in State.opt-presets: Preset {
-                name: preset.name;
-                note: preset.note;
-                gain: preset.gain;
+                item: preset;
                 selected: index == State.opt-preset;
                 clicked => { Actions.choose-preset(index); }
             }
-            Muted {
-                text: State.estimate-note;
+            Label {
+                text: State.analysis-note;
+                color: Theme.text-secondary;
+                font-size: 13px;
                 wrap: word-wrap;
-                // Two lines, so that nothing moves when the answer comes.
-                min-height: 34px;
-            }
-            Muted {
-                text: "Gambar panjang seperti manhwa otomatis dipotong, sama seperti saat mengunggah di situs.";
-                wrap: word-wrap;
+                vertical-alignment: top;
+                // Three lines, so that nothing moves when the answer comes.
+                min-height: 52px;
             }
         }
         if !State.opt-auto: VerticalLayout {
@@ -203,23 +240,25 @@ export component SettingsDialog inherits Dialog {
             horizontal-stretch: 1;
             HorizontalLayout {
                 spacing: 8px;
-                alignment: end;
-                if State.preview-shown: Button {
-                    text: "Halaman lain";
-                    kind: ButtonKind.ghost;
-                    enabled: !State.preview-busy;
-                    clicked => { Actions.preview-settings(true); }
+                Label {
+                    text: "Contoh hasil";
+                    font-weight: 600;
+                    horizontal-stretch: 1;
                 }
-                Button {
-                    text: State.preview-busy ? "Mencoba…" : State.preview-shown ? "Coba lagi" : "Coba di satu halaman";
-                    enabled: !State.preview-busy && State.preview-ready;
+                if !State.opt-auto: Button {
+                    text: "Lihat hasilnya";
+                    enabled: State.preview-asked && !State.preview-busy && !State.preview-current;
                     clicked => { Actions.preview-settings(false); }
                 }
+                Button {
+                    text: "Halaman lain";
+                    label: "Lihat contoh di halaman lain";
+                    enabled: State.preview-asked && !State.preview-busy;
+                    clicked => { Actions.preview-settings(true); }
+                }
             }
-            if State.preview-shown: Label {
+            if State.preview-shown: Muted {
                 text: State.preview-page;
-                font-size: 13px;
-                color: Theme.text-secondary;
                 overflow: elide;
             }
             if !State.preview-shown: Rectangle {
@@ -243,46 +282,45 @@ export component SettingsDialog inherits Dialog {
                 spacing: 8px;
                 vertical-stretch: 1;
                 Side {
-                    horizontal-stretch: 1;
-                    preferred-width: 0px;
+                    width: 208px;
                     name: "Sebelum";
                     picture: State.preview-before;
                     size: State.preview-before-size;
                 }
                 Side {
-                    horizontal-stretch: 1;
-                    preferred-width: 0px;
-                    name: "Sesudah";
+                    width: 208px;
+                    name: State.preview-after-name;
                     picture: State.preview-after;
                     size: State.preview-after-size;
                 }
             }
-            if State.preview-shown && State.preview-note != "": Label {
+            if State.preview-shown: Label {
                 text: State.preview-note;
+                min-height: 17px;
                 font-size: 13px;
-                color: Theme.warning;
+                color: State.preview-busy ? Theme.text-secondary : Theme.warning;
                 wrap: word-wrap;
             }
         }
     }
     HorizontalLayout {
         spacing: 8px;
-        Button {
-            text: "Kembali ke bawaan";
-            kind: ButtonKind.ghost;
-            clicked => { Actions.reset-settings(); }
+        Muted {
+            text: "Gambar lama disimpan 30 hari dan masih bisa dikembalikan.";
+            horizontal-stretch: 1;
+            wrap: word-wrap;
         }
-        Rectangle { horizontal-stretch: 1; }
         Button {
             text: "Batal";
             clicked => { root.dismissed(); }
             init => { self.take-focus(); }
         }
         Button {
-            text: "Simpan";
+            text: State.optimize-button;
             kind: ButtonKind.primary;
+            enabled: State.optimize-ready;
             clicked => {
-                Actions.save-settings();
+                Actions.optimize();
                 root.dismissed();
             }
         }

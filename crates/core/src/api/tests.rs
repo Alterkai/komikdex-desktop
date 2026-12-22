@@ -1,0 +1,210 @@
+use super::*;
+use serde_json::{Value, json};
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn ok(data: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "status": 200, "message": "Success", "data": data, "timestamp": "now"
+    }))
+}
+
+fn fail(status: u16, message: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_json(json!({
+        "status": status, "message": message, "data": null, "timestamp": "now"
+    }))
+}
+
+fn client(server: &MockServer) -> Api {
+    Api::new(&server.uri(), Some(Secret::new("kdxd_secret")))
+        .unwrap()
+        .with_timing(Timing::fast())
+}
+
+#[test]
+fn only_https_or_loopback_http_is_allowed() {
+    for url in [
+        "https://komikdex.net/api",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000/api",
+    ] {
+        assert!(Api::new(url, None).is_ok(), "{url}");
+    }
+    for url in [
+        "http://komikdex.net/api",
+        "http://localhost.evil.test",
+        "ftp://localhost",
+        "https://user:pw@komikdex.net",
+        "komikdex.net",
+    ] {
+        assert!(
+            matches!(Api::new(url, None), Err(Error::BadApiUrl)),
+            "{url}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unwraps_the_envelope_and_sends_the_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/groups/mine"))
+        .and(header("authorization", "Bearer kdxd_secret"))
+        .respond_with(ok(
+            json!([{"id": 3, "slug": "a", "name": "A", "role": null, "x": 1}]),
+        ))
+        .mount(&server)
+        .await;
+    let api = Api::new(
+        &format!("{}/api/", server.uri()),
+        Some(Secret::new("kdxd_secret")),
+    )
+    .unwrap();
+    let groups = api.groups().await.unwrap();
+    assert_eq!((groups[0].id, groups[0].name.as_str()), (3, "A"));
+}
+
+#[tokio::test]
+async fn maps_errors_and_keeps_the_server_message() {
+    let server = MockServer::start().await;
+    Mock::given(path("/groups/mine"))
+        .respond_with(fail(403, "Kamu bukan anggota grup ini"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/desktop/me"))
+        .respond_with(fail(401, "Unauthorized"))
+        .mount(&server)
+        .await;
+    let api = client(&server);
+    let error = api.groups().await.unwrap_err();
+    assert_eq!(error.message(), "Kamu bukan anggota grup ini");
+    assert!(matches!(api.me().await, Err(Error::SignedOut)));
+}
+
+#[tokio::test]
+async fn retries_server_errors_and_rate_limits() {
+    let server = MockServer::start().await;
+    Mock::given(path("/groups/mine"))
+        .respond_with(fail(503, "down"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/groups/mine"))
+        .respond_with(fail(429, "slow").insert_header("retry-after", "0"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/groups/mine"))
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    assert!(client(&server).groups().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_long_retry_after_is_reported_instead_of_waited_for() {
+    let server = MockServer::start().await;
+    Mock::given(path("/desktop/login/start"))
+        .respond_with(ResponseTemplate::new(429).set_body_json(
+            json!({"status": 429, "message": "Terlalu sering.", "retryAfter": 600, "data": null}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let error = client(&server).login_start("pc").await.unwrap_err();
+    assert_eq!(
+        error.message(),
+        "Terlalu sering. Coba lagi dalam 600 detik."
+    );
+}
+
+#[tokio::test]
+async fn finalize_is_never_repeated() {
+    let server = MockServer::start().await;
+    Mock::given(path("/chapters/finalize"))
+        .respond_with(fail(500, "boom"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let request = FinalizeRequest {
+        manga_id: "m",
+        group_id: 1,
+        number: 1.0,
+        title: None,
+        staging_keys: &[],
+        compress_images: true,
+        pipeline: "client",
+        rules_version: "v",
+    };
+    assert!(client(&server).finalize(&request).await.is_err());
+}
+
+#[tokio::test]
+async fn redirects_to_another_origin_are_not_followed() {
+    let other = MockServer::start().await;
+    Mock::given(path("/groups/mine"))
+        .respond_with(ok(json!([])))
+        .expect(0)
+        .mount(&other)
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(path("/groups/mine"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/groups/mine", other.uri()).as_str()),
+        )
+        .mount(&server)
+        .await;
+    assert!(client(&server).groups().await.is_err());
+}
+
+#[tokio::test]
+async fn errors_and_debug_output_hide_secrets() {
+    let api = Api::new("http://127.0.0.1:1", Some(Secret::new("kdxd_secret")))
+        .unwrap()
+        .with_timing(Timing::fast());
+    let url = Secret::new("http://127.0.0.1:1/bucket/key?X-Amz-Signature=sig");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let put = api
+        .put_page(&url, file.path(), "image/webp", 0)
+        .await
+        .unwrap_err();
+    let get = api.groups().await.unwrap_err();
+    for error in [put, get] {
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains("sig") && !text.contains("kdxd_"), "{text}");
+    }
+    assert!(!format!("{api:?}").contains("kdxd_"));
+}
+
+#[tokio::test]
+async fn presigned_uploads_carry_no_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), b"12345").unwrap();
+    let url = Secret::new(format!("{}/bucket/a", server.uri()));
+    client(&server)
+        .put_page(&url, file.path(), "image/webp", 5)
+        .await
+        .unwrap();
+    let request = &server.received_requests().await.unwrap()[0];
+    assert!(!request.headers.contains_key("authorization"));
+    assert_eq!(request.headers["content-type"], "image/webp");
+    assert_eq!(request.headers["content-length"], "5");
+    assert_eq!(request.body, b"12345");
+}
+
+#[test]
+fn an_account_without_a_username_can_sign_in() {
+    let answer = r#"{"status":"approved","token":"kdxd_x",
+        "user":{"id":1,"username":null,"displayName":null}}"#;
+    let poll: LoginPoll = serde_json::from_str(answer).unwrap();
+    let LoginPoll::Approved { user, .. } = poll else {
+        panic!("not approved");
+    };
+    assert_eq!(user.label(), "akunmu");
+}

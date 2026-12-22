@@ -1,0 +1,29 @@
+//! Upload engine for KomikDex Desktop. Reports progress through [`Events`] and never prints.
+
+pub mod api;
+pub mod auth;
+mod error;
+mod events;
+pub mod pages;
+pub mod process;
+pub mod rules;
+mod secret;
+#[cfg(test)]
+mod test_images;
+pub mod upload;
+
+pub use error::{Error, PageFailure, Result};
+pub use events::{Event, Events, no_events};
+pub use secret::Secret;
+pub use tokio_util::sync::CancellationToken;
+
+/// Stable hex digest of several strings, for file names.
+pub(crate) fn hash_hex(parts: &[&str]) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    for part in parts {
+        hasher.update(part.len().to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    hex::encode(hasher.finalize())
+}

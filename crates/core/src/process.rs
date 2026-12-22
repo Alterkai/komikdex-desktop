@@ -2,6 +2,7 @@
 //! with compression on.
 
 mod budget;
+mod priority;
 
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -18,10 +19,11 @@ use crate::error::{Error, PageFailure, Result};
 use crate::events::{Event, Events};
 use crate::pages::PageFile;
 use crate::rules::{ImageRules, JPEG, PNG, PageMeta, WEBP, check_page, plan_page};
-use budget::Budget;
+pub(crate) use budget::Budget;
+pub(crate) use priority::LowPriority;
 
-const MAX_INPUT_PIXELS: u64 = 400_000_000;
-const WEBP_MAX_SIDE: u32 = 16_383;
+pub(crate) const MAX_INPUT_PIXELS: u64 = 400_000_000;
+pub(crate) const WEBP_MAX_SIDE: u32 = 16_383;
 
 #[derive(Debug, Clone)]
 pub struct ProcessOptions {
@@ -51,7 +53,7 @@ pub struct OutputPage {
 }
 
 /// Why one source file failed: the file itself, or something that stops the run.
-enum Failure {
+pub(crate) enum Failure {
     Page(String),
     Fatal(Error),
 }
@@ -140,6 +142,81 @@ pub fn process_pages(
         return Err(Error::Pages(failed));
     }
     Ok(pages)
+}
+
+/// Copies the pages of a backup as they are, when the website would take every
+/// one without compression. `None` when some page has to be converted, or when
+/// all of them are upload-ready anyway.
+pub(crate) fn keep_pages(
+    sources: &[PageFile],
+    rules: &ImageRules,
+    out_dir: &Path,
+    cancel: &CancellationToken,
+    events: &Events,
+) -> Result<Option<Vec<OutputPage>>> {
+    let mut checked = Vec::with_capacity(sources.len());
+    let mut ready = true;
+    for source in sources {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let Ok(data) = std::fs::read(&source.path) else {
+            return Ok(None);
+        };
+        let format = image::guess_format(&data).ok();
+        let (mime, extension) = match format {
+            Some(ImageFormat::Jpeg) => (JPEG, "jpg"),
+            Some(ImageFormat::Png) => (PNG, "png"),
+            Some(ImageFormat::WebP) if !is_animated_webp(&data) => (WEBP, "webp"),
+            _ => return Ok(None),
+        };
+        let Some(format) = format else {
+            return Ok(None);
+        };
+        let mut reader = ImageReader::with_format(Cursor::new(data.as_slice()), format);
+        reader.no_limits();
+        let Ok(mut decoder) = reader.into_decoder() else {
+            return Ok(None);
+        };
+        let (width, height) = decoder.dimensions();
+        let meta = PageMeta {
+            bytes: data.len() as u64,
+            format: Some(mime),
+            width,
+            height,
+        };
+        let upright = decoder
+            .orientation()
+            .is_ok_and(|o| o == Orientation::NoTransforms);
+        if !upright || !check_page(&meta, rules, false).is_empty() {
+            return Ok(None);
+        }
+        ready &= check_page(&meta, rules, true).is_empty();
+        checked.push((source, mime, extension, width, height));
+    }
+    if ready {
+        return Ok(None);
+    }
+    let mut pages = Vec::with_capacity(checked.len());
+    for (index, (source, content_type, extension, width, height)) in checked.into_iter().enumerate()
+    {
+        let path = out_dir.join(format!("{index:04}-000.{extension}"));
+        let size = std::fs::copy(&source.path, &path)?;
+        pages.push(OutputPage {
+            source: source.name.clone(),
+            path,
+            content_type,
+            size,
+            width,
+            height,
+        });
+        events(Event::PageProcessed {
+            done: index + 1,
+            total: sources.len(),
+            file: source.name.clone(),
+        });
+    }
+    Ok(Some(pages))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -288,7 +365,7 @@ fn is_animated_webp(data: &[u8]) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum Layout {
+pub(crate) enum Layout {
     Rgb,
     Rgba,
 }
@@ -301,7 +378,7 @@ impl Layout {
         }
     }
 
-    fn webp(self) -> webp::PixelLayout {
+    pub(crate) fn webp(self) -> webp::PixelLayout {
         match self {
             Self::Rgb => webp::PixelLayout::Rgb,
             Self::Rgba => webp::PixelLayout::Rgba,
@@ -310,7 +387,7 @@ impl Layout {
 }
 
 /// 8-bit RGB, or RGBA only when some pixel is actually see-through.
-fn into_pixels(image: DynamicImage) -> (Vec<u8>, Layout) {
+pub(crate) fn into_pixels(image: DynamicImage) -> (Vec<u8>, Layout) {
     if !image.color().has_alpha() {
         return (image.into_rgb8().into_raw(), Layout::Rgb);
     }
@@ -323,7 +400,7 @@ fn into_pixels(image: DynamicImage) -> (Vec<u8>, Layout) {
     }
 }
 
-fn resize(
+pub(crate) fn resize(
     pixels: Vec<u8>,
     layout: Layout,
     from: (u32, u32),

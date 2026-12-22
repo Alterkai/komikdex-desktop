@@ -106,6 +106,15 @@ impl Db {
         Ok(())
     }
 
+    /// A manga that no longer exists must not be filled in again.
+    pub fn forget(&self, manga_id: &str) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM engine_remembered WHERE manga_id = ?1",
+            [manga_id],
+        )?;
+        Ok(())
+    }
+
     pub fn remembered(&self, series: &str) -> Option<MangaRef> {
         self.0
             .query_row(

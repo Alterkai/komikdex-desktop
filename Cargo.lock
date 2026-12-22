@@ -2936,6 +2936,7 @@ dependencies = [
  "url",
  "webbrowser",
  "webp",
+ "windows-sys 0.61.2",
  "wiremock",
 ]
 

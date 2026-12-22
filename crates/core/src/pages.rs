@@ -28,7 +28,11 @@ pub fn list_pages(dir: &Path) -> Result<PageList> {
         let entry = entry.map_err(Error::Folder)?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let meta = std::fs::metadata(entry.path()).map_err(Error::Folder)?;
-        if is_junk(&name, &meta) {
+        // The descriptions a backup keeps beside its pages.
+        let described = ["chapter.json", "manga.json"]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n));
+        if is_junk(&name, &meta) || (described && meta.is_file()) {
             continue;
         }
         if meta.is_dir() {

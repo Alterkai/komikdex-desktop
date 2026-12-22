@@ -1,0 +1,229 @@
+//! The routes for backups and smaller pages; see `docs/library-api.md`.
+
+use std::path::Path;
+
+use reqwest::header::AUTHORIZATION;
+use reqwest::{Method, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+use url::Url;
+
+use super::{ATTEMPTS, Api, Envelope, ErrorBody, is_safe_url, is_transient, network};
+use crate::error::{Error, Result};
+use crate::secret::Secret;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryData {
+    pub can_optimize: bool,
+    pub mangas: Vec<LibraryTitle>,
+    pub groups: Vec<LibraryGroup>,
+    pub chapters: Vec<LibraryChapter>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LibraryTitle {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LibraryGroup {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryChapter {
+    pub id: String,
+    pub manga_id: String,
+    pub number: f64,
+    pub title: Option<String>,
+    pub group_id: Option<i64>,
+    pub pages: usize,
+    pub heavy_pages: usize,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterPages {
+    pub id: String,
+    pub manga_id: String,
+    pub number: f64,
+    pub title: Option<String>,
+    pub group_id: Option<i64>,
+    pub version: String,
+    pub pages: Vec<RemotePage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemotePage {
+    pub entry: String,
+    /// Presigned for an hour; absent when the file is not in our storage.
+    pub url: Option<Secret>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Replacement {
+    pub index: usize,
+    pub entry: String,
+    pub key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Replaced {
+    pub version: String,
+    pub restorable_until: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Restored {
+    pub restored: usize,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BadPage {
+    pub index: usize,
+    pub message: String,
+}
+
+#[derive(Debug)]
+pub enum ReplaceOutcome {
+    Replaced(Replaced),
+    /// A page is no longer the one that was converted.
+    Changed,
+    Rejected(Vec<BadPage>),
+}
+
+impl Api {
+    pub async fn library(&self) -> Result<LibraryData> {
+        self.get(&["desktop", "library"]).await
+    }
+
+    pub async fn library_chapter(&self, id: &str) -> Result<ChapterPages> {
+        self.get(&["desktop", "library", "chapters", id]).await
+    }
+
+    pub async fn presign_replacements(
+        &self,
+        chapter: &str,
+        sizes: &[u64],
+    ) -> Result<Vec<super::Presigned>> {
+        let url = self.url(&[
+            "desktop",
+            "library",
+            "chapters",
+            chapter,
+            "replacements",
+            "presign",
+        ]);
+        let body = json!({ "sizes": sizes });
+        self.retrying(Method::POST, url, Some(&body), true).await
+    }
+
+    /// Not retried: the caller loads the chapter again to learn what happened.
+    pub async fn replace_pages(
+        &self,
+        chapter: &str,
+        pages: &[Replacement],
+    ) -> Result<ReplaceOutcome> {
+        #[derive(Default, Deserialize)]
+        struct Rejection {
+            #[serde(default)]
+            errors: Vec<BadPage>,
+        }
+        let url = self.url(&["desktop", "library", "chapters", chapter, "replacements"]);
+        let token = self.token().ok_or(Error::NotSignedIn)?;
+        let response = self
+            .http
+            .post(url)
+            .timeout(self.timing.request)
+            .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+            .json(&json!({ "pages": pages }))
+            .send()
+            .await
+            .map_err(network)?;
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(Error::SignedOut);
+        }
+        let bytes = response.bytes().await.map_err(network)?;
+        if status.is_success() {
+            return serde_json::from_slice::<Envelope<Replaced>>(&bytes)
+                .map(|e| ReplaceOutcome::Replaced(e.data))
+                .map_err(|_| Error::BadResponse("bad answer to a replacement".into()));
+        }
+        let body: ErrorBody = serde_json::from_slice(&bytes).unwrap_or_default();
+        match (status.as_u16(), body.code.as_deref()) {
+            (409, Some("PAGES_CHANGED")) => Ok(ReplaceOutcome::Changed),
+            (422, _) => {
+                let rejection: Rejection = serde_json::from_slice(&bytes).unwrap_or_default();
+                Ok(ReplaceOutcome::Rejected(rejection.errors))
+            }
+            (code, _) => Err(Error::Server {
+                status: code,
+                message: body
+                    .message
+                    .unwrap_or_else(|| format!("Server menolak permintaan ({code}).")),
+                code: body.code,
+                retry_after: body.retry_after,
+            }),
+        }
+    }
+
+    pub async fn restore_images(&self, chapter: &str) -> Result<Restored> {
+        let url = self.url(&["desktop", "library", "chapters", chapter, "restore-images"]);
+        self.retrying(Method::POST, url, None, true).await
+    }
+
+    /// The public details of a manga, in whatever shape the server has them.
+    pub async fn manga_details(&self, id: &str) -> Result<Value> {
+        let url = self.url(&["manga", id]);
+        self.retrying(Method::GET, url, None, false).await
+    }
+
+    /// Saves one presigned file, without the API token; returns its size.
+    pub async fn get_page(&self, url: &Secret, to: &Path) -> Result<u64> {
+        let url = Url::parse(url.expose())
+            .ok()
+            .filter(is_safe_url)
+            .ok_or_else(|| Error::BadResponse("unusable download address".into()))?;
+        let mut attempt = 0;
+        loop {
+            let error = match self.get_once(url.clone(), to).await {
+                Ok(size) => return Ok(size),
+                Err(error) => error,
+            };
+            attempt += 1;
+            if attempt >= ATTEMPTS || !is_transient(&error) {
+                return Err(error);
+            }
+            self.back_off(attempt, None).await;
+        }
+    }
+
+    async fn get_once(&self, url: Url, to: &Path) -> Result<u64> {
+        let mut response = self.storage.get(url).send().await.map_err(network)?;
+        if !response.status().is_success() {
+            return Err(Error::Storage(response.status().as_u16()));
+        }
+        let expected = response.content_length();
+        let mut file = tokio::fs::File::create(to).await?;
+        let mut size = 0;
+        while let Some(chunk) = response.chunk().await.map_err(network)? {
+            file.write_all(&chunk).await?;
+            size += chunk.len() as u64;
+        }
+        if expected.is_some_and(|expected| expected != size) {
+            return Err(Error::Network("download cut short".into()));
+        }
+        file.flush().await?;
+        file.sync_all().await?;
+        Ok(size)
+    }
+}

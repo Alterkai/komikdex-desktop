@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-pub(super) struct Budget {
+pub(crate) struct Budget {
     total: u64,
     state: Mutex<State>,
     freed: Condvar,
@@ -17,7 +17,7 @@ struct State {
     peak: u64,
 }
 
-pub(super) struct Permit<'a> {
+pub(crate) struct Permit<'a> {
     budget: &'a Budget,
     bytes: u64,
 }

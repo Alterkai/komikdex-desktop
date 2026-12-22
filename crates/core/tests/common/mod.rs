@@ -1,5 +1,9 @@
 //! A stateful stand-in for the backend and its presigned storage.
 
+mod library;
+#[allow(unused_imports)] // Each test binary uses some of these.
+pub use library::{LibraryWorld, RemoteChapter};
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -72,7 +76,11 @@ pub struct World {
     pub device_name: String,
     pub logouts: usize,
     jobs: Vec<Job>,
-    presigned: HashMap<String, u64>,
+    /// The library routes; see `library.rs`.
+    pub library: LibraryWorld,
+    /// `compressImages` of every finalize request.
+    pub finalize_compressed: Vec<bool>,
+    presigned: HashMap<String, (u64, String)>,
     next_key: usize,
     pub base: String,
 }
@@ -145,13 +153,20 @@ async fn rules(State(world): State<Shared>, headers: HeaderMap) -> Response {
     ok(200, rules)
 }
 
-async fn chapters(State(world): State<Shared>) -> Response {
-    let list: Vec<Value> = world
-        .lock()
-        .unwrap()
+async fn chapters(State(world): State<Shared>, Path(manga): Path<String>) -> Response {
+    let world = world.lock().unwrap();
+    let uploaded = world.chapters.iter().map(|c| (c.0, c.1));
+    let listed = world
+        .library
         .chapters
         .iter()
-        .map(|c| json!({"id": "c", "number": c.1, "groupId": c.0, "group": {"id": c.0}}))
+        .filter(|c| c.manga == manga)
+        .map(|c| (c.group, c.number));
+    let list: Vec<Value> = uploaded
+        .chain(listed)
+        .map(|(group, number)| {
+            json!({"id": "c", "number": number, "groupId": group, "group": {"id": group}})
+        })
         .collect();
     ok(200, json!(list))
 }
@@ -180,7 +195,8 @@ async fn presign(
             world.next_key += 1;
             let key = format!("staging/chapters/m1/{}.webp", world.next_key);
             let size = file["size"].as_u64().unwrap();
-            world.presigned.insert(key.clone(), size);
+            let kind = file["contentType"].as_str().unwrap().to_string();
+            world.presigned.insert(key.clone(), (size, kind));
             let url = format!("{}/storage/{key}?X-Amz-Signature=s", world.base);
             json!({"key": key, "url": url, "publicUrl": url})
         })
@@ -202,15 +218,17 @@ async fn store(
     if let Some(status) = world.put_failures.get(&world.put_count) {
         return StatusCode::from_u16(*status).unwrap();
     }
-    let size = world.presigned.get(&key).copied();
+    let Some((size, kind)) = world.presigned.get(&key).cloned() else {
+        return StatusCode::BAD_REQUEST;
+    };
     let length = headers
         .get("content-length")
         .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    if size != Some(body.len() as u64)
-        || length != size
+    if size != body.len() as u64
+        || length != Some(size)
         || headers
             .get("content-type")
-            .is_none_or(|v| v != "image/webp")
+            .is_none_or(|v| v != kind.as_str())
     {
         return StatusCode::BAD_REQUEST;
     }
@@ -241,6 +259,9 @@ async fn finalize(
         if body["rulesVersion"] != json!(format!("v{}", world.rules_version)) {
             return fail(409, "Aturan upload sudah berubah; muat ulang aturan");
         }
+        world
+            .finalize_compressed
+            .push(body["compressImages"].as_bool().unwrap());
         let job = Job {
             number: body["number"].as_f64().unwrap(),
             group: body["groupId"].as_i64().unwrap(),
@@ -407,13 +428,14 @@ pub async fn serve() -> (Shared, String) {
         .route("/chapters/presigned-urls", post(presign))
         .route("/chapters/finalize", post(finalize))
         .route("/chapters/finalize-jobs/{id}", get(job))
-        .route("/storage/{*key}", put(store))
+        .route("/storage/{*key}", put(store).get(library::download))
         .route("/manga", get(search))
         .route("/groups/mine", get(my_groups))
         .route("/desktop/me", get(me))
         .route("/desktop/logout", post(logout))
         .route("/desktop/login/start", post(login_start))
         .route("/desktop/login/poll", post(login_poll))
+        .merge(library::routes())
         .layer(middleware::from_fn_with_state(world.clone(), outage))
         .with_state(world.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

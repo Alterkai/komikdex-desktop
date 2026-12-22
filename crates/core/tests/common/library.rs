@@ -1,0 +1,345 @@
+//! The library routes of the stand-in server.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde_json::{Value, json};
+
+use super::{Shared, World, authorized, fail, ok};
+
+#[derive(Debug, Clone)]
+pub struct RemoteChapter {
+    pub id: String,
+    pub manga: String,
+    pub number: f64,
+    pub group: i64,
+    /// In reading order; the files are in `World::objects`.
+    pub pages: Vec<String>,
+}
+
+impl RemoteChapter {
+    pub fn version(&self) -> String {
+        let mut hasher = DefaultHasher::new();
+        self.pages.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+}
+
+#[derive(Default)]
+pub struct LibraryWorld {
+    pub chapters: Vec<RemoteChapter>,
+    pub can_optimize: bool,
+    /// The website has none of these routes yet.
+    pub unsupported: bool,
+    /// Every page request, by entry.
+    pub downloads: Vec<String>,
+    pub download_delay: Duration,
+    /// Entries without an address.
+    pub no_url: HashSet<String>,
+    /// Entries answered with this many bytes missing, once.
+    pub cut_short: HashSet<String>,
+    /// Entries whose address has expired, once.
+    pub expired: HashSet<String>,
+    /// This many replacements find that a page changed meanwhile.
+    pub conflicts: usize,
+    /// Page positions the next replacement is refused for.
+    pub reject: Vec<usize>,
+    /// The next replacement is applied but the answer is lost.
+    pub lose_answer: bool,
+    /// Sizes of every accepted replacement request.
+    pub batches: Vec<usize>,
+    pub restores: Vec<String>,
+    /// (chapter, position, old entry)
+    replaced: Vec<(String, usize, String)>,
+    uploads: HashMap<String, u64>,
+}
+
+#[allow(dead_code)] // Each test binary uses some of these.
+impl World {
+    pub fn add_chapter(&mut self, id: &str, number: f64, pages: Vec<(&str, Vec<u8>)>) {
+        let entries = pages
+            .into_iter()
+            .map(|(name, data)| {
+                let entry = format!("uploads/{id}/{name}");
+                self.objects.insert(entry.clone(), data);
+                entry
+            })
+            .collect();
+        self.library.chapters.push(RemoteChapter {
+            id: id.into(),
+            manga: "m1".into(),
+            number,
+            group: 5,
+            pages: entries,
+        });
+    }
+
+    pub fn page_bytes(&self, chapter: &str) -> Vec<Vec<u8>> {
+        let chapter = self.library.chapters.iter().find(|c| c.id == chapter);
+        let pages = &chapter.unwrap().pages;
+        pages.iter().map(|e| self.objects[e].clone()).collect()
+    }
+}
+
+fn check(world: &World, headers: &HeaderMap) -> Option<Response> {
+    if !authorized(world, headers) {
+        return Some(fail(401, "Unauthorized"));
+    }
+    world.library.unsupported.then(|| fail(404, "Not found"))
+}
+
+fn is_heavy(entry: &str) -> bool {
+    [".jpg", ".jpeg", ".png"]
+        .iter()
+        .any(|end| entry.ends_with(end))
+}
+
+async fn library(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    let world = world.lock().unwrap();
+    if let Some(refused) = check(&world, &headers) {
+        return refused;
+    }
+    let mangas: Vec<Value> = world
+        .manga
+        .iter()
+        .filter(|(id, ..)| world.library.chapters.iter().any(|c| &c.manga == id))
+        .map(|(id, title, _)| json!({"id": id, "title": title}))
+        .collect();
+    let groups: Vec<Value> = world
+        .groups
+        .iter()
+        .map(|(id, name)| json!({"id": id, "name": name}))
+        .collect();
+    let chapters: Vec<Value> = world
+        .library
+        .chapters
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id, "mangaId": c.manga, "number": c.number,
+                "title": format!("Ch. {}", c.number), "groupId": c.group,
+                "pages": c.pages.len(),
+                "heavyPages": c.pages.iter().filter(|p| is_heavy(p)).count(),
+                "version": c.version(),
+            })
+        })
+        .collect();
+    ok(
+        200,
+        json!({
+            "canOptimize": world.library.can_optimize,
+            "mangas": mangas, "groups": groups, "chapters": chapters,
+        }),
+    )
+}
+
+async fn chapter(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let world = world.lock().unwrap();
+    if let Some(refused) = check(&world, &headers) {
+        return refused;
+    }
+    let Some(c) = world.library.chapters.iter().find(|c| c.id == id) else {
+        return fail(404, "Chapter tidak ada");
+    };
+    let pages: Vec<Value> = c
+        .pages
+        .iter()
+        .map(|entry| {
+            let url = (!world.library.no_url.contains(entry))
+                .then(|| format!("{}/storage/{entry}?X-Amz-Signature=s", world.base));
+            json!({"entry": entry, "url": url})
+        })
+        .collect();
+    ok(
+        200,
+        json!({
+            "id": c.id, "mangaId": c.manga, "number": c.number,
+            "title": format!("Ch. {}", c.number), "groupId": c.group,
+            "version": c.version(), "pages": pages,
+        }),
+    )
+}
+
+pub async fn download(
+    State(world): State<Shared>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let delay = world.lock().unwrap().library.download_delay;
+    tokio::time::sleep(delay).await;
+    let mut world = world.lock().unwrap();
+    world.token_leaked |= headers.contains_key("authorization");
+    world.library.downloads.push(key.clone());
+    if world.library.expired.remove(&key) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(data) = world.objects.get(&key).cloned() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if world.library.cut_short.remove(&key) {
+        // Announces the whole file, then breaks off.
+        let half = data[..data.len() / 2].to_vec();
+        let chunks = [
+            Ok::<_, std::io::Error>(half),
+            Err(std::io::Error::other("cut")),
+        ];
+        return Response::builder()
+            .header("content-length", data.len())
+            .body(Body::from_stream(futures_util::stream::iter(chunks)))
+            .unwrap();
+    }
+    data.into_response()
+}
+
+async fn presign(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    if let Some(refused) = check(&world, &headers) {
+        return refused;
+    }
+    let sizes: Vec<u64> = serde_json::from_value(body["sizes"].clone()).unwrap();
+    assert!((1..=50).contains(&sizes.len()), "{}", sizes.len());
+    let urls: Vec<Value> = sizes
+        .into_iter()
+        .map(|size| {
+            world.next_key += 1;
+            let key = format!("staging/replacements/{}.webp", world.next_key);
+            world.library.uploads.insert(key.clone(), size);
+            world
+                .presigned
+                .insert(key.clone(), (size, "image/webp".into()));
+            json!({"key": key, "url": format!("{}/storage/{key}?X-Amz-Signature=s", world.base)})
+        })
+        .collect();
+    ok(201, json!(urls))
+}
+
+fn refused(status: u16, body: Value) -> Response {
+    (StatusCode::from_u16(status).unwrap(), axum::Json(body)).into_response()
+}
+
+async fn replace(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    if let Some(refused) = check(&world, &headers) {
+        return refused;
+    }
+    let pages = body["pages"].as_array().unwrap().clone();
+    assert!((1..=50).contains(&pages.len()));
+    let at = world.library.chapters.iter().position(|c| c.id == id);
+    let at = at.unwrap();
+    if world.library.conflicts > 0 {
+        world.library.conflicts -= 1;
+        return refused(
+            409,
+            json!({"message": "Halaman berubah", "code": "PAGES_CHANGED"}),
+        );
+    }
+    if !world.library.reject.is_empty() {
+        let errors: Vec<Value> = std::mem::take(&mut world.library.reject)
+            .into_iter()
+            .map(|index| json!({"index": index, "message": "Bukan webp"}))
+            .collect();
+        return refused(
+            422,
+            json!({"message": "Ditolak", "code": "BAD_PAGE", "errors": errors}),
+        );
+    }
+    for page in &pages {
+        let index = page["index"].as_u64().unwrap() as usize;
+        let entry = page["entry"].as_str().unwrap();
+        if world.library.chapters[at].pages[index] != entry {
+            return refused(
+                409,
+                json!({"message": "Halaman berubah", "code": "PAGES_CHANGED"}),
+            );
+        }
+        let key = page["key"].as_str().unwrap();
+        assert!(world.objects.contains_key(key), "not uploaded");
+    }
+    for page in &pages {
+        let index = page["index"].as_u64().unwrap() as usize;
+        let key = page["key"].as_str().unwrap().to_string();
+        let old = std::mem::replace(&mut world.library.chapters[at].pages[index], key);
+        world.library.replaced.push((id.clone(), index, old));
+    }
+    world.library.batches.push(pages.len());
+    if std::mem::take(&mut world.library.lose_answer) {
+        // As a gateway that lost the server's answer.
+        return fail(502, "lost");
+    }
+    let version = world.library.chapters[at].version();
+    ok(
+        200,
+        json!({"version": version, "restorableUntil": "2099-01-21T10:00:00.000Z"}),
+    )
+}
+
+async fn restore(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    if let Some(refused) = check(&world, &headers) {
+        return refused;
+    }
+    world.library.restores.push(id.clone());
+    let at = world.library.chapters.iter().position(|c| c.id == id);
+    let at = at.unwrap();
+    let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut world.library.replaced)
+        .into_iter()
+        .partition(|r| r.0 == id);
+    world.library.replaced = others;
+    let restored = mine.len();
+    for (_, index, old) in mine {
+        world.library.chapters[at].pages[index] = old;
+    }
+    let version = world.library.chapters[at].version();
+    ok(200, json!({"restored": restored, "version": version}))
+}
+
+async fn manga(State(world): State<Shared>, Path(id): Path<String>) -> Response {
+    let world = world.lock().unwrap();
+    match world.manga.iter().find(|m| m.0 == id) {
+        Some((id, title, _)) => ok(
+            200,
+            json!({"id": id, "title": title, "author": "Penulis", "status": "ONGOING"}),
+        ),
+        None => fail(404, "Manga tidak ada"),
+    }
+}
+
+pub fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/manga/{id}", get(manga))
+        .route("/desktop/library", get(library))
+        .route("/desktop/library/chapters/{id}", get(chapter))
+        .route(
+            "/desktop/library/chapters/{id}/replacements/presign",
+            post(presign),
+        )
+        .route("/desktop/library/chapters/{id}/replacements", post(replace))
+        .route(
+            "/desktop/library/chapters/{id}/restore-images",
+            post(restore),
+        )
+}

@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub(crate) use queue::is_offline;
 pub use real::{Config, Delays, OpenBrowser, RealEngine};
 
 /// Identifies one chapter from the moment its folder is added until it is removed.
@@ -274,6 +275,7 @@ pub trait Engine: Send + Sync {
 
 mod actor;
 mod db;
+mod library;
 mod model;
 mod names;
 mod publish;

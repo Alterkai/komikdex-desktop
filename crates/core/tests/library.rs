@@ -1038,8 +1038,12 @@ fn an_old_version_stops_a_library_job_without_failures() {
     bench.after(Command::CheckVersion, |s| {
         s.outdated.is_none() && settled(s)
     });
-    assert_eq!(bench.backup().state, LibraryJobState::Finished);
-    assert_eq!(bench.wait(settled).library.mangas[0].backed_up, 2);
+    // The stopped job may still be shown at first, so wait for the new one's end.
+    bench.after(Command::StartBackup(vec!["m1".into()]), |s| {
+        settled(s)
+            && s.library.mangas[0].backed_up == 2
+            && job(s).state == LibraryJobState::Finished
+    });
 }
 
 #[test]

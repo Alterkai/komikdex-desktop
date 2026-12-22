@@ -105,11 +105,11 @@ fn detail(page: &Picture) -> f64 {
 }
 
 fn brightness(page: &Picture) -> Vec<u8> {
-    let gray = |p: &[u8]| {
-        let [r, g, b] = [p[0], p[1], p[2]].map(u32::from);
+    let gray = |p: &[u8; 3]| {
+        let [r, g, b] = p.map(u32::from);
         ((299 * r + 587 * g + 114 * b + 500) / 1000) as u8
     };
-    page.pixels.chunks_exact(3).map(gray).collect()
+    page.pixels.as_chunks().0.iter().map(gray).collect()
 }
 
 /// How alike two pictures of the same size look, by structural similarity

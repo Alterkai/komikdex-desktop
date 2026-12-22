@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli"]
+members = ["crates/core", "crates/cli", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,3 +11,9 @@ publish = false
 lto = true
 strip = true
 panic = "unwind"
+
+# The window draws in software; unoptimised drawing makes debug builds and tests crawl.
+[profile.dev.package.i-slint-renderer-software]
+opt-level = 3
+[profile.dev.package.i-slint-core]
+opt-level = 3

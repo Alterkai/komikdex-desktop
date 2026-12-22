@@ -1,0 +1,124 @@
+export enum Screen { loading, signed-out, signing-in, main, broken }
+
+export enum MangaState { found, choose, searching }
+
+export struct DraftItem {
+    key: string,
+    header: bool,
+    series: string,
+    count: string,
+    manga: string,
+    manga-state: MangaState,
+    number: string,
+    title: string,
+    ticked: bool,
+    can-tick: bool,
+    meta: string,
+    // Words for what blocks the chapter; empty when nothing does.
+    problem: string,
+    bad-number: bool,
+    warning: string,
+    group: string,
+}
+
+export enum Tone { neutral, active, good, bad }
+
+export struct QueueItem {
+    key: string,
+    heading: string,
+    sub: string,
+    state: string,
+    tone: Tone,
+    show-progress: bool,
+    progress: float,
+    message: string,
+    has-pages: bool,
+    expanded: bool,
+    pages: string,
+    can-retry: bool,
+    finished: bool,
+}
+
+export struct SearchItem {
+    title: string,
+}
+
+// Everything the window draws; filled from Rust.
+export global State {
+    in property <string> font;
+    in property <Screen> screen: Screen.loading;
+    in property <string> account-name;
+    in property <string> reason;
+    in property <string> code;
+    in property <string> url;
+    in property <string> notice;
+    in property <string> version;
+
+    in property <[DraftItem]> drafts;
+    in property <int> draft-count;
+    in property <int> start-count;
+    in property <int> check-count;
+    in property <bool> scanning;
+    in property <bool> has-groups;
+
+    in property <[QueueItem]> queue;
+    in property <int> queue-count;
+    in property <string> overall;
+    in property <bool> paused;
+    in property <bool> can-pause;
+    in property <bool> has-finished;
+
+    in property <bool> drop-hover;
+    // Row of the draft list to scroll to, and the row that should take the keyboard.
+    in-out property <int> jump-row: -1;
+    in-out property <string> focus-key;
+    // Narrow windows show one of the two lists.
+    in-out property <int> tab: 0;
+
+    in property <[string]> menu-items;
+    in property <int> menu-current: -1;
+
+    in property <string> search-series;
+    in property <string> search-initial;
+    in property <[SearchItem]> search-results;
+    in property <string> search-status;
+    in property <bool> search-failed;
+    in property <string> search-caption;
+
+    in property <string> confirm-title;
+    in property <string> confirm-body;
+    in property <string> confirm-yes;
+    in property <string> confirm-no;
+}
+
+export global Actions {
+    callback sign-in();
+    callback cancel-sign-in();
+    callback open-browser();
+    callback add-folder();
+    callback dismiss-notice();
+
+    callback toggle(key: string);
+    callback set-number(key: string, text: string);
+    callback set-title(key: string, text: string);
+    callback field-focus(key: string, focused: bool);
+    callback remove-draft(key: string);
+    callback start();
+    callback jump-to-problem();
+    callback pick-manga(key: string);
+    callback search-edited(text: string);
+    callback choose-manga(index: int);
+
+    callback pause-resume();
+    callback clear-finished();
+    callback retry(key: string);
+    callback remove-queued(key: string);
+    callback toggle-pages(key: string);
+
+    // Menus open next to the control that asked: the window shows them.
+    callback open-group-menu(key: string, x: length, y: length);
+    callback open-account-menu(x: length, y: length);
+    callback menu-chosen(index: int);
+
+    callback confirmed();
+}

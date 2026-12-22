@@ -1,0 +1,285 @@
+import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { State, Actions } from "state.slint";
+import { Button, ButtonKind, TextField, Logo, Wordmark, Muted, Label } from "components.slint";
+
+// A card over a dimmed window; Esc closes it.
+component Dialog inherits Rectangle {
+    in property <length> card-width: 420px;
+    in property <string> name;
+    callback dismissed;
+    background: #00000099;
+    TouchArea { }
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: min(root.card-width, root.width - 32px);
+            height: min(body.preferred-height, root.height - 32px);
+            background: Theme.surface-1;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            border-radius: Theme.radius-surface;
+            accessible-role: groupbox;
+            accessible-label: root.name;
+            body := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                @children
+            }
+        }
+    }
+}
+
+export component ConfirmDialog inherits Dialog {
+    callback accepted;
+    name: State.confirm-title;
+    Label {
+        text: State.confirm-title;
+        font-size: 18px;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    Label {
+        text: State.confirm-body;
+        color: Theme.text-secondary;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        Button {
+            text: State.confirm-no;
+            clicked => { root.dismissed(); }
+            init => { self.take-focus(); }
+        }
+        Button {
+            text: State.confirm-yes;
+            kind: ButtonKind.primary;
+            clicked => { root.accepted(); }
+        }
+    }
+}
+
+export component SearchDialog inherits Dialog {
+    private property <int> active: 0;
+    property <int> total: State.search-results.length;
+    property <length> item-height: 40px;
+    changed total => {
+        self.active = 0;
+        results.content-y = 0px;
+    }
+    function move(step: int) {
+        if self.total == 0 { return; }
+        self.active = clamp(self.active + step, 0, self.total - 1);
+        if self.active * self.item-height + results.content-y < 0px {
+            results.content-y = -self.active * self.item-height;
+        } else if (self.active + 1) * self.item-height + results.content-y > results.visible-height {
+            results.content-y = results.visible-height - (self.active + 1) * self.item-height;
+        }
+    }
+
+    card-width: 500px;
+    name: "Pilih manga";
+    Label {
+        text: "Pilih manga";
+        font-size: 18px;
+        font-weight: 700;
+    }
+    Muted {
+        text: State.search-series;
+        overflow: elide;
+    }
+    field := TextField {
+        value: State.search-initial;
+        placeholder: "Ketik judul manga";
+        label: "Cari judul manga";
+        height: 40px;
+        edited(t) => { Actions.search-edited(t); }
+        accepted => {
+            if root.total > 0 { Actions.choose-manga(root.active); }
+        }
+        key-pressed(event) => {
+            if event.text == Key.DownArrow {
+                root.move(1);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                root.move(-1);
+                return accept;
+            }
+            reject
+        }
+        init => {
+            self.take-focus();
+            self.select-all();
+        }
+    }
+    Muted {
+        height: 18px;
+        text: State.search-caption;
+    }
+    results := ScrollView {
+        height: 240px;
+        VerticalLayout {
+            alignment: start;
+            if State.search-status != "": Label {
+                height: 60px;
+                text: State.search-status;
+                color: State.search-failed ? Theme.danger : Theme.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            for item[index] in State.search-results: Rectangle {
+                height: root.item-height;
+                border-radius: Theme.radius;
+                background: index == root.active ? Theme.blue-tint
+                    : touch.has-hover ? Theme.surface-2 : transparent;
+                border-width: index == root.active ? 1px : 0px;
+                border-color: Theme.blue-text;
+                accessible-role: button;
+                accessible-label: item.title;
+                accessible-action-default => { Actions.choose-manga(index); }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Label {
+                        text: item.title;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Actions.choose-manga(index); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button {
+            text: "Batal";
+            clicked => { root.dismissed(); }
+        }
+    }
+}
+
+export component AboutDialog inherits Dialog {
+    name: "Tentang KomikDex Desktop";
+    card-width: 360px;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 10px;
+        Logo { height: 36px; }
+        Wordmark { font-size: 22px; }
+    }
+    Label {
+        text: "Aplikasi untuk mengunggah chapter ke komikdex.net.";
+        color: Theme.text-secondary;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    Muted {
+        text: "Versi " + State.version;
+        horizontal-alignment: center;
+    }
+    // Required by the Slint royalty-free licence.
+    AboutSlint { height: 110px; }
+    HorizontalLayout {
+        alignment: center;
+        Button {
+            text: "Tutup";
+            clicked => { root.dismissed(); }
+            init => { self.take-focus(); }
+        }
+    }
+}
+
+// A short list of choices: arrows move, Enter chooses, Esc closes.
+export component Menu inherits Rectangle {
+    private property <int> active: max(0, State.menu-current);
+    property <length> item-height: 36px;
+    callback chosen(int);
+    callback dismissed;
+
+    width: 240px;
+    height: min(State.menu-items.length * item-height, 320px) + 8px;
+    background: Theme.surface-2;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    border-radius: Theme.radius;
+
+    function move(step: int) {
+        self.active = clamp(self.active + step, 0, State.menu-items.length - 1);
+        if self.active * self.item-height + list.content-y < 0px {
+            list.content-y = -self.active * self.item-height;
+        } else if (self.active + 1) * self.item-height + list.content-y > list.visible-height {
+            list.content-y = list.visible-height - (self.active + 1) * self.item-height;
+        }
+    }
+
+    scope := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.DownArrow || event.text == Key.Tab {
+                root.move(1);
+                return accept;
+            }
+            if event.text == Key.UpArrow || event.text == Key.Backtab {
+                root.move(-1);
+                return accept;
+            }
+            if event.text == Key.Return || event.text == " " {
+                root.chosen(root.active);
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+        list := ScrollView {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            VerticalLayout {
+                alignment: start;
+                for item[index] in State.menu-items: Rectangle {
+                    height: root.item-height;
+                    border-radius: Theme.radius;
+                    background: index == root.active ? Theme.surface-3 : transparent;
+                    border-width: index == root.active ? 1px : 0px;
+                    border-color: Theme.blue-text;
+                    accessible-role: button;
+                    accessible-label: item;
+                    accessible-action-default => { root.chosen(index); }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Label {
+                            text: item;
+                            overflow: elide;
+                            font-weight: index == State.menu-current ? 700 : 400;
+                            accessible-role: none;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            if self.has-hover { root.active = index; }
+                        }
+                        clicked => { root.chosen(index); }
+                    }
+                }
+            }
+        }
+    }
+}

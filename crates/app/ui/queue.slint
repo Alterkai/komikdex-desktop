@@ -1,0 +1,154 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { State, Actions, QueueItem, Tone } from "state.slint";
+import { Button, ButtonKind, ProgressBar, Surface, Muted, Label } from "components.slint";
+
+component QueueRow inherits VerticalLayout {
+    in property <QueueItem> item;
+    callback focused;
+
+    property <color> tone: item.tone == Tone.good ? Theme.success
+        : item.tone == Tone.bad ? Theme.danger
+        : item.tone == Tone.active ? Theme.blue-text : Theme.text-secondary;
+
+    padding-left: 12px;
+    padding-right: 12px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    spacing: 4px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Label {
+                text: root.item.heading;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Muted {
+                text: root.item.sub;
+                overflow: elide;
+            }
+        }
+        Button {
+            kind: ButtonKind.ghost;
+            icon: @image-url("icons/close.svg");
+            label: "Buang " + root.item.heading;
+            clicked => { Actions.remove-queued(root.item.key); }
+            focused => { root.focused(); }
+        }
+    }
+    Label {
+        text: root.item.state;
+        color: root.tone;
+        font-weight: 600;
+        font-size: 13px;
+    }
+    if root.item.show-progress: ProgressBar {
+        value: root.item.progress;
+        fill: root.item.tone == Tone.good ? Theme.success : Theme.blue;
+        label: root.item.heading + ", " + root.item.state;
+    }
+    if root.item.message != "": Label {
+        text: root.item.message;
+        color: Theme.text-secondary;
+        wrap: word-wrap;
+    }
+    if root.item.can-retry || root.item.has-pages: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        padding-top: 4px;
+        if root.item.can-retry: Button {
+            text: "Coba lagi";
+            label: "Coba lagi " + root.item.heading;
+            clicked => { Actions.retry(root.item.key); }
+            focused => { root.focused(); }
+        }
+        if root.item.has-pages: Button {
+            kind: ButtonKind.ghost;
+            text: root.item.expanded ? "Sembunyikan halaman" : "Lihat halaman";
+            trailing-icon: @image-url("icons/chevron.svg");
+            clicked => { Actions.toggle-pages(root.item.key); }
+            focused => { root.focused(); }
+        }
+    }
+    if root.item.expanded: Rectangle {
+        background: Theme.canvas;
+        border-radius: Theme.radius;
+        VerticalLayout {
+            padding: 10px;
+            Label {
+                text: root.item.pages;
+                font-size: 12px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component QueuePane inherits VerticalLayout {
+    in property <bool> show-title;
+    spacing: 8px;
+
+    HorizontalLayout {
+        height: 34px;
+        spacing: 8px;
+        Label {
+            text: root.show-title ? "Unggahan" : "";
+            font-size: 16px;
+            font-weight: 700;
+            horizontal-stretch: 1;
+        }
+        if State.has-finished: Button {
+            text: "Bersihkan yang selesai";
+            kind: ButtonKind.ghost;
+            clicked => { Actions.clear-finished(); }
+        }
+        if State.can-pause: Button {
+            text: State.paused ? "Lanjutkan" : "Jeda";
+            clicked => { Actions.pause-resume(); }
+        }
+    }
+    if State.overall != "": Label {
+        text: State.overall;
+        color: Theme.text-secondary;
+        wrap: word-wrap;
+    }
+    Surface {
+        vertical-stretch: 1;
+        if State.queue-count == 0: VerticalLayout {
+            padding: 24px;
+            alignment: center;
+            Muted {
+                text: "Chapter yang kamu unggah muncul di sini.";
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            padding: 2px;
+            list := ListView {
+                function reveal(top: length, size: length) {
+                    if top + self.content-y < 40px {
+                        self.content-y = min(0px, 40px - top);
+                    } else if top + size + self.content-y > self.visible-height - 40px {
+                        self.content-y = max(min(0px, self.visible-height - self.content-height),
+                            self.visible-height - 40px - size - top);
+                    }
+                }
+                for item in State.queue: row := QueueRow {
+                    item: item;
+                    focused => { list.reveal(self.y, self.height); }
+                }
+            }
+        }
+    }
+}

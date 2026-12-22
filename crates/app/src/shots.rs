@@ -1,0 +1,127 @@
+//! Renders a demo scene to a PNG without a display.
+//!
+//! `--shot <scene> <out.png> [--light] [--size 1080x720] [--scale 2]`
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use komikdex_core::engine::{Engine, QueuedState};
+use slint::platform::WindowEvent;
+use slint::{ComponentHandle, Model};
+
+use crate::headless::{self, settle};
+use crate::{Actions, State, app, demo};
+
+pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut light, mut size, mut scale) = (false, (1080.0f32, 720.0f32), 2.0f32);
+    let [name, out, options @ ..] = args else {
+        return Err("usage: --shot <scene> <out.png> [--light] [--size WxH] [--scale N]".into());
+    };
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        match option.as_str() {
+            "--light" => light = true,
+            "--scale" => scale = options.next().ok_or("--scale needs a value")?.parse()?,
+            "--size" => {
+                let value = options.next().ok_or("--size needs a value")?;
+                let (w, h) = value.split_once('x').ok_or("size is WxH")?;
+                size = (w.parse()?, h.parse()?);
+            }
+            other => return Err(format!("unknown option {other}").into()),
+        }
+    }
+
+    let adapter = headless::install()?;
+
+    let engine_name = match name.as_str() {
+        "drop" | "problems" => "drafts",
+        "about" | "menu" | "signout" => "both",
+        other => other,
+    };
+    let engine = Arc::new(demo::DemoEngine::new(engine_name, Arc::new(|_| {})));
+    let controller = app::Controller::new(|_| Some(engine.clone() as Arc<dyn Engine>))?;
+    let window = controller.window();
+    window.set_scheme(if light { 2 } else { 1 });
+    let state = window.global::<State>();
+    state.set_font("Inter".into());
+
+    adapter.dispatch_event(WindowEvent::ScaleFactorChanged {
+        scale_factor: scale,
+    });
+    window.window().set_size(slint::PhysicalSize::new(
+        (size.0 * scale) as u32,
+        (size.1 * scale) as u32,
+    ));
+    window.show()?;
+
+    // A second look 20 seconds later, so there is an estimate to show.
+    let mut snapshot = engine.snapshot();
+    for chapter in &mut snapshot.queue {
+        if let QueuedState::Uploading { done, .. } = &mut chapter.state {
+            *done += 7;
+        }
+    }
+    controller.apply(snapshot, Instant::now() + Duration::from_secs(20));
+    settle();
+
+    let actions = window.global::<Actions>();
+    match name.as_str() {
+        "search" => {
+            let header = state
+                .get_drafts()
+                .iter()
+                .find(|row| row.header && row.series == "Frieren")
+                .ok_or("no series to search for")?;
+            actions.invoke_pick_manga(header.key.clone());
+            settle();
+            for letter in "frie".chars() {
+                window.window().dispatch_event(WindowEvent::KeyPressed {
+                    text: letter.into(),
+                });
+            }
+            let mut found = engine.snapshot();
+            found.search.query = "frie".into();
+            found.search.busy = false;
+            found.search.results = vec![
+                komikdex_core::engine::MangaRef {
+                    id: "1".into(),
+                    title: "Frieren: Beyond Journey's End".into(),
+                },
+                komikdex_core::engine::MangaRef {
+                    id: "2".into(),
+                    title: "Frieren Anthology".into(),
+                },
+                komikdex_core::engine::MangaRef {
+                    id: "3".into(),
+                    title: "Frieren: Prelude".into(),
+                },
+            ];
+            controller.apply(found, Instant::now());
+        }
+        "queue" => {
+            if let Some(failed) = state.get_queue().iter().find(|row| row.has_pages) {
+                actions.invoke_toggle_pages(failed.key);
+            }
+        }
+        "problems" => actions.invoke_jump_to_problem(),
+        "drop" => state.set_drop_hover(true),
+        "about" => window.invoke_open_about(),
+        "menu" => actions.invoke_open_account_menu(820.0, 50.0),
+        "signout" => {
+            actions.invoke_open_account_menu(820.0, 50.0);
+            actions.invoke_menu_chosen(0);
+        }
+        _ => {}
+    }
+    settle();
+
+    let shot = window.window().take_snapshot()?;
+    image::save_buffer(
+        out,
+        shot.as_bytes(),
+        shot.width(),
+        shot.height(),
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(())
+}

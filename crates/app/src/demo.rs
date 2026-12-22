@@ -1,0 +1,465 @@
+//! An imitated engine with realistic data, for development and screenshots.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use komikdex_core::PageFailure;
+use komikdex_core::engine::{
+    Account, ChapterId, Command, Draft, Engine, GroupRef, MangaMatch, MangaRef, OnChange, Problem,
+    Queued, QueuedState, Snapshot,
+};
+
+const TICK: Duration = Duration::from_millis(120);
+
+const TITLES: &[&str] = &[
+    "Frieren: Beyond Journey's End",
+    "Dungeon Meshi",
+    "Spy x Family",
+    "Sakamoto Days",
+    "Chainsaw Man",
+    "Kaiju No. 8",
+    "The Apothecary Diaries",
+    "Blue Lock",
+    "One Punch Man",
+    "Mob Psycho 100",
+    "Vinland Saga",
+    "Witch Hat Atelier",
+];
+
+struct Demo {
+    snapshot: Snapshot,
+    next_id: ChapterId,
+    /// Ticks left until the pretend browser approval.
+    approval: u32,
+    /// Ticks left until a search answers.
+    searching: u32,
+    /// Ticks left until dropped folders are read.
+    scanning: u32,
+    added: Vec<PathBuf>,
+}
+
+pub struct DemoEngine {
+    demo: Mutex<Demo>,
+    wake: Condvar,
+    on_change: OnChange,
+}
+
+fn manga(title: &str) -> MangaRef {
+    MangaRef {
+        id: title.to_lowercase().replace(' ', "-"),
+        title: title.into(),
+    }
+}
+
+fn draft(id: ChapterId, series: &str, number: &str, pages: usize) -> Draft {
+    Draft {
+        id,
+        folder: PathBuf::from(format!(
+            "Komik/{series}/{}",
+            if number.is_empty() {
+                "Chapter baru".into()
+            } else {
+                format!("Chapter {number}")
+            }
+        )),
+        guessed_series: series.into(),
+        manga: MangaMatch::Found(manga(series)),
+        number: number.into(),
+        title: String::new(),
+        group: Some(1),
+        pages,
+        bytes: pages as u64 * 410_000,
+        problems: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+fn sample_drafts() -> Vec<Draft> {
+    let mut list = vec![
+        draft(1, "Dungeon Meshi", "41", 24),
+        draft(2, "Dungeon Meshi", "42", 26),
+        draft(3, "Dungeon Meshi", "43", 22),
+        draft(4, "Sakamoto Days", "150", 19),
+        draft(5, "Sakamoto Days", "151", 21),
+        draft(6, "Frieren", "118", 18),
+        draft(7, "Frieren", "", 17),
+    ];
+    list[0].title = "Naga Merah".into();
+    list[2].warnings = vec!["1 file bukan gambar dilewati".into()];
+    list[3].problems = vec![Problem::AlreadyExists];
+    let unsure = MangaMatch::Unsure(vec![
+        manga("Frieren: Beyond Journey's End"),
+        manga("Frieren Anthology"),
+    ]);
+    for d in &mut list[5..] {
+        d.manga = unsure.clone();
+        d.problems = vec![Problem::NoManga];
+    }
+    list[6].problems.push(Problem::NoNumber);
+    list
+}
+
+fn queued(id: ChapterId, series: &str, number: &str, state: QueuedState) -> Queued {
+    Queued {
+        id,
+        folder: PathBuf::from(format!("Komik/{series}/Chapter {number}")),
+        manga: manga(series),
+        number: number.into(),
+        title: String::new(),
+        group: "Tim Senja".into(),
+        pages: 38,
+        state,
+    }
+}
+
+fn sample_queue() -> Vec<Queued> {
+    let failed = QueuedState::Failed {
+        message: "Ada halaman yang tidak bisa dibaca. Ganti filenya, lalu coba lagi.".into(),
+        pages: vec![
+            PageFailure {
+                file: "007.png".into(),
+                reason: "gambar rusak".into(),
+            },
+            PageFailure {
+                file: "019.jpg".into(),
+                reason: "gambar terlalu tinggi".into(),
+            },
+        ],
+        can_retry: true,
+    };
+    let mut list = vec![
+        queued(101, "Spy x Family", "96", QueuedState::Done),
+        queued(102, "Spy x Family", "97", QueuedState::Done),
+        queued(
+            103,
+            "Chainsaw Man",
+            "188",
+            QueuedState::Uploading {
+                done: 20,
+                total: 38,
+            },
+        ),
+        queued(104, "Kaiju No. 8", "120", failed),
+        queued(105, "Blue Lock", "290", QueuedState::Waiting),
+        queued(106, "Blue Lock", "291", QueuedState::Waiting),
+    ];
+    list[2].title = "Pertemuan".into();
+    list
+}
+
+fn blank(account: Account) -> Snapshot {
+    Snapshot {
+        account,
+        groups: vec![
+            GroupRef {
+                id: 1,
+                name: "Tim Senja".into(),
+            },
+            GroupRef {
+                id: 2,
+                name: "Baca Malam".into(),
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+/// The starting state of a scene; unknown names give the signed-in empty window.
+pub fn scene(name: &str) -> Snapshot {
+    let signed_in = Account::SignedIn {
+        name: "rani".into(),
+    };
+    let mut snapshot = blank(signed_in);
+    match name {
+        "signin" => snapshot.account = Account::SignedOut { reason: None },
+        "signin-code" => {
+            snapshot.account = Account::SigningIn {
+                code: "KDX-7F3Q".into(),
+                url: "https://komikdex.net/masuk/perangkat?kode=KDX-7F3Q".into(),
+            }
+        }
+        "drafts" | "search" => snapshot.drafts = sample_drafts(),
+        "queue" => snapshot.queue = sample_queue(),
+        "both" => {
+            snapshot.drafts = sample_drafts();
+            snapshot.queue = sample_queue();
+        }
+        "many" => {
+            snapshot.drafts = (1..=500)
+                .map(|n| draft(n, "Dungeon Meshi", &n.to_string(), 20))
+                .collect();
+        }
+        _ => {}
+    }
+    snapshot
+}
+
+/// Recomputes what blocks each draft, like the real engine does.
+fn check(snapshot: &mut Snapshot) {
+    let keys: Vec<_> = snapshot
+        .drafts
+        .iter()
+        .map(|d| match &d.manga {
+            MangaMatch::Found(m) => Some((m.id.clone(), d.number.clone(), d.group)),
+            _ => None,
+        })
+        .collect();
+    for (index, d) in snapshot.drafts.iter_mut().enumerate() {
+        let exists = d.problems.contains(&Problem::AlreadyExists) && d.number == "150";
+        d.problems.clear();
+        if !matches!(d.manga, MangaMatch::Found(_)) {
+            d.problems.push(Problem::NoManga);
+        }
+        if d.number.trim().is_empty() {
+            d.problems.push(Problem::NoNumber);
+        } else if d.number.trim().replace(',', ".").parse::<f64>().is_err() {
+            d.problems.push(Problem::BadNumber);
+        }
+        if d.group.is_none() {
+            d.problems.push(Problem::NoGroup);
+        }
+        if exists {
+            d.problems.push(Problem::AlreadyExists);
+        }
+        let repeated = keys[index].is_some()
+            && keys
+                .iter()
+                .enumerate()
+                .any(|(other, k)| other != index && *k == keys[index]);
+        if repeated {
+            d.problems.push(Problem::Repeated);
+        }
+    }
+}
+
+impl Demo {
+    fn busy(&self) -> bool {
+        let uploading = !self.snapshot.paused
+            && self
+                .snapshot
+                .queue
+                .iter()
+                .any(|c| !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. }));
+        uploading || self.approval > 0 || self.searching > 0 || self.scanning > 0
+    }
+
+    fn step(&mut self) {
+        if self.approval > 0 {
+            self.approval -= 1;
+            if self.approval == 0 {
+                self.snapshot.account = Account::SignedIn {
+                    name: "rani".into(),
+                };
+            }
+        }
+        if self.searching > 0 {
+            self.searching -= 1;
+            if self.searching == 0 {
+                let search = &mut self.snapshot.search;
+                let query = search.query.to_lowercase();
+                search.busy = false;
+                search.results = TITLES
+                    .iter()
+                    .filter(|t| {
+                        query
+                            .split_whitespace()
+                            .any(|word| t.to_lowercase().contains(word))
+                    })
+                    .map(|t| manga(t))
+                    .collect();
+            }
+        }
+        if self.scanning > 0 {
+            self.scanning -= 1;
+            if self.scanning == 0 {
+                self.snapshot.scanning = false;
+                for folder in std::mem::take(&mut self.added) {
+                    self.next_id += 1;
+                    let series = folder
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let mut new = draft(self.next_id, &series, &self.next_id.to_string(), 20);
+                    new.folder = folder;
+                    new.manga = MangaMatch::Unsure(Vec::new());
+                    self.snapshot.drafts.push(new);
+                }
+                check(&mut self.snapshot);
+            }
+        }
+        if self.snapshot.paused {
+            return;
+        }
+        let active = self
+            .snapshot
+            .queue
+            .iter_mut()
+            .find(|c| !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. }));
+        if let Some(chapter) = active {
+            let total = chapter.pages;
+            chapter.state = match chapter.state {
+                QueuedState::Waiting => QueuedState::Processing { done: 0, total },
+                QueuedState::Processing { done, .. } if done < total => QueuedState::Processing {
+                    done: done + 1,
+                    total,
+                },
+                QueuedState::Processing { .. } => QueuedState::Uploading { done: 0, total },
+                QueuedState::Uploading { done, .. } if done < total => QueuedState::Uploading {
+                    done: done + 1,
+                    total,
+                },
+                QueuedState::Uploading { .. } => QueuedState::Finishing,
+                _ => QueuedState::Done,
+            };
+        }
+    }
+
+    fn apply(&mut self, command: Command) {
+        let snapshot = &mut self.snapshot;
+        match command {
+            Command::SignIn => {
+                snapshot.account = scene("signin-code").account;
+                self.approval = 40;
+            }
+            Command::CancelSignIn | Command::SignOut => {
+                self.approval = 0;
+                snapshot.account = Account::SignedOut { reason: None };
+            }
+            Command::AddPaths(paths) => {
+                snapshot.scanning = true;
+                self.added.extend(paths);
+                self.scanning = 8;
+            }
+            Command::SearchManga(query) => {
+                snapshot.search.query = query;
+                snapshot.search.busy = true;
+                self.searching = 4;
+            }
+            Command::SetManga(ids, chosen) => {
+                for d in snapshot.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
+                    d.manga = MangaMatch::Found(chosen.clone());
+                }
+                check(snapshot);
+            }
+            Command::SetNumber(id, number) => {
+                if let Some(d) = snapshot.drafts.iter_mut().find(|d| d.id == id) {
+                    d.number = number;
+                }
+                check(snapshot);
+            }
+            Command::SetTitle(id, title) => {
+                if let Some(d) = snapshot.drafts.iter_mut().find(|d| d.id == id) {
+                    d.title = title;
+                }
+            }
+            Command::SetGroup(ids, group) => {
+                for d in snapshot.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
+                    d.group = Some(group);
+                }
+                check(snapshot);
+            }
+            Command::Start(ids) => {
+                let (start, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut snapshot.drafts)
+                    .into_iter()
+                    .partition(|d| ids.contains(&d.id) && d.problems.is_empty());
+                snapshot.drafts = keep;
+                for d in start {
+                    let MangaMatch::Found(chosen) = d.manga else {
+                        continue;
+                    };
+                    snapshot.queue.push(Queued {
+                        id: d.id,
+                        folder: d.folder,
+                        manga: chosen,
+                        number: d.number,
+                        title: d.title,
+                        group: snapshot
+                            .groups
+                            .iter()
+                            .find(|g| Some(g.id) == d.group)
+                            .map(|g| g.name.clone())
+                            .unwrap_or_default(),
+                        pages: d.pages,
+                        state: QueuedState::Waiting,
+                    });
+                }
+            }
+            Command::Remove(ids) => {
+                snapshot.drafts.retain(|d| !ids.contains(&d.id));
+                snapshot.queue.retain(|c| !ids.contains(&c.id));
+                check(snapshot);
+            }
+            Command::Retry(ids) => {
+                for c in snapshot.queue.iter_mut().filter(|c| ids.contains(&c.id)) {
+                    c.state = QueuedState::Waiting;
+                }
+            }
+            Command::Pause => snapshot.paused = true,
+            Command::Resume => snapshot.paused = false,
+            Command::ClearFinished => snapshot.queue.retain(|c| c.state != QueuedState::Done),
+        }
+    }
+}
+
+impl DemoEngine {
+    pub fn new(name: &str, on_change: OnChange) -> Self {
+        Self {
+            demo: Mutex::new(Demo {
+                snapshot: scene(name),
+                next_id: 1000,
+                approval: 0,
+                searching: 0,
+                scanning: 0,
+                added: Vec::new(),
+            }),
+            wake: Condvar::new(),
+            on_change,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Demo> {
+        self.demo.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Advances the pretend work; sleeps for good while there is none.
+    fn run(&self) {
+        loop {
+            let mut demo = self.lock();
+            while !demo.busy() {
+                demo = self.wake.wait(demo).unwrap_or_else(PoisonError::into_inner);
+            }
+            drop(demo);
+            std::thread::sleep(TICK);
+            let mut demo = self.lock();
+            demo.step();
+            let snapshot = demo.snapshot.clone();
+            drop(demo);
+            (self.on_change)(snapshot);
+        }
+    }
+}
+
+impl Engine for DemoEngine {
+    fn send(&self, command: Command) {
+        let mut demo = self.lock();
+        demo.apply(command);
+        let snapshot = demo.snapshot.clone();
+        drop(demo);
+        self.wake.notify_one();
+        (self.on_change)(snapshot);
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        self.lock().snapshot.clone()
+    }
+}
+
+/// A demo engine that also moves.
+pub fn live(name: &str, on_change: OnChange) -> Arc<dyn Engine> {
+    let engine = Arc::new(DemoEngine::new(name, on_change));
+    let worker = engine.clone();
+    std::thread::spawn(move || worker.run());
+    engine
+}

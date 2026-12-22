@@ -1,0 +1,285 @@
+//! The real window, driven by key presses without a display.
+
+use std::path::PathBuf;
+
+use komikdex_core::engine::{Draft, GroupRef, Problem};
+use slint::platform::{Key, WindowEvent};
+use slint::{Model, SharedString};
+
+use super::*;
+use crate::headless;
+
+#[derive(Default)]
+struct Recorder {
+    snapshot: Mutex<Snapshot>,
+    commands: Mutex<Vec<Command>>,
+}
+
+impl Engine for Recorder {
+    fn send(&self, command: Command) {
+        self.commands.lock().unwrap().push(command);
+    }
+    fn snapshot(&self) -> Snapshot {
+        self.snapshot.lock().unwrap().clone()
+    }
+}
+
+fn draft(id: ChapterId) -> Draft {
+    Draft {
+        id,
+        folder: PathBuf::from(format!("/a/{id:03}")),
+        guessed_series: "A".into(),
+        manga: MangaMatch::Found(MangaRef {
+            id: "a".into(),
+            title: "A".into(),
+        }),
+        number: id.to_string(),
+        title: String::new(),
+        group: Some(1),
+        pages: 10,
+        bytes: 1000,
+        problems: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+fn signed_in(drafts: Vec<Draft>) -> Snapshot {
+    Snapshot {
+        account: Account::SignedIn { name: "a".into() },
+        groups: vec![GroupRef {
+            id: 1,
+            name: "Tim".into(),
+        }],
+        drafts,
+        ..Default::default()
+    }
+}
+
+struct Harness {
+    controller: Rc<Controller>,
+    engine: Arc<Recorder>,
+}
+
+impl Harness {
+    fn new(snapshot: Snapshot) -> Self {
+        headless::install().unwrap();
+        let engine = Arc::new(Recorder::default());
+        *engine.snapshot.lock().unwrap() = snapshot;
+        let shared = engine.clone();
+        let controller = Controller::new(|_| Some(shared as Arc<dyn Engine>)).unwrap();
+        let window = controller.window();
+        window
+            .window()
+            .set_size(slint::PhysicalSize::new(1080, 720));
+        window.show().unwrap();
+        headless::settle();
+        let harness = Self { controller, engine };
+        harness.draw();
+        harness
+    }
+
+    /// Rows only exist once the list has been laid out for drawing.
+    fn draw(&self) {
+        headless::settle();
+        self.controller.window().window().take_snapshot().unwrap();
+        headless::settle();
+    }
+
+    fn apply(&self, snapshot: Snapshot) {
+        self.controller.apply(snapshot, Instant::now());
+        self.draw();
+    }
+
+    fn press(&self, text: impl Into<SharedString>) {
+        let text = text.into();
+        let window = self.controller.window().window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        self.draw();
+    }
+
+    fn key(&self, key: Key) {
+        self.press(SharedString::from(key));
+    }
+
+    fn take(&self) -> Vec<Command> {
+        std::mem::take(&mut self.engine.commands.lock().unwrap())
+    }
+
+    fn editing(&self) -> Option<String> {
+        self.controller.local.borrow().editing.clone()
+    }
+}
+
+#[test]
+fn typing_survives_updates_from_the_engine() {
+    let mut bad = draft(1);
+    bad.number = String::new();
+    bad.problems = vec![Problem::NoNumber];
+    let harness = Harness::new(signed_in(vec![bad.clone(), draft(2)]));
+
+    harness.controller.jump_to_problem();
+    harness.draw();
+    assert_eq!(harness.editing().as_deref(), Some("c1n"));
+
+    harness.press("1");
+    // The engine has not caught up, and another folder arrives.
+    harness.apply(signed_in(vec![bad.clone(), draft(2), draft(3)]));
+    harness.press("2");
+    assert_eq!(
+        harness.take(),
+        [
+            Command::SetNumber(1, "1".into()),
+            Command::SetNumber(1, "12".into())
+        ]
+    );
+}
+
+#[test]
+fn jumping_reaches_a_chapter_far_down_a_long_list() {
+    let mut drafts: Vec<Draft> = (1..=500).map(draft).collect();
+    let harness = Harness::new(signed_in(drafts.clone()));
+    drafts[399].problems = vec![Problem::AlreadyExists];
+    // A field in use keeps the order, so the problem stays far down.
+    harness.controller.local.borrow_mut().editing = Some("c1n".into());
+    harness.apply(signed_in(drafts));
+    harness.controller.jump_to_problem();
+    harness.draw();
+    assert_eq!(harness.editing().as_deref(), Some("c400n"));
+    harness.press("9");
+    assert_eq!(harness.take(), [Command::SetNumber(400, "9".into())]);
+}
+
+#[test]
+fn tab_reaches_rows_below_the_visible_ones() {
+    let harness = Harness::new(signed_in((1..=40).map(draft).collect()));
+    let mut reached = std::collections::HashSet::new();
+    for _ in 0..300 {
+        harness.key(Key::Tab);
+        reached.extend(harness.editing());
+    }
+    assert!(reached.contains("c40n"), "got {} fields", reached.len());
+}
+
+#[test]
+fn a_manga_is_chosen_with_the_keyboard() {
+    let harness = Harness::new(signed_in(vec![draft(1), draft(2)]));
+    let header = harness.controller.window().global::<State>().get_drafts();
+    let key = header.row_data(0).unwrap().key;
+    harness.controller.pick_manga(&key);
+    harness.draw();
+    assert_eq!(harness.take(), [Command::SearchManga("A".into())]);
+
+    let found = |id: &str| MangaRef {
+        id: id.into(),
+        title: id.into(),
+    };
+    let mut snapshot = signed_in(vec![draft(1), draft(2)]);
+    snapshot.search.query = "A".into();
+    snapshot.search.results = vec![found("x"), found("y")];
+    harness.apply(snapshot);
+    harness.key(Key::DownArrow);
+    harness.key(Key::Return);
+    assert_eq!(harness.take(), [Command::SetManga(vec![1, 2], found("y"))]);
+}
+
+#[test]
+fn escape_closes_the_search_and_the_keyboard_stays_inside_it() {
+    let harness = Harness::new(signed_in(vec![draft(1)]));
+    let key = harness
+        .controller
+        .window()
+        .global::<State>()
+        .get_drafts()
+        .row_data(0)
+        .unwrap()
+        .key;
+    harness.controller.pick_manga(&key);
+    harness.draw();
+    for _ in 0..12 {
+        harness.key(Key::Tab);
+        assert_eq!(harness.editing(), None, "Tab left the popup");
+    }
+    harness.key(Key::Escape);
+    harness.take();
+    // With the popup gone, Tab walks the window again.
+    let mut reached = false;
+    for _ in 0..12 {
+        harness.key(Key::Tab);
+        reached |= harness.editing().is_some();
+    }
+    assert!(reached);
+}
+
+#[test]
+fn one_drop_of_several_folders_is_one_command() {
+    let harness = Harness::new(signed_in(Vec::new()));
+    harness.controller.dropped(PathBuf::from("/a"));
+    harness.controller.dropped(PathBuf::from("/b"));
+    assert!(harness.take().is_empty());
+    std::thread::sleep(DROP_SETTLES * 2);
+    harness.draw();
+    assert_eq!(
+        harness.take(),
+        [Command::AddPaths(vec!["/a".into(), "/b".into()])]
+    );
+}
+
+#[test]
+fn closing_asks_first_only_while_something_uploads() {
+    let waiting = |snapshot: &mut Snapshot| {
+        snapshot.queue = vec![komikdex_core::engine::Queued {
+            id: 9,
+            folder: "/q".into(),
+            manga: MangaRef {
+                id: "a".into(),
+                title: "A".into(),
+            },
+            number: "1".into(),
+            title: String::new(),
+            group: "Tim".into(),
+            pages: 10,
+            state: QueuedState::Waiting,
+        }];
+    };
+    let mut snapshot = signed_in(Vec::new());
+    waiting(&mut snapshot);
+    let harness = Harness::new(snapshot);
+    harness.controller.attach_desktop();
+    let window = harness.controller.window();
+    window.window().dispatch_event(WindowEvent::CloseRequested);
+    harness.draw();
+    assert!(window.window().is_visible());
+    assert_eq!(
+        window.global::<State>().get_confirm_title(),
+        "Tutup aplikasi?"
+    );
+}
+
+#[test]
+fn suggested_titles_can_be_chosen_right_away() {
+    let mut unsure = draft(1);
+    let suggestion = MangaRef {
+        id: "b".into(),
+        title: "B".into(),
+    };
+    unsure.manga = MangaMatch::Unsure(vec![suggestion.clone()]);
+    unsure.problems = vec![Problem::NoManga];
+    let harness = Harness::new(signed_in(vec![unsure]));
+    harness.controller.jump_to_problem();
+    harness.draw();
+    // The header's "Pilih manga" has the keyboard.
+    harness.key(Key::Return);
+    harness.key(Key::Return);
+    assert_eq!(harness.take(), [Command::SetManga(vec![1], suggestion)]);
+}
+
+#[test]
+fn without_an_engine_the_window_says_so() {
+    headless::install().unwrap();
+    let controller = Controller::new(|_| None).unwrap();
+    assert_eq!(
+        controller.window().global::<State>().get_screen(),
+        Screen::Broken
+    );
+}

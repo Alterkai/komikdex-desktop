@@ -1,0 +1,302 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { State, Actions, DraftItem, MangaState } from "state.slint";
+import { Button, ButtonKind, TextField, CheckBox, Surface, Muted, Label } from "components.slint";
+
+// All rows are equally tall, so the list can jump to any of them exactly.
+export global Metrics {
+    out property <length> draft-row: 84px;
+}
+
+component DraftHeader inherits Rectangle {
+    in property <DraftItem> item;
+    in property <bool> first;
+    in property <bool> wanted: State.focus-key == item.key;
+    callback focused;
+
+    function take() {
+        if root.wanted {
+            manga.take-focus();
+            State.focus-key = "";
+        }
+    }
+    changed wanted => { take(); }
+    init => { take(); }
+
+    if !root.first: Rectangle {
+        y: 8px;
+        height: 1px;
+        background: Theme.border;
+    }
+    VerticalLayout {
+        padding-top: 14px;
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 4px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.item.series;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 700;
+                overflow: elide;
+                horizontal-stretch: 0;
+                accessible-role: text;
+            }
+            Muted { text: root.item.count; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            height: 34px;
+            if root.item.manga-state == MangaState.found: Label {
+                text: "Manga:";
+                color: Theme.text-muted;
+            }
+            if root.item.manga-state == MangaState.found: Label {
+                text: root.item.manga;
+                max-width: max(80px, root.width - 260px);
+                overflow: elide;
+            }
+            if root.item.manga-state == MangaState.searching: Label {
+                text: "Mencari judul…";
+                color: Theme.text-muted;
+            }
+            manga := Button {
+                text: root.item.manga-state == MangaState.found ? "Ganti"
+                    : root.item.manga-state == MangaState.searching ? "Pilih sendiri" : "Pilih manga";
+                label: self.text + " untuk " + root.item.series;
+                text-color: root.item.manga-state == MangaState.choose ? Theme.warning : Theme.text;
+                clicked => { Actions.pick-manga(root.item.key); }
+                focused => { root.focused(); }
+            }
+            if State.has-groups: whole := Button {
+                text: "Grup untuk semua";
+                label: "Grup untuk semua chapter " + root.item.series;
+                trailing-icon: @image-url("icons/chevron.svg");
+                clicked => {
+                    Actions.open-group-menu(root.item.key,
+                        self.absolute-position.x, self.absolute-position.y + self.height);
+                }
+                focused => { root.focused(); }
+            }
+        }
+    }
+}
+
+component DraftRow inherits Rectangle {
+    in property <DraftItem> item;
+    in property <bool> wanted: State.focus-key == item.key;
+    callback focused;
+
+    function take() {
+        if root.wanted {
+            number.take-focus();
+            number.select-all();
+            State.focus-key = "";
+        }
+    }
+    changed wanted => { take(); }
+    init => { take(); }
+
+    Rectangle {
+        x: 4px;
+        y: 2px;
+        width: parent.width - 8px;
+        height: parent.height - 4px;
+        border-radius: Theme.radius;
+        background: root.item.problem != "" ? Theme.warning-tint : Theme.surface-2.with-alpha(0.45);
+        if root.item.problem != "": Rectangle {
+            x: 0px;
+            width: 3px;
+            height: parent.height;
+            background: Theme.warning;
+        }
+    }
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 4px;
+        spacing: 2px;
+        HorizontalLayout {
+            height: 34px;
+            spacing: 8px;
+            CheckBox {
+                y: 1px;
+                checked: root.item.ticked;
+                enabled: root.item.can-tick;
+                label: "Ikut diunggah: " + root.item.meta;
+                toggled => { Actions.toggle(root.item.key); }
+                focused => { root.focused(); }
+            }
+            Muted { text: "Ch."; }
+            number := TextField {
+                width: 68px;
+                horizontal-stretch: 0;
+                key: root.item.key;
+                value: root.item.number;
+                placeholder: "Nomor";
+                label: "Nomor chapter, " + root.item.meta;
+                invalid: root.item.bad-number;
+                edited(t) => { Actions.set-number(root.item.key, t); }
+                focus-changed(f) => {
+                    Actions.field-focus(root.item.key + "n", f);
+                    if f { root.focused(); }
+                }
+            }
+            TextField {
+                key: root.item.key;
+                value: root.item.title;
+                placeholder: "Judul chapter (boleh kosong)";
+                label: "Judul chapter, " + root.item.meta;
+                edited(t) => { Actions.set-title(root.item.key, t); }
+                focus-changed(f) => {
+                    Actions.field-focus(root.item.key + "t", f);
+                    if f { root.focused(); }
+                }
+            }
+            if State.has-groups: Button {
+                text: root.item.group == "" ? "Pilih grup" : root.item.group;
+                label: "Grup untuk " + root.item.meta;
+                width: 132px;
+                trailing-icon: @image-url("icons/chevron.svg");
+                clicked => {
+                    Actions.open-group-menu(root.item.key,
+                        self.absolute-position.x, self.absolute-position.y + self.height);
+                }
+                focused => { root.focused(); }
+            }
+            Button {
+                kind: ButtonKind.ghost;
+                icon: @image-url("icons/close.svg");
+                label: "Buang " + root.item.meta;
+                clicked => { Actions.remove-draft(root.item.key); }
+                focused => { root.focused(); }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 40px;
+            Muted {
+                height: 17px;
+                text: root.item.meta;
+                color: root.item.problem != "" ? Theme.text-secondary : Theme.text-muted;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 40px;
+            Muted {
+                height: 17px;
+                text: root.item.problem != "" ? "Perlu dicek: " + root.item.problem
+                    : root.item.warning != "" ? "Catatan: " + root.item.warning : "";
+                color: root.item.problem != "" ? Theme.warning : Theme.text-secondary;
+                font-weight: root.item.problem != "" ? 600 : 400;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component DraftsPane inherits VerticalLayout {
+    in property <bool> show-title;
+    spacing: 8px;
+
+    // A narrow window has the switch and this button on one row of its own.
+    if root.show-title: HorizontalLayout {
+        height: 34px;
+        spacing: 8px;
+        Label {
+            text: "Siap diunggah";
+            font-size: 16px;
+            font-weight: 700;
+        }
+        Muted {
+            text: State.scanning ? "Membaca folder…" : "";
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Tambah folder";
+            clicked => { Actions.add-folder(); }
+        }
+    }
+
+    Surface {
+        vertical-stretch: 1;
+        if State.draft-count == 0: VerticalLayout {
+            padding: 24px;
+            alignment: center;
+            spacing: 6px;
+            Label {
+                text: State.scanning ? "Membaca folder…" : "Seret folder chapter ke sini";
+                horizontal-alignment: center;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            Muted {
+                text: "Atau klik Tambah folder.";
+                horizontal-alignment: center;
+            }
+        }
+        VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 2px;
+            list := ListView {
+                function reveal(top: length) {
+                    // Keeps a neighbour on screen too, so Tab can reach it.
+                    if top + self.content-y < 48px {
+                        self.content-y = min(0px, 48px - top);
+                    } else if top + Metrics.draft-row + self.content-y > self.visible-height - 48px {
+                        self.content-y = max(min(0px, self.visible-height - self.content-height),
+                            self.visible-height - 48px - Metrics.draft-row - top);
+                    }
+                }
+                function jump() {
+                    if State.jump-row >= 0 {
+                        self.content-y = max(min(0px, self.visible-height - State.drafts.length * Metrics.draft-row),
+                            min(0px, (1 - State.jump-row) * Metrics.draft-row));
+                        State.jump-row = -1;
+                    }
+                }
+                property <int> wanted: State.jump-row;
+                changed wanted => { self.jump(); }
+
+                for item[index] in State.drafts: Rectangle {
+                    height: Metrics.draft-row;
+                    if item.header: DraftHeader {
+                        item: item;
+                        first: index == 0;
+                        focused => { list.reveal(index * Metrics.draft-row); }
+                    }
+                    if !item.header: DraftRow {
+                        item: item;
+                        focused => { list.reveal(index * Metrics.draft-row); }
+                    }
+                }
+            }
+        }
+    }
+
+    if State.draft-count > 0: HorizontalLayout {
+        height: 40px;
+        spacing: 12px;
+        Button {
+            height: 40px;
+            kind: ButtonKind.primary;
+            enabled: State.start-count > 0;
+            text: State.start-count > 0 ? "Unggah " + State.start-count + " chapter" : "Unggah";
+            clicked => { Actions.start(); }
+        }
+        if State.check-count > 0: Button {
+            height: 40px;
+            kind: ButtonKind.ghost;
+            text-color: Theme.warning;
+            text: State.check-count + " chapter perlu dicek dulu";
+            clicked => { Actions.jump-to-problem(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}

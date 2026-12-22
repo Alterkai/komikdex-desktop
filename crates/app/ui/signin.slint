@@ -1,0 +1,107 @@
+import { Theme } from "theme.slint";
+import { State, Actions, Screen } from "state.slint";
+import { Button, ButtonKind, TextField, Surface, Logo, Wordmark, Label } from "components.slint";
+
+component Centered inherits Text {
+    color: Theme.text-secondary;
+    horizontal-alignment: center;
+    wrap: word-wrap;
+}
+
+export component SignInScreen inherits Rectangle {
+    Surface {
+        width: 460px;
+        height: column.preferred-height;
+        column := VerticalLayout {
+            padding: 32px;
+            spacing: 16px;
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 12px;
+                Logo { height: 44px; }
+                Wordmark { font-size: 26px; }
+            }
+
+            if State.screen == Screen.loading: Centered { text: "Memeriksa akun kamu…"; }
+
+            if State.screen == Screen.broken: Centered {
+                text: "Aplikasinya belum bisa dijalankan. Unduh ulang KomikDex Desktop, lalu buka lagi.";
+            }
+
+            if State.screen == Screen.signed-out: Centered {
+                text: "Unggah chapter manga ke KomikDex langsung dari komputer kamu.";
+            }
+            if State.screen == Screen.signed-out && State.reason != "": Rectangle {
+                background: Theme.warning-tint;
+                border-radius: Theme.radius;
+                HorizontalLayout {
+                    padding: 10px;
+                    Centered {
+                        text: State.reason;
+                        color: Theme.warning;
+                    }
+                }
+            }
+            if State.screen == Screen.signed-out: Button {
+                text: "Masuk lewat browser";
+                kind: ButtonKind.primary;
+                height: 46px;
+                font-size: 16px;
+                clicked => { Actions.sign-in(); }
+                init => { self.take-focus(); }
+            }
+
+            if State.screen == Screen.signing-in && State.code == "": Centered {
+                text: "Menyiapkan kode…";
+            }
+            if State.screen == Screen.signing-in && State.code != "": Text {
+                text: State.code;
+                color: Theme.text;
+                font-size: 44px;
+                font-weight: 700;
+                letter-spacing: 4px;
+                horizontal-alignment: center;
+            }
+            if State.screen == Screen.signing-in: Centered {
+                text: "Pastikan kode yang sama tampil di browser, lalu klik Izinkan.";
+            }
+            if State.screen == Screen.signing-in: HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Button {
+                    text: "Buka browser lagi";
+                    kind: ButtonKind.primary;
+                    enabled: State.url != "";
+                    clicked => { Actions.open-browser(); }
+                    init => { self.take-focus(); }
+                }
+                Button {
+                    text: "Batal";
+                    clicked => { Actions.cancel-sign-in(); }
+                }
+            }
+            if State.screen == Screen.signing-in && State.url != "": VerticalLayout {
+                spacing: 6px;
+                Centered {
+                    text: "Browser tidak terbuka? Salin alamat ini:";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    address := TextField {
+                        value: State.url;
+                        label: "Alamat untuk masuk";
+                        read-only: true;
+                    }
+                    Button {
+                        text: "Salin";
+                        label: "Salin alamat";
+                        clicked => { address.copy-all(); }
+                    }
+                }
+            }
+        }
+    }
+}

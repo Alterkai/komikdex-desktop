@@ -8,6 +8,10 @@ The window keeps its data in the same folder as `kdx` and reads the same `KDX_AP
 The engine converts pages on your computer the same way the web app does, uploads them,
 and can be stopped at any point: running the same upload again continues it.
 
+The window can also keep a local backup of the chapters on the website, and replace old,
+heavy page images there with smaller ones. A backup is plain folders of images, described
+by `manga.json` and `chapter.json`. The routes this needs are in `docs/library-api.md`.
+
 ## Build
 
 Needs stable Rust and a C compiler (MSVC Build Tools on Windows).
@@ -28,7 +32,9 @@ cargo run -p komikdex-desktop --features demo -- --shot drafts out.png [--light]
 ```
 
 Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `both`, `many`;
-`--shot` also has `search`, `drop`, `menu`, `problems`, `about` and `signout`.
+`--shot` also has `search`, `drop`, `menu`, `problems`, `about` and `signout`. The library pages:
+`backup-empty`, `backup-list`, `backup-running`, `backup-done`, `slim-list`, `slim-running`
+and `slim-recent`.
 
 It draws in software, so it needs no graphics driver and stays small in memory.
 
@@ -58,7 +64,7 @@ private file in the data directory, meant for development only.
 ## Layout
 
 ```
-crates/core   engine: rules, pages, process, api, auth, upload
+crates/core   engine: rules, pages, process, api, auth, upload, library
 crates/app    komikdex-desktop: the window
 crates/cli    kdx
 ```

@@ -211,16 +211,17 @@ pub fn running(job: &LibraryJob) -> bool {
     )
 }
 
-/// How much of a job is done. Pages that could not be had are never counted,
-/// so finished chapters say more when they are ahead.
+/// How much of a job is done. Pages that could not be had are never counted, so
+/// a finished job is full whatever they say.
 pub fn progress(job: &LibraryJob) -> f32 {
-    let share = |done: usize, total: usize| done as f32 / total.max(1) as f32;
-    // The last page may still be waiting for the others of its chapter.
-    let pages = share(job.pages_done, job.pages_total);
-    pages.min(1.0).max(share(
-        job.chapters_done.min(job.chapters_total),
-        job.chapters_total,
-    ))
+    if job.state == LibraryJobState::Finished {
+        return 1.0;
+    }
+    let (done, total) = match job.pages_total {
+        0 => (job.chapters_done, job.chapters_total),
+        total => (job.pages_done, total),
+    };
+    (done as f32 / total.max(1) as f32).min(1.0)
 }
 
 pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {

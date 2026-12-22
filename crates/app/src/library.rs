@@ -4,12 +4,12 @@
 use std::collections::HashSet;
 
 use komikdex_core::engine::{
-    Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizeFormat,
+    Estimate, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizeFormat,
     OptimizeSettings, OptimizedChapter, SampleSide,
 };
 
 use crate::view::size_words;
-use crate::{JobView, LibraryState, MangaRow, RecentRow};
+use crate::{JobView, LibraryState, MangaRow, PresetRow, RecentRow};
 
 pub const BACKUP: i32 = 1;
 pub const SLIM: i32 = 2;
@@ -208,6 +208,109 @@ pub fn slim(library: &Library, choices: &Choices) -> PageView {
 /// The widths offered in the settings; 0 is the website's own limit.
 pub const WIDTHS: [u32; 4] = [0, 2000, 1600, 1200];
 pub const SAVINGS: [u8; 3] = [10, 25, 40];
+/// Shades of gray offered for black and white pages; 0 leaves them alone.
+pub const GRAYS: [u16; 5] = [0, 256, 32, 16, 8];
+
+/// The ready-made choices, from the smallest files to the best pictures.
+pub const PRESETS: [(&str, OptimizeSettings); 3] = [
+    (
+        "Agresif",
+        OptimizeSettings {
+            format: OptimizeFormat::Webp,
+            quality: 65,
+            grays: 16,
+            max_width: 1600,
+            min_saving: 10,
+        },
+    ),
+    (
+        "Seimbang",
+        OptimizeSettings {
+            format: OptimizeFormat::Webp,
+            quality: 82,
+            grays: 32,
+            max_width: 0,
+            min_saving: 25,
+        },
+    ),
+    (
+        "Kualitas",
+        OptimizeSettings {
+            format: OptimizeFormat::Webp,
+            quality: 90,
+            grays: 0,
+            max_width: 0,
+            min_saving: 25,
+        },
+    ),
+];
+
+pub fn preset_of(settings: &OptimizeSettings) -> Option<usize> {
+    PRESETS.iter().position(|(_, preset)| preset == settings)
+}
+
+/// What each preset would leave, such as "Hemat sekitar 72%, 1,1 GB jadi 310 MB".
+pub fn preset_rows(estimate: &Estimate) -> Vec<PresetRow> {
+    let notes = [
+        "File paling kecil, lebar maksimal 1600 px",
+        "File kecil, bedanya hampir tidak kelihatan",
+        "Paling dekat dengan aslinya",
+    ];
+    let row = |(i, note): (usize, &str)| {
+        let gain = match estimate.after.get(i) {
+            _ if estimate.busy => "Menghitung…".into(),
+            None => String::new(),
+            Some(&after) => {
+                let saved = estimate.before.saturating_sub(after);
+                match saved * 100 / estimate.before.max(1) {
+                    0 => "Hampir tidak hemat".into(),
+                    percent => format!(
+                        "Hemat sekitar {percent}%, {} jadi {}",
+                        size_words(estimate.before),
+                        size_words(after)
+                    ),
+                }
+            }
+        };
+        PresetRow {
+            name: PRESETS[i].0.into(),
+            note: note.into(),
+            gain: gain.into(),
+        }
+    };
+    notes.into_iter().enumerate().map(row).collect()
+}
+
+/// What the estimate is about, or why there is none.
+pub fn estimate_words(library: &Library) -> String {
+    let estimate = &library.estimate;
+    if let Some(error) = &estimate.error {
+        return format!("Perkiraannya belum ada. {error}");
+    }
+    let what = match &estimate.mangas[..] {
+        [] => return String::new(),
+        [id] => match library.mangas.iter().find(|m| &m.id == id) {
+            Some(manga) => manga.title.clone(),
+            None => return String::new(),
+        },
+        many => format!("{} manga", many.len()),
+    };
+    let pages = estimate.heavy_pages;
+    if estimate.busy {
+        return format!("Menghitung perkiraan untuk {what} ({pages} gambar).");
+    }
+    format!(
+        "Perkiraan untuk {what} ({pages} gambar), dihitung dari {} halaman contoh.",
+        estimate.sampled
+    )
+}
+
+pub fn grays_words(grays: u16) -> String {
+    match grays {
+        0 => "Asli".into(),
+        grays => grays.to_string(),
+    }
+}
 
 pub fn width_words(width: u32) -> String {
     match width {
@@ -218,7 +321,11 @@ pub fn width_words(width: u32) -> String {
 
 /// Such as "WebP kualitas 82, lebar asli".
 pub fn settings_words(settings: &OptimizeSettings) -> String {
-    let mut words = match settings.format {
+    let mut words = String::new();
+    if let Some(preset) = preset_of(settings) {
+        words += &format!("{}: ", PRESETS[preset].0);
+    }
+    words += &match settings.format {
         OptimizeFormat::Webp => format!("WebP kualitas {}", settings.quality),
         OptimizeFormat::WebpLossless if settings.quality == 100 => "WebP lossless".into(),
         OptimizeFormat::WebpLossless => {
@@ -229,8 +336,8 @@ pub fn settings_words(settings: &OptimizeSettings) -> String {
         0 => ", lebar asli".to_string(),
         width => format!(", lebar maksimum {width} px"),
     };
-    if settings.gray {
-        words += ", tanpa warna samar";
+    if settings.grays > 0 {
+        words += &format!(", hitam putih {} warna", settings.grays);
     }
     words + &format!(", ganti kalau hemat minimal {}%", settings.min_saving)
 }

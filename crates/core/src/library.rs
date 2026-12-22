@@ -2,6 +2,7 @@
 //! and tell it what happened through a [`Reporter`].
 
 pub(crate) mod backup;
+pub(crate) mod estimate;
 pub(crate) mod index;
 pub(crate) mod manifest;
 mod names;

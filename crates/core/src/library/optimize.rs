@@ -17,8 +17,8 @@ use crate::engine::{OptimizeFormat, OptimizeSettings, is_offline};
 use crate::error::{Error, Result};
 use crate::library::store::{LibraryStore, Skip, now, tried_under};
 use crate::library::{Failed, Job, Report, label, time};
-use crate::process::{self, Budget, ProcessOptions};
-use crate::rules::{ImageRules, WEBP, compute_slice_rects};
+use crate::process::{self, Budget, Layout, ProcessOptions};
+use crate::rules::{ImageRules, SliceRect, WEBP, compute_slice_rects};
 use crate::secret::Secret;
 
 const BATCH: usize = 50;
@@ -94,8 +94,9 @@ pub(super) fn is_worth(
 }
 
 /// Takes the colour out of a page that has next to none, such as a scan with a
-/// faint tint. A small coloured mark is enough to leave a page alone.
-fn remove_tint(pixels: &mut [u8], channels: usize) {
+/// faint tint. A small coloured mark is enough to leave a page alone. Returns
+/// whether the page is gray now.
+fn remove_tint(pixels: &mut [u8], channels: usize) -> bool {
     const TINT: u8 = 32;
     let colored = pixels
         .chunks_exact(channels)
@@ -105,11 +106,26 @@ fn remove_tint(pixels: &mut [u8], channels: usize) {
         })
         .count();
     if colored * channels * 10_000 > pixels.len() {
-        return;
+        return false;
     }
     for p in pixels.chunks_exact_mut(channels) {
         let [r, g, b] = [p[0], p[1], p[2]].map(u32::from);
         let gray = ((299 * r + 587 * g + 114 * b + 500) / 1000) as u8;
+        p[..3].fill(gray);
+    }
+    true
+}
+
+/// Leaves `grays` even steps from black to white, so that specks around lines
+/// and in the paper go and a lossless file gets small.
+fn reduce_grays(pixels: &mut [u8], channels: usize, grays: u16) {
+    let steps = u32::from(grays.clamp(2, 256)) - 1;
+    let table: [u8; 256] = std::array::from_fn(|v| {
+        let step = (v as u32 * steps + 127) / 255;
+        ((step * 255 + steps / 2) / steps) as u8
+    });
+    for p in pixels.chunks_exact_mut(channels) {
+        let gray = table[usize::from(p[0])];
         p[..3].fill(gray);
     }
 }
@@ -231,13 +247,46 @@ pub(super) fn shrink(
             Err(_) => return Ok(Converted::Unreadable),
         };
     }
-    if settings.gray {
-        remove_tint(&mut pixels, layout.bytes_per_pixel());
+    let channels = layout.bytes_per_pixel();
+    let is_gray = settings.grays > 0 && remove_tint(&mut pixels, channels);
+    let usual = encode(&pixels, layout, size.0, &rects, settings, cancel)?;
+    if !is_gray || settings.grays >= 256 {
+        return Ok(usual);
     }
+    // Rough scans may still be smaller the usual way.
+    reduce_grays(&mut pixels, channels, settings.grays);
+    let exact = OptimizeSettings {
+        format: OptimizeFormat::WebpLossless,
+        quality: 100,
+        ..*settings
+    };
+    let reduced = encode(&pixels, layout, size.0, &rects, &exact, cancel)?;
+    Ok(match (usual, reduced) {
+        (Converted::Smaller(usual), Converted::Smaller(reduced)) => {
+            let bytes = |files: &[Vec<u8>]| files.iter().map(Vec::len).sum::<usize>();
+            Converted::Smaller(if bytes(&reduced) < bytes(&usual) {
+                reduced
+            } else {
+                usual
+            })
+        }
+        (usual, _) => usual,
+    })
+}
+
+/// Each of `rects` as a file of its own.
+fn encode(
+    pixels: &[u8],
+    layout: Layout,
+    width: u32,
+    rects: &[SliceRect],
+    settings: &OptimizeSettings,
+    cancel: &CancellationToken,
+) -> Result<Converted> {
     let Some(config) = encoder_config(settings) else {
         return Ok(Converted::Unreadable);
     };
-    let row = size.0 as usize * layout.bytes_per_pixel();
+    let row = width as usize * layout.bytes_per_pixel();
     let mut files = Vec::with_capacity(rects.len());
     for rect in rects {
         if cancel.is_cancelled() {
@@ -245,13 +294,13 @@ pub(super) fn shrink(
         }
         let top = rect.top as usize * row;
         let slice = &pixels[top..top + rect.height as usize * row];
-        let encoder = webp::Encoder::new(slice, layout.webp(), size.0, rect.height);
+        let encoder = webp::Encoder::new(slice, layout.webp(), width, rect.height);
         let Ok(encoded) = encoder.encode_advanced(&config) else {
             return Ok(Converted::Unreadable);
         };
         let checked = ImageReader::with_format(Cursor::new(&*encoded), ImageFormat::WebP);
         match checked.into_dimensions() {
-            Ok(found) if found == (size.0, rect.height) => files.push(encoded.to_vec()),
+            Ok(found) if found == (width, rect.height) => files.push(encoded.to_vec()),
             _ => return Ok(Converted::Unreadable),
         }
     }

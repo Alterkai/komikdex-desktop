@@ -16,6 +16,7 @@ use crate::library::label;
 use crate::library::optimize::{Converted, is_heavy, is_worth, shrink};
 use crate::process::{self, Budget, Layout};
 use crate::rules::ImageRules;
+use crate::secret::Secret;
 
 const CROP: (u32, u32) = (320, 400);
 /// Places looked at for the busiest part of a page, across and down.
@@ -178,6 +179,26 @@ fn compare(
     })
 }
 
+/// Downloads a page by way of `file`.
+pub(super) async fn fetch(
+    api: &Api,
+    url: &Secret,
+    file: &Path,
+) -> std::result::Result<Vec<u8>, Failure> {
+    match api.get_page(url, file).await {
+        Ok(_) => {}
+        Err(Error::Storage(404)) => {
+            return Err(Failure::Says(
+                "File halaman ini tidak ada di penyimpanan. Coba halaman lain.",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let data = std::fs::read(file).map_err(Error::Io)?;
+    let _ = std::fs::remove_file(file);
+    Ok(data)
+}
+
 /// The `nth` page to look at, going through the chapters before going deeper
 /// into one. Starts in the middle: first pages are often covers.
 pub(crate) async fn run(
@@ -207,20 +228,9 @@ pub(crate) async fn run(
     };
     let rules = api.rules().await?;
     std::fs::create_dir_all(work).map_err(Error::Io)?;
-    let file = work.join("page");
-    match api.get_page(url, &file).await {
-        Ok(_) => {}
-        Err(Error::Storage(404)) => {
-            return Err(Failure::Says(
-                "File halaman ini tidak ada di penyimpanan. Coba halaman lain.",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    }
+    let data = fetch(api, url, &work.join("page")).await?;
     let page = format!("{}, halaman {}", label(manga, chapter.number), index + 1);
     let sample = tokio::task::spawn_blocking(move || {
-        let data = std::fs::read(&file).map_err(Error::Io)?;
-        let _ = std::fs::remove_file(&file);
         let _priority = process::LowPriority::new();
         // One page at a time, so it may take what it needs.
         let budget = Budget::new(u64::MAX);

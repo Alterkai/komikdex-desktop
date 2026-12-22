@@ -172,7 +172,10 @@ fn leaves_animated_pictures_alone() {
 }
 
 fn with(change: impl FnOnce(&mut OptimizeSettings)) -> OptimizeSettings {
-    let mut settings = OptimizeSettings::default();
+    let mut settings = OptimizeSettings {
+        grays: 0,
+        ..Default::default()
+    };
     change(&mut settings);
     settings
 }
@@ -258,9 +261,56 @@ fn takes_the_tint_out_of_gray_pages_only() {
         image.into_raw()
     };
     let mut tinted = page(false);
-    remove_tint(&mut tinted, 3);
+    assert!(remove_tint(&mut tinted, 3));
     assert!(tinted.chunks(3).all(|p| p[0] == p[1] && p[1] == p[2]));
     let mut colored = page(true);
-    remove_tint(&mut colored, 3);
+    assert!(!remove_tint(&mut colored, 3));
     assert_eq!(colored, page(true));
+}
+
+/// Dots on a shaded page, as rough as a JPEG leaves them.
+fn screentone(tint: [u8; 3]) -> Vec<u8> {
+    let mut rng = fastrand::Rng::with_seed(3);
+    let page = image::RgbImage::from_fn(600, 800, |x, y| {
+        let dot = (x % 8).abs_diff(4) + (y % 8).abs_diff(4) < 1 + y / 200;
+        let shade = if dot { 20 } else { 235 } + rng.u8(..8);
+        image::Rgb(tint.map(|t| shade.saturating_sub(t)))
+    });
+    crate::test_images::encode(page.into(), ImageFormat::Png)
+}
+
+#[test]
+fn fewer_grays_make_a_black_and_white_page_smaller() {
+    let page = screentone([0, 4, 10]);
+    let usual = run_with(&page, &with(|_| ()));
+    let reduced = run_with(&page, &with(|s| s.grays = 16));
+    let size = |converted: &Converted| match converted {
+        Converted::Smaller(files) => files[0].len(),
+        other => panic!("{other:?}"),
+    };
+    assert!(size(&reduced) * 2 < size(&usual));
+    let shades: HashSet<[u8; 3]> = decoded(reduced).pixels().map(|p| p.0).collect();
+    assert!(shades.len() <= 16);
+    assert!(
+        shades
+            .iter()
+            .all(|[r, g, b]| r == g && g == b && r % 17 == 0)
+    );
+}
+
+#[test]
+fn coloured_pages_keep_their_colours() {
+    let page = screentone([0, 60, 120]);
+    let plain = decoded(run_with(&page, &with(|_| ())));
+    assert_eq!(decoded(run_with(&page, &with(|s| s.grays = 8))), plain);
+}
+
+#[test]
+fn black_and_white_stay_as_they_are_when_grays_go() {
+    for grays in [2, 8, 16, 32, 256] {
+        let mut pixels = [[0; 3], [255; 3], [100; 3]].concat();
+        reduce_grays(&mut pixels, 3, grays);
+        assert_eq!((pixels[0], pixels[3]), (0, 255), "{grays}");
+        assert!(pixels[6].abs_diff(100) <= (128 / (grays - 1) + 1) as u8 || grays == 2);
+    }
 }

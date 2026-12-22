@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use komikdex_core::PageFailure;
 use komikdex_core::engine::{
-    Account, ChapterId, Command, Draft, Engine, GroupRef, Library, LibraryFailure, LibraryJob,
-    LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
+    Account, ChapterId, Command, Draft, Engine, Estimate, GroupRef, Library, LibraryFailure,
+    LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
     OptimizeSettings, OptimizedChapter, Problem, Queued, QueuedState, Sample, SampleSide, Snapshot,
 };
 
@@ -611,6 +611,22 @@ impl Demo {
             Command::SetOptimizeSettings(settings) => snapshot.library.settings = settings,
             Command::PreviewOptimize { settings, .. } => {
                 snapshot.library.preview.sample = Some(Arc::new(sample(settings)));
+            }
+            Command::EstimateOptimize { mangas, tries } => {
+                let heavy = |m: &&LibraryManga| mangas.contains(&m.id);
+                let library = &mut snapshot.library;
+                let pages = library.mangas.iter().filter(heavy);
+                let heavy_pages = pages.map(|m| m.heavy_pages).sum::<usize>();
+                let before = heavy_pages as u64 * 1_310_000;
+                library.estimate = Estimate {
+                    after: vec![before * 17 / 100, before * 29 / 100, before * 46 / 100],
+                    mangas,
+                    tries,
+                    heavy_pages,
+                    sampled: 6,
+                    before,
+                    ..Default::default()
+                };
             }
             Command::StopLibraryJob => {
                 if let Some(job) = &mut snapshot.library.job {

@@ -343,6 +343,7 @@ impl Actor {
                 settings,
                 nth,
             } => self.preview_optimize(mangas, settings, nth),
+            Command::EstimateOptimize { mangas, tries } => self.estimate_optimize(mangas, tries),
             Command::StopLibraryJob => self.stop_library_job(),
             Command::RestoreBackup(folder) => self.restore_backup(folder),
             Command::RestoreImages(chapter) => self.restore_images(chapter),

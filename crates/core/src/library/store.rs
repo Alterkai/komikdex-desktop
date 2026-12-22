@@ -23,15 +23,14 @@ pub(crate) fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The settings as text, such as "webp 82 color 0 25".
+/// The settings as text, such as "webp 82 0 0 25".
 fn settings_text(s: &OptimizeSettings) -> String {
     let format = match s.format {
         OptimizeFormat::Webp => "webp",
         OptimizeFormat::WebpLossless => "lossless",
     };
-    let color = if s.gray { "gray" } else { "color" };
-    let (quality, max_width, min_saving) = (s.quality, s.max_width, s.min_saving);
-    format!("{format} {quality} {color} {max_width} {min_saving}")
+    let (quality, grays, max_width) = (s.quality, s.grays, s.max_width);
+    format!("{format} {quality} {grays} {max_width} {}", s.min_saving)
 }
 
 fn parse_settings(text: &str) -> Option<OptimizeSettings> {
@@ -43,7 +42,7 @@ fn parse_settings(text: &str) -> Option<OptimizeSettings> {
             _ => return None,
         },
         quality: parts.next()?.parse().ok()?,
-        gray: parts.next()? == "gray",
+        grays: parts.next()?.parse().ok()?,
         max_width: parts.next()?.parse().ok()?,
         min_saving: parts.next()?.parse().ok()?,
     })
@@ -292,12 +291,12 @@ mod tests {
         let settings = OptimizeSettings {
             format: OptimizeFormat::WebpLossless,
             quality: 60,
-            gray: true,
+            grays: 16,
             max_width: 1600,
             min_saving: 10,
         };
         assert_eq!(parse_settings(&settings_text(&settings)), Some(settings));
-        assert_eq!(parse_settings("avif 1 color 0 1"), None);
+        assert_eq!(parse_settings("avif 1 0 0 1"), None);
         assert_eq!(parse_settings(""), None);
     }
 

@@ -125,6 +125,12 @@ impl Controller {
         sync::sync(&*self.slim_rows, slim.rows, |row| &row.key);
 
         state.set_settings_summary(library::settings_words(&lib.settings).into());
+        let preset = library::preset_of(&dialog_settings(&state));
+        state.set_opt_preset(preset.map_or(-1, |i| i as i32));
+        sync::sync(&*self.presets, library::preset_rows(&lib.estimate), |row| {
+            &row.name
+        });
+        state.set_estimate_note(library::estimate_words(lib).into());
         state.set_preview_busy(lib.preview.busy);
         state.set_preview_ready(!local.preview_from.is_empty());
         let sample = lib.preview.sample.as_ref().filter(|_| local.previewed);
@@ -293,17 +299,55 @@ impl Controller {
             state.set_opt_widths(words(
                 library::WIDTHS.iter().map(|w| library::width_words(*w)),
             ));
+            state.set_opt_grays(words(
+                library::GRAYS.iter().map(|g| library::grays_words(*g)),
+            ));
             state.set_opt_savings(words(library::SAVINGS.iter().map(|s| format!("{s}%"))));
             state.set_opt_quality_min(OptimizeSettings::MIN_QUALITY.into());
             fill_dialog(&state, &lib.settings);
+            state.set_opt_auto(library::preset_of(&lib.settings).is_some());
         }
+        self.estimate();
         self.refresh();
         self.window.invoke_open_settings();
     }
 
+    /// Only while the ready-made choices are shown: it downloads a few pages.
+    fn estimate(&self) {
+        if !self.window.global::<State>().get_opt_auto() {
+            return;
+        }
+        let mangas = self.local.borrow().preview_from.clone();
+        if !mangas.is_empty() {
+            let tries = library::PRESETS.iter().map(|(_, preset)| *preset);
+            self.send(Command::EstimateOptimize {
+                mangas,
+                tries: tries.collect(),
+            });
+        }
+    }
+
+    pub(super) fn set_auto(&self, auto: bool) {
+        let state = self.window.global::<State>();
+        state.set_opt_auto(auto);
+        if auto && library::preset_of(&dialog_settings(&state)).is_none() {
+            fill_dialog(&state, &OptimizeSettings::default());
+        }
+        self.estimate();
+        self.refresh();
+    }
+
+    pub(super) fn choose_preset(&self, index: i32) {
+        let preset = usize::try_from(index).ok();
+        if let Some((_, preset)) = preset.and_then(|i| library::PRESETS.get(i)) {
+            fill_dialog(&self.window.global::<State>(), preset);
+        }
+        self.refresh();
+    }
+
     pub(super) fn reset_settings(&self) {
         fill_dialog(&self.window.global::<State>(), &OptimizeSettings::default());
-        self.refresh();
+        self.set_auto(true);
     }
 
     pub(super) fn save_settings(&self) {
@@ -407,7 +451,7 @@ impl Controller {
 fn fill_dialog(state: &State<'_>, settings: &OptimizeSettings) {
     state.set_opt_format(i32::from(settings.format == OptimizeFormat::WebpLossless));
     state.set_opt_quality(settings.quality.into());
-    state.set_opt_gray(settings.gray);
+    state.set_opt_gray(place(&library::GRAYS, &settings.grays));
     state.set_opt_width(place(&library::WIDTHS, &settings.max_width));
     state.set_opt_saving(place(&library::SAVINGS, &settings.min_saving));
 }
@@ -421,7 +465,7 @@ fn dialog_settings(state: &State<'_>) -> OptimizeSettings {
             _ => OptimizeFormat::WebpLossless,
         },
         quality: u8::try_from(state.get_opt_quality()).unwrap_or(standard.quality),
-        gray: state.get_opt_gray(),
+        grays: *library::GRAYS.get(at(state.get_opt_gray())).unwrap_or(&0),
         max_width: *library::WIDTHS.get(at(state.get_opt_width())).unwrap_or(&0),
         min_saving: *library::SAVINGS
             .get(at(state.get_opt_saving()))

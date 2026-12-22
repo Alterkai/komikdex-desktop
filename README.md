@@ -34,7 +34,7 @@ cargo run -p komikdex-desktop --features demo -- --shot drafts out.png [--light]
 Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `both`, `many`;
 `--shot` also has `search`, `drop`, `menu`, `problems`, `about` and `signout`. The library pages:
 `backup-empty`, `backup-list`, `backup-running`, `backup-done`, `slim-list`, `slim-running`,
-`slim-recent` and `slim-settings`.
+`slim-recent`, `slim-settings` and `slim-manual`.
 
 It draws in software, so it needs no graphics driver and stays small in memory.
 

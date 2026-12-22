@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { State, Actions } from "state.slint";
-import { Button, ButtonKind, Choice, Slider, CheckBox, Muted, Label } from "components.slint";
+import { Button, ButtonKind, Choice, Slider, Muted, Label } from "components.slint";
 import { Dialog } from "dialogs.slint";
 
 component Side inherits VerticalLayout {
@@ -50,24 +50,88 @@ component Row inherits VerticalLayout {
     }
 }
 
+component Preset inherits Rectangle {
+    in property <string> name;
+    in property <string> note;
+    in property <string> gain;
+    in property <bool> selected;
+    callback clicked;
+    height: texts.preferred-height;
+    Button {
+        width: 100%;
+        height: 100%;
+        label: root.name + ", " + root.note + ", " + root.gain;
+        selected: root.selected;
+        border-color: self.selected ? Theme.blue-text : Theme.border-strong;
+        clicked => { root.clicked(); }
+    }
+    texts := VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        Label {
+            text: root.name;
+            font-weight: 600;
+            accessible-role: none;
+        }
+        Muted {
+            text: root.note;
+            accessible-role: none;
+        }
+        Label {
+            text: root.gain;
+            font-size: 13px;
+            accessible-role: none;
+        }
+    }
+}
+
 export component SettingsDialog inherits Dialog {
     name: "Pengaturan optimasi";
     card-width: 828px;
-    Label {
-        text: "Pengaturan optimasi";
-        font-size: 18px;
-        font-weight: 700;
+    HorizontalLayout {
+        Label {
+            text: "Pengaturan optimasi";
+            font-size: 18px;
+            font-weight: 700;
+            horizontal-stretch: 1;
+        }
+        Choice {
+            label: "Cara mengatur";
+            options: ["Otomatis", "Atur sendiri"];
+            selected: State.opt-auto ? 0 : 1;
+            chosen(i) => { Actions.set-auto(i == 0); }
+        }
     }
     HorizontalLayout {
         spacing: 24px;
-        VerticalLayout {
+        if State.opt-auto: VerticalLayout {
+            width: 340px;
+            spacing: 8px;
+            alignment: start;
+            for preset[index] in State.opt-presets: Preset {
+                name: preset.name;
+                note: preset.note;
+                gain: preset.gain;
+                selected: index == State.opt-preset;
+                clicked => { Actions.choose-preset(index); }
+            }
+            Muted {
+                text: State.estimate-note;
+                wrap: word-wrap;
+                // Two lines, so that nothing moves when the answer comes.
+                min-height: 34px;
+            }
+            Muted {
+                text: "Gambar panjang seperti manhwa otomatis dipotong, sama seperti saat mengunggah di situs.";
+                wrap: word-wrap;
+            }
+        }
+        if !State.opt-auto: VerticalLayout {
             width: 340px;
             spacing: 12px;
             alignment: start;
             Row {
                 name: "Format";
-                note: State.opt-format == 0 ? "Paling kecil. Cocok untuk hampir semua halaman."
-                    : "Tajam tanpa bercak, tapi lebih besar. Cocok untuk PNG hitam putih.";
                 Choice {
                     label: "Format";
                     options: ["WebP", "WebP lossless"];
@@ -81,7 +145,7 @@ export component SettingsDialog inherits Dialog {
             Row {
                 name: State.opt-format == 0 ? "Kualitas: " + State.opt-quality
                     : "Detail warna: " + State.opt-quality + "%";
-                note: State.opt-format == 0 ? "Makin rendah makin kecil. Di bawah 60 biasanya mulai kelihatan buram."
+                note: State.opt-format == 0 ? "Di bawah 60 biasanya mulai kelihatan buram."
                     : State.opt-quality == 100 ? "Setiap piksel sama persis dengan aslinya."
                     : "Warna yang mirip dibulatkan supaya filenya lebih kecil.";
                 Slider {
@@ -91,6 +155,20 @@ export component SettingsDialog inherits Dialog {
                     value: State.opt-quality;
                     changed-to(v) => {
                         State.opt-quality = v;
+                        Actions.settings-edited();
+                    }
+                }
+            }
+            Row {
+                name: "Jumlah warna halaman hitam putih";
+                note: State.opt-gray < 2 ? "Halaman berwarna tidak diubah."
+                    : "Gradasi halus bisa terlihat bergaris.";
+                Choice {
+                    label: "Jumlah warna halaman hitam putih";
+                    options: State.opt-grays;
+                    selected: State.opt-gray;
+                    chosen(i) => {
+                        State.opt-gray = i;
                         Actions.settings-edited();
                     }
                 }
@@ -118,35 +196,6 @@ export component SettingsDialog inherits Dialog {
                         Actions.settings-edited();
                     }
                 }
-            }
-            HorizontalLayout {
-                spacing: 4px;
-                CheckBox {
-                    checked: State.opt-gray;
-                    label: "Hilangkan warna samar di halaman hitam putih";
-                    toggled => {
-                        State.opt-gray = !State.opt-gray;
-                        Actions.settings-edited();
-                    }
-                }
-                Label {
-                    text: "Hilangkan warna samar di halaman hitam putih";
-                    font-size: 13px;
-                    horizontal-stretch: 1;
-                    wrap: word-wrap;
-                    accessible-role: none;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            State.opt-gray = !State.opt-gray;
-                            Actions.settings-edited();
-                        }
-                    }
-                }
-            }
-            Muted {
-                text: "Gambar panjang seperti manhwa otomatis dipotong, sama seperti saat mengunggah di situs.";
-                wrap: word-wrap;
             }
         }
         VerticalLayout {

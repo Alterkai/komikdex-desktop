@@ -18,7 +18,8 @@ use crate::geometry::{self, Geometry};
 use crate::library::{self, Choices};
 use crate::view::{self, Memory, parse_chapter_key};
 use crate::{
-    Actions, AppWindow, DraftItem, MangaRow, QueueItem, RecentRow, Screen, SearchItem, State, sync,
+    Actions, AppWindow, DraftItem, MangaRow, PresetRow, QueueItem, RecentRow, Screen, SearchItem,
+    State, sync,
 };
 
 /// Files of one drop arrive as separate events within this time.
@@ -87,6 +88,7 @@ pub struct Controller {
     backup_rows: Rc<VecModel<MangaRow>>,
     slim_rows: Rc<VecModel<MangaRow>>,
     recent: Rc<VecModel<RecentRow>>,
+    presets: Rc<VecModel<PresetRow>>,
     drop_timer: Timer,
     /// The newest snapshot the engine pushed and the window has not drawn.
     inbox: Arc<Mutex<Option<Snapshot>>>,
@@ -131,6 +133,7 @@ impl Controller {
             backup_rows: Rc::default(),
             slim_rows: Rc::default(),
             recent: Rc::default(),
+            presets: Rc::default(),
             drop_timer: Timer::default(),
             inbox,
         });
@@ -141,6 +144,7 @@ impl Controller {
         state.set_backup_rows(ModelRc::from(controller.backup_rows.clone()));
         state.set_slim_rows(ModelRc::from(controller.slim_rows.clone()));
         state.set_recent(ModelRc::from(controller.recent.clone()));
+        state.set_opt_presets(ModelRc::from(controller.presets.clone()));
         state.set_version(env!("CARGO_PKG_VERSION").into());
         if cfg!(windows) {
             state.set_font("Segoe UI".into());
@@ -700,6 +704,8 @@ impl Controller {
         on!(on_toggle_failures, |this, page| this.toggle_failures(page));
         on!(on_open_settings, |this| this.open_settings());
         on!(on_settings_edited, |this| this.refresh());
+        on!(on_set_auto, |this, auto| this.set_auto(auto));
+        on!(on_choose_preset, |this, index| this.choose_preset(index));
         on!(on_reset_settings, |this| this.reset_settings());
         on!(on_save_settings, |this| this.save_settings());
         on!(on_preview_settings, |this, another| this

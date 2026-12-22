@@ -292,3 +292,48 @@ fn leaving_asks_about_uploads_and_jobs_together() {
         "Masih ada yang diunggah dan cadangan yang sedang disimpan. Kalau ditutup sekarang, unggahannya dilanjutkan lain kali, tetapi pekerjaan lainnya berhenti."
     );
 }
+
+#[test]
+fn presets_say_what_they_would_save() {
+    assert_eq!(preset_of(&OptimizeSettings::default()), Some(1));
+    assert_eq!(
+        settings_words(&PRESETS[2].1),
+        "Kualitas: WebP kualitas 90, lebar asli, ganti kalau hemat minimal 25%"
+    );
+    let mut library = Library {
+        mangas: vec![manga("a", 3, 0, 60)],
+        ..Default::default()
+    };
+    assert_eq!(estimate_words(&library), "");
+    library.estimate = Estimate {
+        mangas: vec!["a".into()],
+        heavy_pages: 60,
+        busy: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        estimate_words(&library),
+        "Menghitung perkiraan untuk Judul a (60 gambar)."
+    );
+    assert_eq!(preset_rows(&library.estimate)[0].gain, "Menghitung…");
+    library.estimate = Estimate {
+        busy: false,
+        sampled: 6,
+        before: 100 << 20,
+        after: vec![20 << 20, 45 << 20, 100 << 20],
+        ..library.estimate
+    };
+    let gains: Vec<_> = preset_rows(&library.estimate)
+        .into_iter()
+        .map(|row| row.gain.to_string())
+        .collect();
+    assert_eq!(
+        gains,
+        [
+            "Hemat sekitar 80%, 100,0 MB jadi 20,0 MB",
+            "Hemat sekitar 55%, 100,0 MB jadi 45,0 MB",
+            "Hampir tidak hemat"
+        ]
+    );
+    assert!(estimate_words(&library).ends_with("dihitung dari 6 halaman contoh."));
+}

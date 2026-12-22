@@ -231,9 +231,23 @@ fn settings_are_tried_and_saved_from_the_dialog() {
     actions(&harness).invoke_open_settings();
     let state = state(&harness);
     assert_eq!((state.get_opt_quality(), state.get_opt_saving()), (82, 1));
+    assert!(state.get_opt_auto() && state.get_opt_preset() == 1);
+    let tries = crate::library::PRESETS.iter().map(|p| p.1).collect();
+    let mangas = vec!["a".into()];
+    assert_eq!(
+        harness.take(),
+        [Command::EstimateOptimize { mangas, tries }]
+    );
+    actions(&harness).invoke_choose_preset(0);
+    assert_eq!((state.get_opt_quality(), state.get_opt_preset()), (65, 0));
+    // The controls start from the choice made.
+    actions(&harness).invoke_set_auto(false);
+    assert_eq!((state.get_opt_quality(), state.get_opt_width()), (65, 2));
+    state.set_opt_saving(1);
     state.set_opt_format(1);
     state.set_opt_quality(60);
     state.set_opt_width(2);
+    state.set_opt_gray(3);
     actions(&harness).invoke_settings_edited();
     actions(&harness).invoke_preview_settings(false);
     actions(&harness).invoke_preview_settings(true);
@@ -242,6 +256,7 @@ fn settings_are_tried_and_saved_from_the_dialog() {
         format: OptimizeFormat::WebpLossless,
         quality: 60,
         max_width: 1600,
+        grays: 16,
         ..Default::default()
     };
     // Nothing is ticked, so it looks at the manga with most to do.
@@ -259,5 +274,5 @@ fn settings_are_tried_and_saved_from_the_dialog() {
         ]
     );
     actions(&harness).invoke_reset_settings();
-    assert_eq!(state.get_opt_quality(), 82);
+    assert_eq!((state.get_opt_quality(), state.get_opt_preset()), (82, 1));
 }

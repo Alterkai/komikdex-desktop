@@ -59,6 +59,12 @@ export struct MangaRow {
     ticked: bool,
 }
 
+export struct PresetRow {
+    name: string,
+    note: string,
+    gain: string,
+}
+
 export struct RecentRow {
     key: string,
     heading: string,
@@ -165,10 +171,16 @@ export global State {
 
     // What the settings dialog holds until it is saved.
     in property <string> settings-summary;
+    // The ready-made choices, or every setting by itself.
+    in-out property <bool> opt-auto: true;
+    in property <[PresetRow]> opt-presets;
+    in property <int> opt-preset;
+    in property <string> estimate-note;
     in-out property <int> opt-format;
     in-out property <int> opt-quality: 82;
     in property <int> opt-quality-min: 30;
-    in-out property <bool> opt-gray;
+    in property <[string]> opt-grays;
+    in-out property <int> opt-gray;
     in property <[string]> opt-widths;
     in-out property <int> opt-width;
     in property <[string]> opt-savings;
@@ -236,6 +248,8 @@ export global Actions {
 
     callback open-settings();
     callback settings-edited();
+    callback set-auto(auto: bool);
+    callback choose-preset(index: int);
     callback reset-settings();
     callback save-settings();
     callback preview-settings(another: bool);

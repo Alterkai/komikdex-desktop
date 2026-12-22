@@ -51,6 +51,12 @@ pub enum Command {
         settings: OptimizeSettings,
         nth: usize,
     },
+    /// Works out how much smaller the heavy pages of these manga ids would get
+    /// under each of the settings, from a few of them.
+    EstimateOptimize {
+        mangas: Vec<String>,
+        tries: Vec<OptimizeSettings>,
+    },
     /// Stops after the current page; what is done stays done.
     StopLibraryJob,
     /// Lists chapters of a backup that the website no longer has as drafts.
@@ -208,6 +214,7 @@ pub struct Library {
     pub can_optimize: bool,
     pub settings: OptimizeSettings,
     pub preview: Preview,
+    pub estimate: Estimate,
     pub backup_folder: Option<PathBuf>,
     /// The running job, or the last one until another starts.
     pub job: Option<LibraryJob>,
@@ -230,8 +237,9 @@ pub struct OptimizeSettings {
     pub format: OptimizeFormat,
     /// [`Self::MIN_QUALITY`] to 100.
     pub quality: u8,
-    /// Removes the faint tint of scanned black and white pages.
-    pub gray: bool,
+    /// Shades of gray a black and white page keeps, 2 to 256; 0 leaves it as it
+    /// is. Coloured pages never change.
+    pub grays: u16,
     /// Wider pages are scaled down to this; 0 leaves it to the website's limit.
     pub max_width: u32,
     /// Percent a page has to shrink to be replaced.
@@ -247,7 +255,7 @@ impl Default for OptimizeSettings {
         Self {
             format: OptimizeFormat::Webp,
             quality: 82,
-            gray: false,
+            grays: 32,
             max_width: 0,
             min_saving: 25,
         }
@@ -260,6 +268,23 @@ pub struct Preview {
     pub busy: bool,
     pub error: Option<String>,
     pub sample: Option<Arc<Sample>>,
+}
+
+/// The latest [`Command::EstimateOptimize`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Estimate {
+    pub mangas: Vec<String>,
+    pub tries: Vec<OptimizeSettings>,
+    /// Heavy pages of those mangas.
+    pub heavy_pages: usize,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// Pages looked at; 0 until there is an answer.
+    pub sampled: usize,
+    /// All heavy pages together, in bytes.
+    pub before: u64,
+    /// The same under each of `tries`.
+    pub after: Vec<u64>,
 }
 
 /// The same part of a page before and after, in the old page's pixels.

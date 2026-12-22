@@ -612,6 +612,45 @@ fn starting_offline_stays_signed_in_under_the_last_name() {
 }
 
 #[test]
+fn groups_are_known_only_once_the_website_or_the_cache_said_so() {
+    let mut bench = Bench::started();
+    bench.wait(|s| signed_in(s) && s.groups_known);
+    bench.send(Command::SignOut);
+    bench.wait(|s| s.account == Account::SignedOut { reason: None } && !s.groups_known);
+    bench.set(|w| {
+        w.groups = Vec::new();
+        w.approved = true;
+    });
+    bench.send(Command::SignIn);
+    let s = bench.wait(|s| s.groups_known);
+    assert!(s.groups.is_empty());
+
+    // An empty list is not kept for later, so offline nothing is known.
+    bench.set(|w| w.offline = true);
+    bench.restart();
+    let s = bench.wait(|s| s.notice.is_some());
+    assert!(!s.groups_known);
+}
+
+#[test]
+fn drafts_lose_their_group_when_the_account_has_none() {
+    let bench = Bench::started();
+    bench.drafts(&[1]);
+    bench.send(Command::SignOut);
+    bench.wait(|s| s.account == Account::SignedOut { reason: None });
+    bench.set(|w| {
+        w.groups = Vec::new();
+        w.approved = true;
+    });
+    bench.send(Command::SignIn);
+    bench.wait(|s| {
+        s.groups_known
+            && s.drafts[0].group.is_none()
+            && s.drafts[0].problems.contains(&Problem::NoGroup)
+    });
+}
+
+#[test]
 fn a_rejected_stored_token_signs_out_at_start() {
     let mut bench = Bench::new();
     bench.set(|w| w.revoked = true);

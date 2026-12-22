@@ -218,6 +218,19 @@ export component DraftsPane inherits VerticalLayout {
         }
     }
 
+    if State.no-group: Rectangle {
+        background: Theme.warning-tint;
+        border-radius: Theme.radius;
+        HorizontalLayout {
+            padding: 10px;
+            Text {
+                text: "Akunmu belum tergabung di grup mana pun. Minta admin grupmu menambahkan kamu di komikdex.net, lalu buka KomikDex lagi.";
+                color: Theme.warning;
+                wrap: word-wrap;
+            }
+        }
+    }
+
     Surface {
         vertical-stretch: 1;
         if State.draft-count == 0: VerticalLayout {

@@ -215,6 +215,7 @@ impl Controller {
         state.set_start_count(list.start.len() as i32);
         state.set_check_count(list.check as i32);
         state.set_scanning(snapshot.scanning);
+        state.set_no_group(list.no_group);
         state.set_has_groups(snapshot.groups.len() > 1);
         local.groups = list.groups;
         local.start = list.start;

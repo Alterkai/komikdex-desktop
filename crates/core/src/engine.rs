@@ -40,6 +40,9 @@ pub enum Command {
 pub struct Snapshot {
     pub account: Account,
     pub groups: Vec<GroupRef>,
+    /// Whether `groups` is what the website or the cache said, so that an empty
+    /// list means the account has no group.
+    pub groups_known: bool,
     pub drafts: Vec<Draft>,
     /// In the order they are uploaded.
     pub queue: Vec<Queued>,

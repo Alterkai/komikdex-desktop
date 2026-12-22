@@ -79,6 +79,8 @@ pub(super) struct Actor {
     pub groups: Vec<GroupRef>,
     /// The queue waits until it is known which groups this account has.
     pub groups_pending: bool,
+    /// The website answered for this sign-in, even if with no group at all.
+    groups_fetched: bool,
     last_group: Option<i64>,
     check_delay: Duration,
     offline_start: bool,
@@ -168,6 +170,7 @@ impl Actor {
                 .map(|(id, name)| GroupRef { id, name })
                 .collect(),
             groups_pending: false,
+            groups_fetched: false,
             last_group: meta.last_group,
             check_delay: config.delays.reconnect_min,
             offline_start: false,
@@ -407,6 +410,13 @@ impl Actor {
                         name: g.name,
                     })
                     .collect();
+                self.groups_fetched = true;
+                if self.groups.is_empty() {
+                    // A group left over from before cannot be used any more.
+                    for draft in &mut self.drafts {
+                        draft.group = None;
+                    }
+                }
                 self.default_groups();
                 self.check_queue_groups();
             }
@@ -512,6 +522,7 @@ impl Actor {
         self.offline_start = false;
         self.groups_pending = false;
         self.groups.clear();
+        self.groups_fetched = false;
         self.stop_running(crate::engine::queue::Stop::Keep);
     }
 
@@ -857,6 +868,7 @@ impl Actor {
         Snapshot {
             account: self.account.clone(),
             groups: self.groups.clone(),
+            groups_known: self.groups_fetched || !self.groups.is_empty(),
             drafts: self
                 .drafts
                 .iter()

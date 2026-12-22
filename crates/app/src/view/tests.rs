@@ -304,3 +304,26 @@ fn the_header_names_the_group_of_the_whole_series() {
     assert_eq!(header([None, None]), ("Pilih grup".into(), true));
     assert_eq!(header([Some(1), None]), ("Beragam".into(), true));
 }
+
+#[test]
+fn an_account_without_any_group_is_told_so() {
+    let mut lone = draft(1, "A", "1");
+    lone.group = None;
+    lone.problems = vec![Problem::NoGroup];
+    let mut snap = snapshot(vec![lone]);
+    snap.account = Account::SignedIn { name: "a".into() };
+    snap.groups = Vec::new();
+
+    // Offline or still loading: the groups are not known yet.
+    let list = drafts(&snap, &mut Memory::default());
+    assert_eq!(list.rows[1].problem, "grup belum dipilih");
+    assert!(!list.no_group);
+
+    snap.groups_known = true;
+    let list = drafts(&snap, &mut Memory::default());
+    assert_eq!(
+        list.rows[1].problem,
+        "akunmu belum tergabung di grup mana pun"
+    );
+    assert!(list.no_group);
+}

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use komikdex_core::engine::{
-    ChapterId, Draft, MangaMatch, MangaRef, Problem, Queued, QueuedState, Search, Snapshot,
+    Account, ChapterId, Draft, MangaMatch, MangaRef, Problem, Queued, QueuedState, Search, Snapshot,
 };
 
 use crate::eta;
@@ -29,6 +29,8 @@ pub struct DraftList {
     pub rows: Vec<DraftItem>,
     /// What the main button uploads.
     pub start: Vec<ChapterId>,
+    /// A chapter waits for a group and the account is in none.
+    pub no_group: bool,
     pub check: usize,
     /// The chapters behind each group header row, by its key.
     pub groups: HashMap<String, Vec<ChapterId>>,
@@ -63,7 +65,7 @@ fn group_of(draft: &Draft) -> GroupKey {
 }
 
 /// The words for what blocks a chapter; empty when nothing does.
-fn problem_words(draft: &Draft) -> String {
+fn problem_words(draft: &Draft, groupless: bool) -> String {
     let searching = draft.manga == MangaMatch::Searching;
     let words: Vec<&str> = draft
         .problems
@@ -73,6 +75,7 @@ fn problem_words(draft: &Draft) -> String {
             Problem::NoManga => "manga belum dipilih",
             Problem::NoNumber => "nomor chapter belum diisi",
             Problem::BadNumber => "nomor chapter harus angka, misalnya 12 atau 12.5",
+            Problem::NoGroup if groupless => "akunmu belum tergabung di grup mana pun",
             Problem::NoGroup => "grup belum dipilih",
             Problem::NoPages => "tidak ada gambar di folder ini",
             Problem::Unreadable => "folder tidak bisa dibaca",
@@ -145,6 +148,14 @@ fn ordered<'a>(drafts: &'a [Draft], memory: &mut Memory) -> Vec<&'a Draft> {
 pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
     let mut result = DraftList::default();
     let list = ordered(&snapshot.drafts, memory);
+    let groupless = matches!(snapshot.account, Account::SignedIn { .. })
+        && snapshot.groups_known
+        && snapshot.groups.is_empty();
+    result.no_group = groupless
+        && snapshot
+            .drafts
+            .iter()
+            .any(|d| d.problems.contains(&Problem::NoGroup));
 
     // Groups keep the order their first folder was added in.
     let mut groups: Vec<(GroupKey, Vec<&Draft>)> = Vec::new();
@@ -222,7 +233,7 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                 can_tick: can_start(draft),
                 folder: folder_name(&draft.folder).into(),
                 meta: format!("{} hlm · {}", draft.pages, size_words(draft.bytes)).into(),
-                problem: problem_words(draft).into(),
+                problem: problem_words(draft, groupless).into(),
                 bad_number: draft.problems.iter().any(|p| {
                     matches!(
                         p,

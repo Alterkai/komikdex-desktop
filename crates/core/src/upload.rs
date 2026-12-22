@@ -3,12 +3,13 @@
 mod store;
 
 use std::fs::{File, TryLockError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{StreamExt, stream};
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 use crate::api::{Api, FinalizeRequest, Job, JobStatus, PresignFile, PresignRequest, is_transient};
 use crate::error::{Error, PageFailure, Result};
@@ -60,6 +61,48 @@ enum Waited {
     Gone,
 }
 
+/// What makes two requests the same upload.
+fn upload_id(api_base: &Url, request: &UploadRequest) -> String {
+    hash_hex(&[
+        api_base.as_str(),
+        &request.manga_id,
+        &request.group_id.to_string(),
+        &request.number.to_string(),
+    ])
+}
+
+fn lock(data_dir: &Path, id: &str) -> Result<File> {
+    let dir = data_dir.join("locks");
+    std::fs::create_dir_all(&dir)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("{id}.lock")))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::Busy),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Cleans up after a chapter the person gave up on. The processed pages go; the
+/// progress record stays if a finalize may have reached the server, so adding
+/// the chapter again cannot create it twice.
+pub fn abandon(data_dir: &Path, api_base: &Url, request: &UploadRequest) -> Result<()> {
+    let id = upload_id(api_base, request);
+    let _lock = lock(data_dir, &id)?;
+    let store = Store::open(data_dir)?;
+    let Some(record) = store.load(&id)? else {
+        return Ok(());
+    };
+    let _ = std::fs::remove_dir_all(data_dir.join("work").join(&record.work));
+    match record.state {
+        State::Processing | State::Uploading => store.remove(&id),
+        State::Finalizing | State::Polling => Ok(()),
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -84,13 +127,8 @@ impl Uploader<'_> {
         if !request.number.is_finite() || request.number < 0.0 {
             return Err(Error::BadNumber);
         }
-        let id = hash_hex(&[
-            self.api.base().as_str(),
-            &request.manga_id,
-            &request.group_id.to_string(),
-            &request.number.to_string(),
-        ]);
-        let _lock = self.lock(&id)?;
+        let id = upload_id(self.api.base(), request);
+        let _lock = lock(&self.data_dir, &id)?;
         self.sweep_work();
         let run = Run {
             request,
@@ -189,21 +227,6 @@ impl Uploader<'_> {
             if old {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
-        }
-    }
-
-    fn lock(&self, id: &str) -> Result<File> {
-        let dir = self.data_dir.join("locks");
-        std::fs::create_dir_all(&dir)?;
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join(format!("{id}.lock")))?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
-            Err(TryLockError::WouldBlock) => Err(Error::Busy),
-            Err(TryLockError::Error(e)) => Err(e.into()),
         }
     }
 

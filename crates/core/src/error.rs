@@ -54,6 +54,8 @@ pub enum Error {
     StillProcessing,
     #[error("upload locked by another process")]
     Busy,
+    #[error("another instance is running")]
+    AlreadyRunning,
     #[error("API address not allowed")]
     BadApiUrl,
     #[error("login denied")]
@@ -145,6 +147,9 @@ impl Error {
                 "Server masih memproses chapternya. Tunggu beberapa menit, lalu jalankan lagi."
             }
             Self::Busy => "Upload ini sedang dijalankan di jendela lain. Tunggu sampai selesai.",
+            Self::AlreadyRunning => {
+                "KomikDex sudah terbuka. Pakai jendela yang sudah ada, atau tutup dulu."
+            }
             Self::BadApiUrl => "Alamat server tidak diizinkan. Pakai alamat https.",
             Self::LoginDenied => {
                 "Permintaan masuk ditolak di browser. Ulangi kalau itu tidak sengaja."

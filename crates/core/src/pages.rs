@@ -84,7 +84,7 @@ fn is_junk(name: &str, meta: &std::fs::Metadata) -> bool {
 }
 
 /// Digit runs compare as numbers (2 before 10), everything else ignoring case.
-fn natural_cmp(a: &str, b: &str) -> Ordering {
+pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a, b);
     while let (Some(cx), Some(cy)) = (x.chars().next(), y.chars().next()) {
         let order = if cx.is_ascii_digit() && cy.is_ascii_digit() {

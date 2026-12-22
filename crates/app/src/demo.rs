@@ -623,7 +623,7 @@ impl Demo {
                     mangas,
                     tries,
                     heavy_pages,
-                    sampled: 6,
+                    sampled: 4,
                     before,
                     ..Default::default()
                 };

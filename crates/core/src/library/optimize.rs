@@ -73,6 +73,19 @@ pub(crate) enum Converted {
     Unreadable,
 }
 
+pub(super) fn saves_enough(
+    before: u64,
+    after: u64,
+    files: usize,
+    settings: &OptimizeSettings,
+) -> bool {
+    let kept = match files {
+        1 => 100 - u64::from(settings.min_saving.min(99)),
+        _ => 100,
+    };
+    after < before && after * 100 <= before * kept
+}
+
 /// Whether the website may and should get `files` for one of `before` bytes.
 /// Cutting a strip is a gain of its own, so then any saving will do.
 pub(super) fn is_worth(
@@ -81,13 +94,8 @@ pub(super) fn is_worth(
     rules: &ImageRules,
     settings: &OptimizeSettings,
 ) -> bool {
-    let kept = match files.len() {
-        1 => 100 - u64::from(settings.min_saving.min(99)),
-        _ => 100,
-    };
     let after: usize = files.iter().map(Vec::len).sum();
-    after < before
-        && after as u64 * 100 <= before as u64 * kept
+    saves_enough(before as u64, after as u64, files.len(), settings)
         && files
             .iter()
             .all(|f| f.len() as u64 <= rules.max_bytes.compressed)

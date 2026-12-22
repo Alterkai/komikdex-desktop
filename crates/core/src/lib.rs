@@ -1,3 +1,12 @@
 //! Upload engine for KomikDex Desktop. Reports progress through [`Events`] and never prints.
 
+mod error;
+mod events;
+pub mod pages;
 pub mod rules;
+mod secret;
+
+pub use error::{Error, PageFailure, Result};
+pub use events::{Event, Events, no_events};
+pub use secret::Secret;
+pub use tokio_util::sync::CancellationToken;

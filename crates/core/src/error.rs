@@ -1,0 +1,168 @@
+use std::fmt;
+
+/// One source page that could not be processed or was rejected by the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageFailure {
+    pub file: String,
+    pub reason: String,
+}
+
+type Source = Box<dyn std::error::Error + Send + Sync>;
+
+/// `Display`/`source` are for logs; [`Error::message`] is what the user reads.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("not signed in")]
+    NotSignedIn,
+    #[error("token rejected by the server")]
+    SignedOut,
+    #[error("network error")]
+    Network(#[source] Source),
+    #[error("server answered {status}: {message}")]
+    Server {
+        status: u16,
+        message: String,
+        code: Option<String>,
+        retry_after: Option<u64>,
+    },
+    #[error("unreadable server response")]
+    BadResponse(#[source] Source),
+    #[error("storage refused a page with status {0}")]
+    Storage(u16),
+    #[error("cancelled")]
+    Cancelled,
+    #[error("folder cannot be read")]
+    Folder(#[source] std::io::Error),
+    #[error("folder has no supported images")]
+    NoPages,
+    #[error("{} page(s) could not be processed", .0.len())]
+    Pages(Vec<PageFailure>),
+    #[error("chapter {0} already exists for the group")]
+    DuplicateChapter(String),
+    #[error("chapter number is not valid")]
+    BadNumber,
+    #[error("upload rules changed twice in a row")]
+    RulesChanged,
+    #[error("finalize job failed: {message}")]
+    JobFailed {
+        message: String,
+        pages: Vec<PageFailure>,
+    },
+    #[error("finalize outcome unknown")]
+    FinalizeUnknown(#[source] Source),
+    #[error("finalize job still running")]
+    StillProcessing,
+    #[error("upload locked by another process")]
+    Busy,
+    #[error("API address not allowed")]
+    BadApiUrl,
+    #[error("login denied")]
+    LoginDenied,
+    #[error("login expired")]
+    LoginExpired,
+    #[error("refused to open the verification address")]
+    UnsafeVerifyUrl,
+    #[error("token store failed")]
+    TokenStore(#[source] Source),
+    #[error("file error")]
+    Io(#[from] std::io::Error),
+    #[error("local database error")]
+    Database(#[from] rusqlite::Error),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+struct PageList<'a>(&'a [PageFailure]);
+
+impl fmt::Display for PageList<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for page in self.0 {
+            write!(f, "\n  - {}: {}", page.file, page.reason)?;
+        }
+        Ok(())
+    }
+}
+
+impl Error {
+    /// Indonesian text for the person using the app.
+    pub fn message(&self) -> String {
+        let text = match self {
+            Self::NotSignedIn => "Kamu belum masuk. Masuk dulu, lalu coba lagi.",
+            Self::SignedOut => {
+                "Sesi kamu sudah berakhir. Masuk lagi; upload yang belum selesai tetap tersimpan."
+            }
+            Self::Network(_) => {
+                "Tidak bisa terhubung ke server. Cek internet kamu, lalu coba lagi."
+            }
+            Self::Server {
+                status,
+                message,
+                retry_after,
+                ..
+            } => {
+                return match (*status, retry_after) {
+                    (429, Some(wait)) => format!("{message} Coba lagi dalam {wait} detik."),
+                    (500.., _) => {
+                        "Server sedang bermasalah. Tunggu sebentar, lalu coba lagi.".into()
+                    }
+                    _ => message.clone(),
+                };
+            }
+            Self::BadResponse(_) => {
+                "Jawaban server tidak bisa dibaca. Coba lagi nanti atau perbarui aplikasinya."
+            }
+            Self::Storage(_) => {
+                "Gagal mengirim halaman ke penyimpanan. Coba lagi; halaman yang sudah terkirim tidak diulang."
+            }
+            Self::Cancelled => "Dibatalkan. Jalankan lagi untuk melanjutkan.",
+            Self::Folder(_) => "Folder tidak bisa dibuka. Cek lagi lokasi foldernya.",
+            Self::NoPages => {
+                "Tidak ada gambar di folder ini. Pilih folder berisi file jpg, png, atau webp."
+            }
+            Self::Pages(pages) => {
+                return format!(
+                    "Ada halaman yang bermasalah. Perbaiki file ini, lalu coba lagi:{}",
+                    PageList(pages)
+                );
+            }
+            Self::DuplicateChapter(number) => {
+                return format!(
+                    "Chapter {number} dari grup ini sudah ada. Cek lagi nomor chapternya."
+                );
+            }
+            Self::BadNumber => "Nomor chapter tidak valid. Isi angka, contohnya 12 atau 12.5.",
+            Self::RulesChanged => "Aturan upload terus berubah. Tunggu sebentar, lalu coba lagi.",
+            Self::JobFailed { message, pages } => {
+                return format!(
+                    "Server gagal membuat chapternya: {message}{}\nPerbaiki kalau perlu, lalu coba lagi.",
+                    PageList(pages)
+                );
+            }
+            Self::FinalizeUnknown(_) => {
+                "Belum jelas apakah chapternya sudah dibuat. Tunggu beberapa menit, lalu jalankan lagi; chapter tidak akan dobel."
+            }
+            Self::StillProcessing => {
+                "Server masih memproses chapternya. Tunggu beberapa menit, lalu jalankan lagi."
+            }
+            Self::Busy => "Upload ini sedang dijalankan di jendela lain. Tunggu sampai selesai.",
+            Self::BadApiUrl => "Alamat server tidak diizinkan. Pakai alamat https.",
+            Self::LoginDenied => {
+                "Permintaan masuk ditolak di browser. Ulangi kalau itu tidak sengaja."
+            }
+            Self::LoginExpired => "Waktu untuk masuk sudah habis. Ulangi dari awal.",
+            Self::UnsafeVerifyUrl => {
+                "Server memberi alamat yang tidak aman, jadi tidak dibuka. Laporkan ke admin."
+            }
+            Self::TokenStore(_) => {
+                "Tidak bisa menyimpan data masuk di komputer ini. Coba masuk lagi."
+            }
+            Self::Io(_) => {
+                "Gagal membaca atau menulis file. Cek ruang disk dan izin foldernya, lalu coba lagi."
+            }
+            Self::Database(_) => {
+                "Data upload di komputer ini bermasalah. Tutup aplikasi lain, lalu coba lagi."
+            }
+        };
+        text.to_string()
+    }
+}

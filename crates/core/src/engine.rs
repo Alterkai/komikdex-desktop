@@ -34,6 +34,19 @@ pub enum Command {
     Pause,
     Resume,
     ClearFinished,
+    /// Fetches [`Snapshot::library`]; also refreshes one that is there.
+    LoadLibrary,
+    SetBackupFolder(PathBuf),
+    /// Manga ids. Copies what the backup folder does not have yet.
+    StartBackup(Vec<String>),
+    /// Manga ids. Replaces heavy pages on the website with smaller ones.
+    StartOptimize(Vec<String>),
+    /// Stops after the current page; what is done stays done.
+    StopLibraryJob,
+    /// Lists chapters of a backup that the website no longer has as drafts.
+    RestoreBackup(PathBuf),
+    /// Chapter id. Puts back the pages that an optimisation replaced.
+    RestoreImages(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -52,6 +65,7 @@ pub struct Snapshot {
     pub scanning: bool,
     /// Something the person should know that belongs to no single chapter.
     pub notice: Option<String>,
+    pub library: Library,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -169,6 +183,85 @@ pub enum QueuedState {
         /// False when trying again cannot help without a change.
         can_retry: bool,
     },
+}
+
+/// The chapters on the website that this account may back up.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Library {
+    /// False until the first answer for this account.
+    pub loaded: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// By title.
+    pub mangas: Vec<LibraryManga>,
+    /// Whether this account may replace pages.
+    pub can_optimize: bool,
+    pub backup_folder: Option<PathBuf>,
+    /// The running job, or the last one until another starts.
+    pub job: Option<LibraryJob>,
+    /// Chapters optimised from this computer, newest first.
+    pub optimized: Vec<OptimizedChapter>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryManga {
+    pub id: String,
+    pub title: String,
+    pub chapters: usize,
+    pub pages: usize,
+    /// Chapters the backup folder holds in their present version.
+    pub backed_up: usize,
+    /// Pages that may shrink, without those already found not worth it.
+    pub heavy_pages: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryJobKind {
+    Backup,
+    Optimize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryJob {
+    pub kind: LibraryJobKind,
+    pub state: LibraryJobState,
+    pub chapters_done: usize,
+    pub chapters_total: usize,
+    /// Such as "Judul Manga · Chapter 12".
+    pub current: String,
+    pub pages_done: usize,
+    pub pages_total: usize,
+    /// Backup: bytes copied. Optimise: bytes saved.
+    pub bytes: u64,
+    pub failures: Vec<LibraryFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LibraryJobState {
+    Running,
+    /// Goes on by itself; the text says what it waits for.
+    Waiting(String),
+    Finished,
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryFailure {
+    pub chapter: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptimizedChapter {
+    pub id: String,
+    pub manga: String,
+    pub number: String,
+    pub pages: usize,
+    pub saved: u64,
+    /// Until when (Unix seconds) the old pages can be put back.
+    pub restorable_until: u64,
+    /// The old pages are being put back.
+    pub restoring: bool,
 }
 
 /// Called from any thread with the newest state, at most about 20 times a second.

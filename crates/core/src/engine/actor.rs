@@ -319,6 +319,14 @@ impl Actor {
             Command::Pause => self.pause(),
             Command::Resume => self.resume(),
             Command::ClearFinished => self.queue.retain(|q| !matches!(q.state, ItemState::Done)),
+            // Library commands arrive with the library itself.
+            Command::LoadLibrary
+            | Command::SetBackupFolder(_)
+            | Command::StartBackup(_)
+            | Command::StartOptimize(_)
+            | Command::StopLibraryJob
+            | Command::RestoreBackup(_)
+            | Command::RestoreImages(_) => {}
         }
     }
 
@@ -905,6 +913,7 @@ impl Actor {
             search: self.search.clone(),
             scanning: self.scanning > 0,
             notice,
+            library: Default::default(),
         }
     }
 

@@ -404,6 +404,13 @@ impl Demo {
             Command::Pause => snapshot.paused = true,
             Command::Resume => snapshot.paused = false,
             Command::ClearFinished => snapshot.queue.retain(|c| c.state != QueuedState::Done),
+            Command::LoadLibrary
+            | Command::SetBackupFolder(_)
+            | Command::StartBackup(_)
+            | Command::StartOptimize(_)
+            | Command::StopLibraryJob
+            | Command::RestoreBackup(_)
+            | Command::RestoreImages(_) => {}
         }
     }
 }

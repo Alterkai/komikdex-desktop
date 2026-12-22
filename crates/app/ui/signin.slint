@@ -49,6 +49,7 @@ export component SignInScreen inherits Rectangle {
                 kind: ButtonKind.primary;
                 height: 46px;
                 font-size: 16px;
+                enabled: !State.outdated;
                 clicked => { Actions.sign-in(); }
                 init => { self.take-focus(); }
             }

@@ -8,7 +8,8 @@ use komikdex_core::PageFailure;
 use komikdex_core::engine::{
     Account, ChapterId, Command, Draft, Engine, Estimate, GroupRef, Library, LibraryFailure,
     LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
-    OptimizeSettings, OptimizedChapter, Problem, Queued, QueuedState, Sample, SampleSide, Snapshot,
+    OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Sample, SampleSide,
+    Snapshot,
 };
 
 const TICK: Duration = Duration::from_millis(120);
@@ -353,7 +354,22 @@ pub fn scene(name: &str) -> Snapshot {
                 .map(|n| draft(n, "Dungeon Meshi", &n.to_string(), 20))
                 .collect();
         }
+        "outdated" => {
+            snapshot.drafts = sample_drafts();
+            snapshot.queue = sample_queue();
+            snapshot.queue.retain(|c| c.state == QueuedState::Done);
+            snapshot.queue.extend([
+                queued(31, "Blue Lock", "150", QueuedState::Waiting),
+                queued(32, "Blue Lock", "151", QueuedState::Waiting),
+            ]);
+        }
+        "signin-outdated" => snapshot.account = Account::SignedOut { reason: None },
         _ => {}
+    }
+    if name.contains("outdated") {
+        snapshot.outdated = Some(Outdated {
+            min_version: Some("1.2.0".into()),
+        });
     }
     if name.starts_with("backup") || name.starts_with("slim") || name == "drafts-many" {
         snapshot.library = library_scene(name);
@@ -636,6 +652,7 @@ impl Demo {
             }
             Command::RestoreBackup(_) => {}
             Command::RestoreImages(id) => snapshot.library.optimized.retain(|c| c.id != id),
+            Command::CheckVersion => snapshot.outdated = None,
         }
     }
 }

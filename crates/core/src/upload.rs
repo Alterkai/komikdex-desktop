@@ -257,17 +257,20 @@ impl Uploader<'_> {
     }
 
     /// Like [`Self::chapter_exists`], giving a job that is still publishing a moment.
-    async fn chapter_appears(&self, request: &UploadRequest) -> bool {
+    async fn chapter_appears(&self, request: &UploadRequest) -> Result<bool> {
         for check in 0..EXISTENCE_CHECKS {
             if check > 0 {
                 sleep(self.api.timing().job_poll).await;
             }
-            // Unreachable counts as not seen; the state on disk stays for later.
-            if self.chapter_exists(request).await.unwrap_or(false) {
-                return true;
+            match self.chapter_exists(request).await {
+                Ok(true) => return Ok(true),
+                // Nothing can be learnt until the app is updated.
+                Err(error @ Error::Outdated { .. }) => return Err(error),
+                // Unreachable counts as not seen; the state on disk stays for later.
+                Ok(false) | Err(_) => {}
             }
         }
-        false
+        Ok(false)
     }
 
     fn discard(&self, run: &Run<'_>, record: &Record) -> Result<()> {
@@ -466,7 +469,8 @@ impl Uploader<'_> {
                     status: 400..500, ..
                 }
                 | Error::SignedOut
-                | Error::NotSignedIn => {
+                | Error::NotSignedIn
+                | Error::Outdated { .. } => {
                     if !unknown {
                         run.store.set_state(&run.id, State::Uploading, None)?;
                     }
@@ -474,7 +478,7 @@ impl Uploader<'_> {
                 }
                 _ => {
                     unknown = true;
-                    if self.chapter_appears(request).await {
+                    if self.chapter_appears(request).await? {
                         return self.discard(run, record);
                     }
                     if resent {
@@ -489,11 +493,11 @@ impl Uploader<'_> {
 
         match self.wait_for_job(request, &job_id).await? {
             Waited::Done => self.discard(run, record),
-            // A job from a lost request may have created the chapter first.
-            Waited::Failed(_) if unknown && self.chapter_appears(request).await => {
-                self.discard(run, record)
-            }
             Waited::Failed(job) => {
+                // A job from a lost request may have created the chapter first.
+                if unknown && self.chapter_appears(request).await? {
+                    return self.discard(run, record);
+                }
                 run.store.reset_uploads(&run.id)?;
                 Err(job_failed(&job, &pages))
             }

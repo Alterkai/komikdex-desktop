@@ -68,3 +68,31 @@ fn a_plain_http_server_is_refused() {
     assert!(!out.status.success());
     assert!(text(&out.stderr).contains("https"));
 }
+
+/// Answers every request as to a version that is no longer supported.
+fn too_old_server() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let body = r#"{"status":426,"message":"x","code":"APP_OUTDATED","minVersion":"9.0.0"}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 426 Upgrade Required\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
+}
+
+#[test]
+fn an_old_version_is_told_to_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = kdx(dir.path(), &["--api", &too_old_server(), "cari", "judul"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("Pasang versi terbaru"));
+}

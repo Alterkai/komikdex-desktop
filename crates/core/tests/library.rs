@@ -1010,3 +1010,64 @@ fn an_estimate_covers_every_heavy_page_and_changes_nothing() {
     let s = bench.wait(settled);
     assert_eq!(s.library.estimate.sampled, 0);
 }
+
+fn refused(s: &Snapshot) -> bool {
+    s.outdated.is_some()
+}
+
+#[test]
+fn an_old_version_stops_a_library_job_without_failures() {
+    let bench = Bench::new(two_chapters);
+    bench.set(|w| w.outdated_from = Some(("/desktop/library/chapters", 2)));
+    let s = bench.after(Command::StartBackup(vec!["m1".into()]), |s| {
+        refused(s) && over(s)
+    });
+    assert_eq!(job(&s).state, LibraryJobState::Stopped);
+    assert_eq!(job(&s).failures, []);
+    assert!(matches!(s.account, Account::SignedIn { .. }));
+    let asked = bench.set(|w| w.requests.len());
+    // Nothing starts and nothing is asked.
+    bench.send(Command::StartBackup(vec!["m1".into()]));
+    bench.send(Command::StartOptimize(vec!["m1".into()]));
+    bench.send(Command::LoadLibrary);
+    bench.send(Command::RestoreImages("m1-1".into()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(bench.set(|w| w.requests.len()), asked);
+
+    bench.set(|w| w.outdated = false);
+    bench.after(Command::CheckVersion, |s| {
+        s.outdated.is_none() && settled(s)
+    });
+    assert_eq!(bench.backup().state, LibraryJobState::Finished);
+    assert_eq!(bench.wait(settled).library.mangas[0].backed_up, 2);
+}
+
+#[test]
+fn a_refused_replacement_leaves_the_page_as_it_was() {
+    let bench = Bench::new(two_chapters);
+    let pages = bench.set(|w| w.page_bytes("m1-1"));
+    // The addresses are given out, the replacement itself is refused.
+    bench.set(|w| w.outdated_from = Some(("/desktop/library/chapters/m1-1/replacements", 2)));
+    let s = bench.after(Command::StartOptimize(vec!["m1".into()]), |s| {
+        refused(s) && over(s)
+    });
+    assert_eq!(job(&s).failures, []);
+    assert!(s.library.optimized.is_empty(), "{:?}", s.library.optimized);
+    assert_eq!(bench.set(|w| w.page_bytes("m1-1")), pages);
+}
+
+#[test]
+fn a_library_that_cannot_be_loaded_says_why() {
+    let mut bench = Bench::new(two_chapters);
+    bench.engine = None;
+    bench.seen = Seen::default();
+    bench.set(|w| w.outdated = true);
+    bench.start();
+    bench.wait(|s| refused(s) && matches!(s.account, Account::SignedIn { .. }));
+    let s = bench.after(Command::LoadLibrary, |s| s.library.error.is_some());
+    assert!(!s.library.loaded && !s.library.busy);
+
+    bench.set(|w| w.outdated = false);
+    let s = bench.after(Command::CheckVersion, settled);
+    assert_eq!(s.library.error, None);
+}

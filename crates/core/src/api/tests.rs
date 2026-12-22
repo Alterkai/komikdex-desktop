@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 use serde_json::{Value, json};
 use wiremock::matchers::{header, method, path};
@@ -207,4 +209,85 @@ fn an_account_without_a_username_can_sign_in() {
         panic!("not approved");
     };
     assert_eq!(user.label(), "akunmu");
+}
+
+fn too_old(extra: Value) -> ResponseTemplate {
+    let mut body = json!({
+        "status": 426, "message": "Perbarui aplikasinya.", "data": null, "timestamp": "now",
+        "code": "APP_OUTDATED"
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    ResponseTemplate::new(426).set_body_json(body)
+}
+
+#[tokio::test]
+async fn a_refused_version_is_reported_once_and_nothing_more_is_sent() {
+    for (extra, wanted) in [
+        (json!({"minVersion": "1.2.0"}), Some("1.2.0")),
+        (json!({}), None),
+        (json!({"minVersion": null}), None),
+        // Unexpected shapes must not hide that the version was refused.
+        (json!({"minVersion": 2}), None),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path("/groups/mine"))
+            .respond_with(too_old(extra))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let told = Arc::new(AtomicUsize::new(0));
+        let count = told.clone();
+        let api = client(&server).with_outdated_hook(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        for _ in 0..2 {
+            let error = api.groups().await.unwrap_err();
+            assert!(
+                matches!(&error, Error::Outdated { min_version } if min_version.as_deref() == wanted),
+                "{error:?}"
+            );
+            assert!(!is_transient(&error));
+            assert!(error.message().contains("tidak didukung"));
+        }
+        // Nothing else reaches the server until asked to try again.
+        assert!(matches!(api.me().await, Err(Error::Outdated { .. })));
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+        assert_eq!(api.outdated().unwrap().min_version.as_deref(), wanted);
+        api.forget_outdated();
+        assert!(api.outdated().is_none());
+        assert!(matches!(api.groups().await, Err(Error::Outdated { .. })));
+    }
+}
+
+#[tokio::test]
+async fn a_426_without_the_code_is_an_ordinary_server_error() {
+    let server = MockServer::start().await;
+    Mock::given(path("/groups/mine"))
+        .respond_with(fail(426, "Upgrade Required"))
+        .mount(&server)
+        .await;
+    let api = client(&server);
+    let error = api.groups().await.unwrap_err();
+    assert!(
+        matches!(error, Error::Server { status: 426, .. }),
+        "{error:?}"
+    );
+    assert!(api.outdated().is_none());
+}
+
+#[tokio::test]
+async fn a_refused_replacement_says_the_version_is_too_old() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(too_old(json!({"minVersion": "1.2.0"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let api = client(&server);
+    for _ in 0..2 {
+        let error = api.replace_pages("c1", &[]).await.unwrap_err();
+        assert!(matches!(error, Error::Outdated { .. }), "{error:?}");
+    }
 }

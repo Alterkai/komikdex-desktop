@@ -247,13 +247,14 @@ export component AnalysisDialog inherits Dialog {
                 }
                 if !State.opt-auto: Button {
                     text: "Lihat hasilnya";
-                    enabled: State.preview-asked && !State.preview-busy && !State.preview-current;
+                    enabled: State.preview-asked && !State.preview-busy && !State.preview-current
+                        && !State.outdated;
                     clicked => { Actions.preview-settings(false); }
                 }
                 Button {
                     text: "Halaman lain";
                     label: "Lihat contoh di halaman lain";
-                    enabled: State.preview-asked && !State.preview-busy;
+                    enabled: State.preview-asked && !State.preview-busy && !State.outdated;
                     clicked => { Actions.preview-settings(true); }
                 }
             }

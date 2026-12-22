@@ -75,6 +75,14 @@ pub struct World {
     pub approved: bool,
     pub device_name: String,
     pub logouts: usize,
+    /// This version is too old: everything but storage and signing out answers 426.
+    pub outdated: bool,
+    /// Turns `outdated` on at the n-th request (from 1) whose path starts so.
+    pub outdated_from: Option<(&'static str, usize)>,
+    /// `minVersion` of a 426 answer.
+    pub min_version: Option<&'static str>,
+    /// Paths of the API requests, in order.
+    pub requests: Vec<String>,
     jobs: Vec<Job>,
     /// The library routes; see `library.rs`.
     pub library: LibraryWorld,
@@ -412,6 +420,37 @@ async fn outage(State(world): State<Shared>, request: Request, next: Next) -> Re
     next.run(request).await
 }
 
+async fn version_gate(State(world): State<Shared>, request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_string();
+    if !path.starts_with("/storage/") && path != "/desktop/logout" {
+        let mut world = world.lock().unwrap();
+        world.requests.push(path.clone());
+        if let Some((start, nth)) = world.outdated_from
+            && path.starts_with(start)
+            && world
+                .requests
+                .iter()
+                .filter(|p| p.starts_with(start))
+                .count()
+                == nth
+        {
+            world.outdated = true;
+            world.outdated_from = None;
+        }
+        if world.outdated {
+            let mut body = json!({
+                "status": 426, "message": "Aplikasi perlu diperbarui.",
+                "data": null, "timestamp": "", "code": "APP_OUTDATED",
+            });
+            if let Some(version) = world.min_version {
+                body["minVersion"] = json!(version);
+            }
+            return (StatusCode::UPGRADE_REQUIRED, axum::Json(body)).into_response();
+        }
+    }
+    next.run(request).await
+}
+
 pub async fn serve() -> (Shared, String) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -419,6 +458,7 @@ pub async fn serve() -> (Shared, String) {
     {
         let mut world = world.lock().unwrap();
         world.base = base.clone();
+        world.min_version = Some("1.2.0");
         world.manga = vec![("m1".into(), "Judul Manga".into(), Value::Null)];
         world.groups = vec![(5, "Grup Lima".into())];
     }
@@ -436,6 +476,7 @@ pub async fn serve() -> (Shared, String) {
         .route("/desktop/login/start", post(login_start))
         .route("/desktop/login/poll", post(login_poll))
         .merge(library::routes())
+        .layer(middleware::from_fn_with_state(world.clone(), version_gate))
         .layer(middleware::from_fn_with_state(world.clone(), outage))
         .with_state(world.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

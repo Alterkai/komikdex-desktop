@@ -21,8 +21,8 @@ use crate::engine::publish::Publisher;
 use crate::engine::queue::{Running, is_offline};
 use crate::engine::scan::{self, Scanned};
 use crate::engine::{
-    Account, ChapterId, Command, Config, Delays, GroupRef, MangaRef, OpenBrowser, Problem, Search,
-    Snapshot,
+    Account, ChapterId, Command, Config, Delays, GroupRef, MangaRef, OpenBrowser, Outdated,
+    Problem, Search, Snapshot,
 };
 use crate::error::{Error, Result};
 use crate::events::Event;
@@ -48,6 +48,8 @@ pub(super) enum Msg {
     Uploaded(u64, Result<()>),
     Reconnect(u64),
     Library(library::Msg),
+    /// The server refused this version.
+    Outdated,
 }
 
 /// The small things that survive a restart.
@@ -91,6 +93,8 @@ pub(super) struct Actor {
     /// The session whose account is being checked right now.
     checking: Option<u64>,
     offline_start: bool,
+    /// Set while the server refuses this version; not kept on disk.
+    pub outdated: Option<Outdated>,
 
     pub drafts: Vec<DraftItem>,
     pub queue: Vec<QueueItem>,
@@ -132,7 +136,14 @@ impl Actor {
         publisher: Publisher,
         lock: File,
     ) -> Result<Self> {
-        let api = Arc::new(Api::new(&config.api_base, None)?.with_timing(config.delays.api));
+        let refused = tx.clone();
+        let api = Api::new(&config.api_base, None)?
+            .with_timing(config.delays.api)
+            // Arrives before the answer of the request that found out.
+            .with_outdated_hook(move || {
+                let _ = refused.send(Msg::Outdated);
+            });
+        let api = Arc::new(api);
         let (db, damaged) = Db::open(&config.data_dir)?;
         let saved = db.load()?;
         let meta: Meta = serde_json::from_str(&saved.meta).unwrap_or_default();
@@ -188,6 +199,7 @@ impl Actor {
             planned_check: 0,
             checking: None,
             offline_start: false,
+            outdated: None,
             drafts,
             queue,
             next_id,
@@ -294,6 +306,40 @@ impl Actor {
                     self.reconnect = None;
                 }
             }
+            Msg::Outdated => self.hold_for_update(),
+        }
+    }
+
+    /// Stops all work the way closing the app does, so that nothing is lost.
+    fn hold_for_update(&mut self) {
+        // Gone again if "check again" overtook the message.
+        let Some(outdated) = self.api.outdated() else {
+            return;
+        };
+        self.outdated = Some(outdated);
+        self.stop_running(crate::engine::queue::Stop::Keep);
+        self.stop_library_job();
+        self.reconnect = None;
+        self.lost_connection = false;
+        self.offline_start = false;
+        self.planned_check += 1;
+    }
+
+    fn check_version(&mut self) {
+        if self.outdated.take().is_none() {
+            return;
+        }
+        self.api.forget_outdated();
+        self.library.clear_error();
+        if self.signed_in() {
+            // The queue waits until the answer is there.
+            self.groups_pending = true;
+            self.check_me();
+        } else {
+            // Nothing to resume, but the banner must not go away for good
+            // while the server still refuses.
+            let api = self.api.clone();
+            tokio::spawn(async move { api.search_manga("", 1).await });
         }
     }
 
@@ -347,6 +393,7 @@ impl Actor {
             Command::StopLibraryJob => self.stop_library_job(),
             Command::RestoreBackup(folder) => self.restore_backup(folder),
             Command::RestoreImages(chapter) => self.restore_images(chapter),
+            Command::CheckVersion => self.check_version(),
         }
     }
 
@@ -394,16 +441,22 @@ impl Actor {
             Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
                 self.end_session(Some(error.message()));
             }
+            // Too old says nothing about the sign-in.
+            Err(Error::Outdated { .. }) => self.assume_signed_in(),
             // Offline is not signed out.
             Err(_) => {
-                let name = self.name.clone().unwrap_or_else(|| "akunmu".into());
-                self.account = Account::SignedIn { name };
+                self.assume_signed_in();
                 self.offline_start = true;
-                self.groups_pending = false;
-                self.default_groups();
                 self.check_later();
             }
         }
+    }
+
+    fn assume_signed_in(&mut self) {
+        let name = self.name.clone().unwrap_or_else(|| "akunmu".into());
+        self.account = Account::SignedIn { name };
+        self.groups_pending = false;
+        self.default_groups();
     }
 
     fn check_later(&mut self) {
@@ -472,6 +525,7 @@ impl Actor {
             Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
                 self.end_session(Some(error.message()));
             }
+            Err(Error::Outdated { .. }) => {}
             Err(_) => self.check_later(),
         }
     }
@@ -503,7 +557,7 @@ impl Actor {
     }
 
     fn sign_in(&mut self) {
-        if !matches!(self.account, Account::SignedOut { .. }) {
+        if !matches!(self.account, Account::SignedOut { .. }) || self.outdated.is_some() {
             return;
         }
         self.session += 1;
@@ -547,7 +601,9 @@ impl Actor {
         match result {
             Ok(user) => self.welcome(&user),
             Err(error) => {
-                let reason = (!matches!(error, Error::Cancelled)).then(|| error.message());
+                // The window has its own words for an old version.
+                let silent = matches!(error, Error::Cancelled | Error::Outdated { .. });
+                let reason = (!silent).then(|| error.message());
                 self.account = Account::SignedOut { reason };
             }
         }
@@ -969,6 +1025,7 @@ impl Actor {
             scanning: self.scanning > 0,
             notice,
             library: self.library_view(),
+            outdated: self.outdated.clone(),
         }
     }
 

@@ -63,6 +63,7 @@ component QueueRow inherits VerticalLayout {
         if root.item.can-retry: Button {
             text: "Coba lagi";
             label: "Coba lagi " + root.item.heading;
+            enabled: !State.outdated;
             clicked => { Actions.retry(root.item.key); }
             focused => { root.focused(); }
         }

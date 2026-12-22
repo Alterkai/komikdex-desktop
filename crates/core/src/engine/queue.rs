@@ -81,6 +81,7 @@ impl Actor {
     pub fn pump(&mut self) {
         let held = self.running.is_some()
             || self.stopping
+            || self.outdated.is_some()
             || self.paused
             || self.reconnect.is_some()
             || self.groups_pending
@@ -196,7 +197,7 @@ impl Actor {
                 self.refresh_chapters(&running.request.manga_id);
                 ItemState::Done
             }
-            Err(Error::Cancelled) => ItemState::Waiting,
+            Err(Error::Cancelled | Error::Outdated { .. }) => ItemState::Waiting,
             Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
                 // Unless the person has signed out themselves in the meantime.
                 if running.stop.is_none() {

@@ -73,6 +73,10 @@ pub(super) struct LibraryState {
 }
 
 impl LibraryState {
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
     pub fn open(data_dir: &Path) -> Result<Self> {
         let store = LibraryStore::open(data_dir)?;
         let folder = store.backup_folder()?;
@@ -274,7 +278,7 @@ impl Actor {
 
     /// One job at a time; returns what it needs, unless it may not start.
     fn new_job(&mut self, kind: LibraryJobKind) -> Option<(u64, Job)> {
-        if !self.signed_in() || self.library_busy() {
+        if !self.signed_in() || self.outdated.is_some() || self.library_busy() {
             return None;
         }
         self.library.jobs += 1;
@@ -576,7 +580,7 @@ impl Actor {
                 Err(_) => LibraryJobState::Stopped,
             };
             if let Err(error) = &result
-                && !matches!(error, Error::Cancelled)
+                && !matches!(error, Error::Cancelled | Error::Outdated { .. })
             {
                 let message = match error {
                     // Only the first request of a job can find no such route.
@@ -593,7 +597,7 @@ impl Actor {
                 });
             }
         }
-        if !self.stopping {
+        if !self.stopping && self.outdated.is_none() {
             self.read_backup_folder();
             self.load_library();
         }
@@ -603,6 +607,9 @@ impl Actor {
     pub fn restore_backup(&mut self, folder: PathBuf) {
         if !self.signed_in() {
             self.notice = Some("Masuk dulu, lalu pulihkan cadangannya.".into());
+            return;
+        }
+        if self.outdated.is_some() {
             return;
         }
         self.scanning += 1;
@@ -643,6 +650,7 @@ impl Actor {
                 Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
                     self.end_session(Some(error.message()));
                 }
+                Err(Error::Outdated { .. }) => {}
                 Err(error) => self.notice = Some(error.message()),
             }
         }
@@ -671,7 +679,10 @@ impl Actor {
     }
 
     pub fn restore_images(&mut self, chapter: String) {
-        if !self.signed_in() || !self.library.restoring.insert(chapter.clone()) {
+        if !self.signed_in()
+            || self.outdated.is_some()
+            || !self.library.restoring.insert(chapter.clone())
+        {
             return;
         }
         let entries = self.library.store.replaced_entries(&chapter);
@@ -710,6 +721,7 @@ impl Actor {
                         Error::SignedOut | Error::NotSignedIn => {
                             self.end_session(Some(error.message()));
                         }
+                        Error::Outdated { .. } => {}
                         _ => self.library.error = Some(load_error(&error)),
                     }
                 }
@@ -775,6 +787,8 @@ impl Actor {
                     Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
                         self.end_session(Some(error.message()));
                     }
+                    // The list that is there stays; the window says why it is old.
+                    Err(Error::Outdated { .. }) if self.library.data.is_some() => {}
                     Err(error) => self.library.error = Some(load_error(&error)),
                 }
             }

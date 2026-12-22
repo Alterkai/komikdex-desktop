@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use url::{Host, Url};
 
+use crate::engine::Outdated;
 use crate::error::{Error, Result};
 use crate::rules::ImageRules;
 use crate::secret::Secret;
@@ -245,15 +246,22 @@ struct ErrorBody {
     message: Option<String>,
     code: Option<String>,
     retry_after: Option<u64>,
+    /// Any shape, so that an unexpected one does not hide the code beside it.
+    #[serde(default)]
+    min_version: serde_json::Value,
 }
 
-#[derive(Debug)]
+type Hook = Box<dyn Fn() + Send + Sync>;
+
 pub struct Api {
     base: Url,
     http: reqwest::Client,
     storage: reqwest::Client,
     token: Arc<RwLock<Option<Secret>>>,
     timing: Timing,
+    /// Set once the server refused this version; nothing is sent while it is.
+    outdated: RwLock<Option<Outdated>>,
+    on_outdated: Option<Hook>,
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -310,6 +318,8 @@ impl Api {
                 .map_err(network)?,
             token: Arc::new(RwLock::new(token)),
             timing: Timing::default(),
+            outdated: RwLock::default(),
+            on_outdated: None,
             base,
         })
     }
@@ -317,6 +327,63 @@ impl Api {
     pub fn with_timing(mut self, timing: Timing) -> Self {
         self.timing = timing;
         self
+    }
+
+    /// Called when the server first refuses this version, before the request
+    /// that found out returns.
+    pub fn with_outdated_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_outdated = Some(Box::new(hook));
+        self
+    }
+
+    /// What the server said, if it refused this version.
+    pub fn outdated(&self) -> Option<Outdated> {
+        self.outdated
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Lets requests through again: the server's limit may have been lowered.
+    pub fn forget_outdated(&self) {
+        *self.outdated.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Fails without sending once the server has refused this version.
+    fn check_version(&self) -> Result<()> {
+        match self.outdated() {
+            Some(Outdated { min_version }) => Err(Error::Outdated { min_version }),
+            None => Ok(()),
+        }
+    }
+
+    /// The error for an answer that was not a success.
+    fn refusal(&self, status: u16, body: ErrorBody, header_wait: Option<u64>) -> Error {
+        if status == StatusCode::UPGRADE_REQUIRED.as_u16()
+            && body.code.as_deref() == Some("APP_OUTDATED")
+        {
+            let min_version = body.min_version.as_str().map(str::to_string);
+            let first = self
+                .outdated
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(Outdated {
+                    min_version: min_version.clone(),
+                })
+                .is_none();
+            if first && let Some(hook) = &self.on_outdated {
+                hook();
+            }
+            return Error::Outdated { min_version };
+        }
+        Error::Server {
+            status,
+            message: body
+                .message
+                .unwrap_or_else(|| format!("Situs menolak permintaan ({status}).")),
+            code: body.code,
+            retry_after: body.retry_after.or(header_wait),
+        }
     }
 
     pub fn timing(&self) -> Timing {
@@ -504,6 +571,7 @@ impl Api {
         body: Option<&serde_json::Value>,
         auth: bool,
     ) -> Result<T> {
+        self.check_version()?;
         let mut request = self.http.request(method, url).timeout(self.timing.request);
         if auth {
             let token = self.token().ok_or(Error::NotSignedIn)?;
@@ -532,14 +600,15 @@ impl Api {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse().ok());
         let body: ErrorBody = response.json().await.unwrap_or_default();
-        Err(Error::Server {
-            status: status.as_u16(),
-            message: body
-                .message
-                .unwrap_or_else(|| format!("Situs menolak permintaan ({}).", status.as_u16())),
-            code: body.code,
-            retry_after: body.retry_after.or(header_wait),
-        })
+        Err(self.refusal(status.as_u16(), body, header_wait))
+    }
+}
+
+impl std::fmt::Debug for Api {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Api")
+            .field("base", &self.base.as_str())
+            .finish_non_exhaustive()
     }
 }
 

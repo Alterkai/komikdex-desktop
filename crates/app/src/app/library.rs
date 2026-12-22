@@ -59,13 +59,14 @@ impl Controller {
         state.set_library_error(lib.error.clone().unwrap_or_default().into());
 
         let busy = job_running(snapshot);
+        let outdated = snapshot.outdated.is_some();
         state.set_job_running(busy);
         let job = lib.job.as_ref();
         let of = |kind| job.filter(move |job| job.kind == kind);
         let panel = |kind, page: i32| {
             let at = library::index(page);
             of(kind).map_or_else(JobView::default, |job| {
-                let can_retry = !choices.last[at].is_empty();
+                let can_retry = !outdated && !choices.last[at].is_empty();
                 library::job_view(job, choices.failures_open[at], can_retry)
             })
         };
@@ -104,7 +105,7 @@ impl Controller {
         state.set_backup_all(backup.all);
         state.set_backup_empty(backup.empty.into());
         state.set_backup_button(backup.button.into());
-        state.set_backup_ready(!busy && !backup.start.is_empty());
+        state.set_backup_ready(!busy && !outdated && !backup.start.is_empty());
         state.set_backup_hint(match of(LibraryJobKind::Optimize) {
             Some(_) if busy => "Tunggu sampai optimasi selesai.".into(),
             _ => backup.hint.into(),
@@ -119,7 +120,7 @@ impl Controller {
         state.set_slim_light(slim.light.into());
         state.set_slim_stronger(slim.stronger && !busy);
         state.set_slim_button(slim.button.into());
-        state.set_slim_ready(!busy && !slim.start.is_empty());
+        state.set_slim_ready(!busy && !outdated && !slim.start.is_empty());
         state.set_slim_hint(match of(LibraryJobKind::Backup) {
             Some(_) if busy => "Tunggu sampai cadangan selesai disimpan.".into(),
             _ => slim.hint.into(),
@@ -175,7 +176,7 @@ impl Controller {
         } else {
             !lib.preview.busy && (current || error.is_some())
         };
-        state.set_optimize_ready(looked && !busy && !local.preview_from.is_empty());
+        state.set_optimize_ready(looked && !busy && !outdated && !local.preview_from.is_empty());
         state.set_optimize_button(match preset {
             Some(preset) => format!("Optimalkan dengan {}", library::PRESETS[preset].0).into(),
             None => "Optimalkan dengan pengaturan ini".into(),
@@ -184,7 +185,10 @@ impl Controller {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        let recent = library::recent(&lib.optimized, now);
+        let mut recent = library::recent(&lib.optimized, now);
+        for row in &mut recent {
+            row.can_restore &= !outdated;
+        }
         state.set_recent_count(recent.len() as i32);
         sync::sync(&*self.recent, recent, |row| &row.key);
     }

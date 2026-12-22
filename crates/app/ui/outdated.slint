@@ -1,0 +1,39 @@
+import { Theme } from "theme.slint";
+import { State, Actions } from "state.slint";
+import { Button, Label } from "components.slint";
+
+// Above every page while the website refuses this version. It covers nothing, so
+// what is there can still be read.
+export component OutdatedBanner inherits Rectangle {
+    background: Theme.warning-tint;
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Label {
+                text: "Aplikasinya perlu diperbarui";
+                color: Theme.warning;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Label {
+                text: State.outdated-detail;
+                color: Theme.warning;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Cek lagi";
+                clicked => { Actions.check-version(); }
+            }
+            // A download button goes here once there is a download page.
+        }
+    }
+}

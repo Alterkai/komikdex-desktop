@@ -276,7 +276,7 @@ export component DraftsPane inherits VerticalLayout {
         Button {
             height: 40px;
             kind: ButtonKind.primary;
-            enabled: State.start-count > 0;
+            enabled: State.start-count > 0 && !State.outdated;
             text: State.start-count > 0 ? "Unggah " + State.start-count + " chapter" : "Unggah";
             clicked => { Actions.start(); }
         }

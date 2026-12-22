@@ -140,6 +140,7 @@ impl From<Error> for Failed {
                 Error::Cancelled
                     | Error::SignedOut
                     | Error::NotSignedIn
+                    | Error::Outdated { .. }
                     | Error::Database(_)
                     | Error::Server { status: 403, .. }
             );

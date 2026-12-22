@@ -63,6 +63,8 @@ pub enum Command {
     RestoreBackup(PathBuf),
     /// Chapter id. Puts back the pages that an optimisation replaced.
     RestoreImages(String),
+    /// Leaves [`Snapshot::outdated`] and asks the server once more.
+    CheckVersion,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -82,6 +84,15 @@ pub struct Snapshot {
     /// Something the person should know that belongs to no single chapter.
     pub notice: Option<String>,
     pub library: Library,
+    /// The server no longer accepts this version: nothing is sent to it, and
+    /// what was running waits.
+    pub outdated: Option<Outdated>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Outdated {
+    /// The oldest version the server accepts, when it says.
+    pub min_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

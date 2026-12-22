@@ -185,6 +185,7 @@ impl Controller {
 
             let busy =
                 !local.snapshot.paused
+                    && local.snapshot.outdated.is_none()
                     && local.snapshot.queue.iter().any(|c| {
                         !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. })
                     });
@@ -253,6 +254,9 @@ impl Controller {
             .as_ref()
             .filter(|&notice| local.dismissed_notice.as_ref() != Some(notice));
         state.set_notice(notice.cloned().unwrap_or_default().into());
+        state.set_outdated(snapshot.outdated.is_some());
+        let detail = snapshot.outdated.as_ref().map(view::outdated_detail);
+        state.set_outdated_detail(detail.unwrap_or_default().into());
 
         // A field whose chapter is gone cannot report losing the keyboard.
         if local.editing.as_deref().is_some_and(|field| {
@@ -278,20 +282,22 @@ impl Controller {
         state.set_queue_count(rows.len() as i32);
         sync::sync(&*self.queue, rows, |row| &row.key);
         let (_, left) = view::work(&snapshot.queue);
-        state.set_overall(
-            view::overall(
+        let overall = match snapshot.outdated {
+            Some(_) => view::held(&snapshot.queue),
+            None => view::overall(
                 &snapshot.queue,
                 snapshot.paused,
                 local.estimator.remaining(left),
-            )
-            .into(),
-        );
+            ),
+        };
+        state.set_overall(overall.into());
         state.set_paused(snapshot.paused);
         state.set_can_pause(
-            snapshot
-                .queue
-                .iter()
-                .any(|c| !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. })),
+            snapshot.outdated.is_none()
+                && snapshot
+                    .queue
+                    .iter()
+                    .any(|c| !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. })),
         );
         state.set_has_finished(snapshot.queue.iter().any(|c| c.state == QueuedState::Done));
         self.refresh_library(local);
@@ -605,6 +611,7 @@ impl Controller {
         }
 
         on!(on_sign_in, |this| this.send(Command::SignIn));
+        on!(on_check_version, |this| this.send(Command::CheckVersion));
         on!(on_cancel_sign_in, |this| this.send(Command::CancelSignIn));
         on!(on_open_browser, |this| this.open_browser());
         on!(on_add_folder, |this| this.add_folder());

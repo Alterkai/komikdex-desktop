@@ -31,7 +31,8 @@ cargo run -p komikdex-desktop --features demo -- --demo both     # imitated engi
 cargo run -p komikdex-desktop --features demo -- --shot drafts out.png [--light] [--size 860x560]
 ```
 
-Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `both`, `many`;
+Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `both`, `many`,
+`outdated`, `signin-outdated`, `backup-outdated`, `slim-outdated`;
 `--shot` also has `search`, `drop`, `menu`, `problems`, `about` and `signout`. The library pages:
 `backup-empty`, `backup-list`, `backup-running`, `backup-done`, `slim-list`, `slim-running`,
 `slim-recent`, `slim-analysing`, `slim-analysis` and `slim-manual`.

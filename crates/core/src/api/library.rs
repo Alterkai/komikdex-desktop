@@ -139,6 +139,7 @@ impl Api {
             errors: Vec<BadPage>,
         }
         let url = self.url(&["desktop", "library", "chapters", chapter, "replacements"]);
+        self.check_version()?;
         let token = self.token().ok_or(Error::NotSignedIn)?;
         let response = self
             .http
@@ -167,14 +168,7 @@ impl Api {
                 let rejection: Rejection = serde_json::from_slice(&bytes).unwrap_or_default();
                 Ok(ReplaceOutcome::Rejected(rejection.errors))
             }
-            (code, _) => Err(Error::Server {
-                status: code,
-                message: body
-                    .message
-                    .unwrap_or_else(|| format!("Situs menolak permintaan ({code}).")),
-                code: body.code,
-                retry_after: body.retry_after,
-            }),
+            (code, _) => Err(self.refusal(code, body, None)),
         }
     }
 

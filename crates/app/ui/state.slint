@@ -103,6 +103,9 @@ export global State {
     // A chapter waits for a group and the account is in none.
     in property <bool> no-group;
     in property <string> version;
+    // The website no longer accepts this version.
+    in property <bool> outdated;
+    in property <string> outdated-detail;
 
     in property <[DraftItem]> drafts;
     in property <int> draft-count;
@@ -220,6 +223,7 @@ export global Actions {
     callback open-browser();
     callback add-folder();
     callback dismiss-notice();
+    callback check-version();
 
     callback toggle(key: string);
     callback set-number(key: string, text: string);

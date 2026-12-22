@@ -6,7 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use komikdex_core::engine::{
-    Account, ChapterId, Draft, MangaMatch, MangaRef, Problem, Queued, QueuedState, Search, Snapshot,
+    Account, ChapterId, Draft, MangaMatch, MangaRef, Outdated, Problem, Queued, QueuedState,
+    Search, Snapshot,
 };
 
 use crate::eta;
@@ -346,11 +347,15 @@ pub fn queue(snapshot: &Snapshot, memory: &Memory) -> Vec<QueueItem> {
         .into_iter()
         .chain(done)
         .map(|chapter| {
-            queue_item(
+            let mut item = queue_item(
                 chapter,
                 snapshot.paused,
                 memory.expanded.contains(&chapter.id),
-            )
+            );
+            if snapshot.outdated.is_some() && chapter.state == QueuedState::Waiting {
+                item.state = "Menunggu pembaruan".into();
+            }
+            item
         })
         .collect()
 }
@@ -408,13 +413,49 @@ pub fn overall(queue: &[Queued], paused: bool, remaining: Option<Duration>) -> S
     parts.join(", ")
 }
 
+/// The line above the queue while the app has to be updated first.
+pub fn held(queue: &[Queued]) -> String {
+    let count = |failed: bool| {
+        let of = |c: &&Queued| match c.state {
+            QueuedState::Failed { .. } => failed,
+            QueuedState::Done => false,
+            _ => !failed,
+        };
+        queue.iter().filter(of).count()
+    };
+    let mut parts = Vec::new();
+    if count(false) > 0 {
+        parts.push(format!(
+            "Menunggu pembaruan, {} chapter belum diunggah",
+            count(false)
+        ));
+    }
+    if count(true) > 0 {
+        parts.push(format!("{} chapter gagal", count(true)));
+    }
+    parts.join(", ")
+}
+
+/// What the banner says under its title.
+pub fn outdated_detail(outdated: &Outdated) -> String {
+    let installed = env!("CARGO_PKG_VERSION");
+    let needed = match &outdated.min_version {
+        Some(version) => format!(", yang dibutuhkan minimal {version}"),
+        None => String::new(),
+    };
+    format!(
+        "{} Versi terpasang {installed}{needed}.",
+        komikdex_core::Error::Outdated { min_version: None }.message()
+    )
+}
+
 /// Whether closing the window now would interrupt something.
 pub fn running(snapshot: &Snapshot) -> bool {
     snapshot.queue.iter().any(|chapter| match chapter.state {
         QueuedState::Processing { .. } | QueuedState::Uploading { .. } | QueuedState::Finishing => {
             true
         }
-        QueuedState::Waiting => !snapshot.paused,
+        QueuedState::Waiting => !snapshot.paused && snapshot.outdated.is_none(),
         QueuedState::Done | QueuedState::Failed { .. } => false,
     })
 }

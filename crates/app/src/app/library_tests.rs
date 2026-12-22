@@ -2,7 +2,7 @@
 
 use komikdex_core::engine::{
     Estimate, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizeFormat,
-    OptimizeSettings, OptimizedChapter, Sample, SampleSide,
+    OptimizeSettings, OptimizedChapter, Outdated, Queued, Sample, SampleSide,
 };
 
 use super::*;
@@ -42,6 +42,22 @@ fn job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
         pages_total: 0,
         bytes: 0,
         failures: Vec::new(),
+    }
+}
+
+fn queued(id: ChapterId, state: QueuedState) -> Queued {
+    Queued {
+        id,
+        folder: "/x".into(),
+        manga: MangaRef {
+            id: "a".into(),
+            title: "A".into(),
+        },
+        number: id.to_string(),
+        title: String::new(),
+        group: "Tim".into(),
+        pages: 10,
+        state,
     }
 }
 
@@ -402,4 +418,54 @@ fn a_stronger_method_is_offered_when_nothing_is_left() {
     lib.settings = strongest;
     harness.controller.apply(with(lib), Instant::now());
     assert!(!state(&harness).get_slim_stronger());
+}
+
+#[test]
+fn an_old_version_shows_on_every_page_and_holds_what_needs_the_website() {
+    let mut library = library();
+    library.optimized = vec![OptimizedChapter {
+        id: "c".into(),
+        manga: "A".into(),
+        number: "1".into(),
+        pages: 1,
+        saved: 1,
+        restorable_until: u64::MAX,
+        restoring: false,
+    }];
+    let mut snapshot = with(library);
+    snapshot.queue = vec![queued(1, QueuedState::Waiting)];
+    let harness = Harness::new(snapshot.clone());
+    actions(&harness).invoke_tick_manga(2, "a".into());
+    harness.draw();
+    let state = state(&harness);
+    assert!(!state.get_outdated());
+    assert!(state.get_backup_ready() && state.get_slim_ready());
+
+    snapshot.outdated = Some(Outdated {
+        min_version: Some("1.2.0".into()),
+    });
+    harness.apply(snapshot.clone());
+    assert!(state.get_outdated());
+    let detail = state.get_outdated_detail();
+    assert!(detail.contains(env!("CARGO_PKG_VERSION")), "{detail}");
+    assert!(detail.contains("minimal 1.2.0"), "{detail}");
+    assert!(!state.get_backup_ready() && !state.get_slim_ready());
+    assert!(!state.get_recent().row_data(0).unwrap().can_restore);
+    assert!(!state.get_can_pause());
+    assert_eq!(state.get_upload_badge(), "");
+    assert!(state.get_overall().starts_with("Menunggu pembaruan"));
+    assert_eq!(
+        state.get_queue().row_data(0).unwrap().state,
+        "Menunggu pembaruan"
+    );
+
+    snapshot.account = Account::SignedOut { reason: None };
+    harness.apply(snapshot.clone());
+    assert!(state.get_outdated());
+
+    actions(&harness).invoke_check_version();
+    assert_eq!(harness.take(), [Command::CheckVersion]);
+    snapshot.outdated = None;
+    harness.apply(snapshot);
+    assert!(!state.get_outdated());
 }

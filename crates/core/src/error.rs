@@ -25,6 +25,9 @@ pub enum Error {
         code: Option<String>,
         retry_after: Option<u64>,
     },
+    /// The server no longer accepts this version of the app.
+    #[error("this version is too old for the server")]
+    Outdated { min_version: Option<String> },
     #[error("unreadable server response")]
     BadResponse(#[source] Source),
     #[error("storage refused a page with status {0}")]
@@ -107,6 +110,9 @@ impl Error {
                     }
                     _ => message.clone(),
                 };
+            }
+            Self::Outdated { .. } => {
+                "Versi aplikasi ini sudah tidak didukung. Pasang versi terbaru dulu, ya. Unggahanmu tetap tersimpan."
             }
             Self::BadResponse(_) => {
                 "Jawaban situs tidak bisa dibaca. Coba lagi nanti atau perbarui aplikasinya."

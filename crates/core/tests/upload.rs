@@ -423,3 +423,95 @@ async fn work_of_abandoned_uploads_is_deleted() {
     assert!(!work.join("old").exists());
     assert!(work.join("recent").exists());
 }
+
+/// The server starts refusing this version, as if the limit was raised now.
+fn refuse_from(bench: &Bench, path: &'static str, nth: usize) {
+    bench.world.lock().unwrap().outdated_from = Some((path, nth));
+}
+
+fn update(bench: &Bench) {
+    bench.world.lock().unwrap().outdated = false;
+    bench.api.forget_outdated();
+}
+
+/// The refused request is the last one sent, and `asked` counts it once.
+fn assert_refused(bench: &Bench, error: Error, path: &str, asked: usize) {
+    assert!(
+        matches!(&error, Error::Outdated { min_version } if min_version.as_deref() == Some("1.2.0")),
+        "{error:?}"
+    );
+    let requests = &bench.world.lock().unwrap().requests;
+    assert!(requests.last().unwrap().starts_with(path), "{requests:?}");
+    let sent = requests.iter().filter(|p| p.starts_with(path));
+    assert_eq!(sent.count(), asked, "never retried: {requests:?}");
+}
+
+#[tokio::test]
+async fn an_upload_stopped_by_an_old_version_keeps_the_sent_pages() {
+    let bench = Bench::new(4).await;
+    // One address expires, so a second round asks for a new one.
+    bench.world.lock().unwrap().put_failures.insert(2, 403);
+    refuse_from(&bench, "/chapters/presigned-urls", 2);
+    let error = bench.upload().await.unwrap_err();
+    assert_refused(&bench, error, "/chapters/presigned-urls", 2);
+    assert_eq!(bench.puts(), 4);
+    update(&bench);
+    bench.upload().await.unwrap();
+    bench.assert_published(4);
+    assert_eq!(bench.puts(), 5);
+}
+
+#[tokio::test]
+async fn a_refused_finalize_did_not_reach_the_website() {
+    let bench = Bench::new(3).await;
+    refuse_from(&bench, "/chapters/finalize", 1);
+    let error = bench.upload().await.unwrap_err();
+    assert_refused(&bench, error, "/chapters/finalize", 1);
+    update(&bench);
+    // Somebody else publishes this number meanwhile: it must not be taken for ours.
+    bench
+        .world
+        .lock()
+        .unwrap()
+        .chapters
+        .push((5, 12.0, Vec::new()));
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::DuplicateChapter(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_refused_finalize_is_sent_again_after_updating() {
+    let bench = Bench::new(3).await;
+    refuse_from(&bench, "/chapters/finalize", 1);
+    bench.upload().await.unwrap_err();
+    update(&bench);
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!((bench.puts(), bench.finalizes()), (3, 1));
+}
+
+#[tokio::test]
+async fn the_job_is_picked_up_after_updating() {
+    let bench = Bench::new(3).await;
+    refuse_from(&bench, "/chapters/finalize-jobs", 1);
+    let error = bench.upload().await.unwrap_err();
+    assert_refused(&bench, error, "/chapters/finalize-jobs", 1);
+    update(&bench);
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!((bench.puts(), bench.finalizes()), (3, 1));
+}
+
+#[tokio::test]
+async fn a_refusal_while_looking_for_a_lost_finalize_is_not_hidden() {
+    let bench = Bench::new(3).await;
+    bench.plan([Finalize::PublishThenFail]);
+    // The first look at the chapter list is before anything is processed.
+    refuse_from(&bench, "/chapters/by-manga", 2);
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::Outdated { .. }), "{error:?}");
+    update(&bench);
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.finalizes(), 1);
+}

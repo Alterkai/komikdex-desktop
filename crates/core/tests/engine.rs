@@ -711,3 +711,132 @@ fn a_damaged_database_does_not_stop_the_app() {
     bench.send(Command::Start(ids(&s)));
     bench.wait(all_done);
 }
+
+fn refused(s: &Snapshot) -> bool {
+    s.outdated
+        .as_ref()
+        .is_some_and(|o| o.min_version.as_deref() == Some("1.2.0"))
+}
+
+fn requests(bench: &Bench) -> usize {
+    bench.world.lock().unwrap().requests.len()
+}
+
+/// Until the server has been asked `count` times in all.
+fn wait_requests(bench: &Bench, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while requests(bench) < count {
+        assert!(Instant::now() < deadline, "not asked again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Nothing is sent for a while.
+fn assert_silent(bench: &Bench) {
+    std::thread::sleep(Duration::from_millis(100));
+    let before = requests(bench);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(requests(bench), before);
+}
+
+#[test]
+fn signing_in_with_an_old_version_says_so() {
+    let mut bench = Bench::new();
+    bench.token.delete().unwrap();
+    bench.set(|w| w.outdated = true);
+    bench.start();
+    bench.wait(|s| s.account == Account::SignedOut { reason: None });
+    bench.send(Command::SignIn);
+    let s = bench.wait(|s| refused(s) && matches!(s.account, Account::SignedOut { .. }));
+    // The banner says it; no second message is needed.
+    assert_eq!(s.account, Account::SignedOut { reason: None });
+    assert_eq!(requests(&bench), 1);
+
+    // Still too old.
+    bench.send(Command::CheckVersion);
+    wait_requests(&bench, 2);
+    bench.wait(refused);
+    assert_silent(&bench);
+    assert_eq!(requests(&bench), 2);
+
+    bench.set(|w| {
+        w.outdated = false;
+        w.approved = true;
+    });
+    bench.send(Command::CheckVersion);
+    bench.wait(|s| s.outdated.is_none());
+    bench.send(Command::SignIn);
+    bench.wait(signed_in);
+}
+
+#[test]
+fn an_old_version_stops_the_queue_without_losing_anything() {
+    let mut bench = Bench::started();
+    let s = bench.drafts(&[1, 2]);
+    bench.slow_uploads(50);
+    // The second round of addresses, after one expired.
+    bench.set(|w| {
+        w.put_failures.insert(2, 403);
+        w.outdated_from = Some(("/chapters/presigned-urls", 2));
+    });
+    bench.send(Command::Start(ids(&s)));
+    let s = bench.wait(|s| refused(s) && state_of(s) == [&QueuedState::Waiting; 2]);
+    assert!(signed_in(&s), "{:?}", s.account);
+    assert!(!s.paused);
+    assert_silent(&bench);
+    assert!(bench.work_dirs() > 0);
+    let sent = bench.world.lock().unwrap().put_count;
+    bench.send(Command::SignIn);
+    bench.send(Command::Resume);
+    assert_silent(&bench);
+
+    // The next start asks the server again, and finds it still refusing.
+    bench.restart();
+    let s = bench.wait(|s| refused(s) && signed_in(s));
+    assert_eq!(state_of(&s), [&QueuedState::Waiting; 2]);
+    assert_eq!(s.notice, None);
+    assert_silent(&bench);
+    assert_eq!(bench.world.lock().unwrap().put_count, sent);
+
+    bench.set(|w| w.outdated = false);
+    bench.slow_uploads(0);
+    bench.send(Command::CheckVersion);
+    bench.wait(|s| s.outdated.is_none() && all_done(s));
+    assert_eq!(bench.published(), [1.0, 2.0]);
+    // Five pages had arrived before the refusal.
+    assert_eq!(bench.world.lock().unwrap().put_count, 13);
+}
+
+#[test]
+fn checking_again_while_still_too_old_holds_the_queue_again() {
+    let bench = Bench::started();
+    let s = bench.drafts(&[1]);
+    bench.set(|w| w.outdated_from = Some(("/uploads/rules", 1)));
+    bench.send(Command::Start(ids(&s)));
+    bench.wait(refused);
+    let before = requests(&bench);
+    bench.send(Command::CheckVersion);
+    wait_requests(&bench, before + 1);
+    let s = bench.wait(refused);
+    assert_eq!(state_of(&s), [&QueuedState::Waiting]);
+    assert!(signed_in(&s));
+    assert_silent(&bench);
+    // Only the account was asked about.
+    assert_eq!(requests(&bench), before + 1);
+}
+
+#[test]
+fn a_title_search_can_find_the_version_too_old() {
+    let bench = Bench::started();
+    bench.set(|w| w.outdated_from = Some(("/manga", 1)));
+    bench.chapter("Judul Manga/Ch 1", 2);
+    bench.add(&[&bench.path("Judul Manga")]);
+    bench.wait(|s| refused(s) && s.drafts.len() == 1);
+    bench.send(Command::SearchManga("judul".into()));
+    bench.wait(|s| s.search.error.is_some() && !s.search.busy);
+    assert_silent(&bench);
+
+    bench.set(|w| w.outdated = false);
+    bench.send(Command::CheckVersion);
+    bench.wait(ready(1));
+}

@@ -75,7 +75,11 @@ export component SignInScreen inherits Rectangle {
                     kind: ButtonKind.primary;
                     enabled: State.url != "";
                     clicked => { Actions.open-browser(); }
-                    init => { self.take-focus(); }
+                    // Only once it can be pressed: until then nothing has the keyboard.
+                    property <bool> ready: State.code != "" && State.url != "";
+                    function take() { if self.ready { self.take-focus(); } }
+                    changed ready => { self.take(); }
+                    init => { self.take(); }
                 }
                 Button {
                     text: "Batal";

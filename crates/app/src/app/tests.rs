@@ -322,3 +322,36 @@ fn the_folder_tooltip_does_not_swallow_clicks() {
     harness.draw();
     assert_eq!(harness.editing().as_deref(), Some("c1n"));
 }
+
+#[test]
+fn signing_in_by_keyboard_never_lands_on_cancel() {
+    let signing_in = |code: &str, url: &str| Snapshot {
+        account: Account::SigningIn {
+            code: code.into(),
+            url: url.into(),
+        },
+        ..Default::default()
+    };
+    let harness = Harness::new(Snapshot {
+        account: Account::SignedOut { reason: None },
+        ..Default::default()
+    });
+    let opened = Rc::new(std::cell::Cell::new(0));
+    let count = opened.clone();
+    let window = harness.controller.window();
+    window
+        .global::<Actions>()
+        .on_open_browser(move || count.set(count.get() + 1));
+
+    harness.key(Key::Return);
+    assert_eq!(harness.take(), [Command::SignIn]);
+
+    harness.apply(signing_in("", ""));
+    harness.key(Key::Return);
+    assert_eq!(harness.take(), []);
+
+    harness.apply(signing_in("KDX-1", "https://komikdex.net/masuk"));
+    harness.key(Key::Return);
+    assert_eq!(opened.get(), 1);
+    assert_eq!(harness.take(), []);
+}

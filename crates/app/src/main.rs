@@ -14,16 +14,26 @@ mod shots;
 mod sync;
 mod view;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use komikdex_core::engine::{Engine, OnChange};
+use komikdex_core::api::DEFAULT_API;
+use komikdex_core::engine::{Config, Engine, OnChange, RealEngine};
 use slint::ComponentHandle;
 
-/// THE place where the real engine is created. Until it exists the app shows
-/// a screen saying it cannot be used.
-fn create_engine(_on_change: OnChange) -> Option<Arc<dyn Engine>> {
-    None
+/// THE place where the real engine is created. The error is shown to the person.
+fn create_engine(on_change: OnChange) -> Result<Arc<dyn Engine>, String> {
+    let api = std::env::var("KDX_API").unwrap_or_else(|_| DEFAULT_API.to_string());
+    // The same folder as kdx uses, so both see the same sign-in and uploads.
+    let data_dir = std::env::var_os("KDX_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::data_local_dir().map(|dir| dir.join("KomikDex")))
+        .ok_or("Folder data aplikasi tidak ditemukan.")?;
+    let engine = Config::new(&api, data_dir)
+        .and_then(|config| RealEngine::start(config, on_change))
+        .map_err(|error| error.message())?;
+    Ok(Arc::new(engine))
 }
 
 fn main() -> ExitCode {
@@ -53,7 +63,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "demo")]
     let controller = match args.as_slice() {
         [flag, scene] if flag == "--demo" => {
-            app::Controller::new(|on_change| Some(demo::live(scene, on_change)))?
+            app::Controller::new(|on_change| Ok(demo::live(scene, on_change)))?
         }
         _ => app::Controller::new(create_engine)?,
     };
@@ -62,5 +72,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     controller.attach_desktop();
     controller.window().run()?;
+    // Dropping the engine waits for the running chapter to stop, so hide first.
+    controller.window().hide()?;
+    drop(controller);
     Ok(())
 }

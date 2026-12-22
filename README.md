@@ -2,7 +2,8 @@
 
 Chapter uploader for KomikDex: the upload engine (`komikdex_core`), the window
 (`komikdex-desktop`, Slint) and `kdx`, a small command line tool to test the engine.
-The window does not use the real engine yet.
+The window keeps its data in the same folder as `kdx` and reads the same `KDX_API` and
+`KDX_DATA_DIR`.
 
 The engine converts pages on your computer the same way the web app does, uploads them,
 and can be stopped at any point: running the same upload again continues it.

@@ -66,7 +66,7 @@ impl Harness {
         let engine = Arc::new(Recorder::default());
         *engine.snapshot.lock().unwrap() = snapshot;
         let shared = engine.clone();
-        let controller = Controller::new(|_| Some(shared as Arc<dyn Engine>)).unwrap();
+        let controller = Controller::new(|_| Ok(shared as Arc<dyn Engine>)).unwrap();
         let window = controller.window();
         window
             .window()
@@ -275,11 +275,10 @@ fn suggested_titles_can_be_chosen_right_away() {
 }
 
 #[test]
-fn without_an_engine_the_window_says_so() {
+fn without_an_engine_the_window_says_why() {
     headless::install().unwrap();
-    let controller = Controller::new(|_| None).unwrap();
-    assert_eq!(
-        controller.window().global::<State>().get_screen(),
-        Screen::Broken
-    );
+    let controller = Controller::new(|_| Err("KomikDex sudah terbuka.".into())).unwrap();
+    let state = controller.window().global::<State>();
+    assert_eq!(state.get_screen(), Screen::Broken);
+    assert_eq!(state.get_reason(), "KomikDex sudah terbuka.");
 }

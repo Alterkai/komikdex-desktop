@@ -20,7 +20,6 @@ use crate::{Actions, AppWindow, DraftItem, QueueItem, Screen, SearchItem, State,
 
 /// Files of one drop arrive as separate events within this time.
 const DROP_SETTLES: Duration = Duration::from_millis(100);
-const SEARCH_PAUSE: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy)]
 enum Confirm {
@@ -67,15 +66,14 @@ pub struct Controller {
     drafts: Rc<VecModel<DraftItem>>,
     queue: Rc<VecModel<QueueItem>>,
     drop_timer: Timer,
-    search_timer: Timer,
     /// The newest snapshot the engine pushed and the window has not drawn.
     inbox: Arc<Mutex<Option<Snapshot>>>,
 }
 
 impl Controller {
-    /// `create` makes the engine; `None` from it shows the "not usable" screen.
+    /// `create` makes the engine; its error is shown in place of the app.
     pub fn new(
-        create: impl FnOnce(OnChange) -> Option<Arc<dyn Engine>>,
+        create: impl FnOnce(OnChange) -> Result<Arc<dyn Engine>, String>,
     ) -> Result<Rc<Self>, slint::PlatformError> {
         let window = AppWindow::new()?;
         let inbox: Arc<Mutex<Option<Snapshot>>> = Arc::default();
@@ -98,14 +96,17 @@ impl Controller {
                 }
             })
         };
+        let (engine, failure) = match create(on_change) {
+            Ok(engine) => (Some(engine), String::new()),
+            Err(message) => (None, message),
+        };
         let controller = Rc::new(Self {
-            engine: create(on_change),
+            engine,
             window,
             local: RefCell::default(),
             drafts: Rc::default(),
             queue: Rc::default(),
             drop_timer: Timer::default(),
-            search_timer: Timer::default(),
             inbox,
         });
 
@@ -119,7 +120,10 @@ impl Controller {
         controller.bind();
         match &controller.engine {
             Some(engine) => controller.apply(engine.snapshot(), Instant::now()),
-            None => state.set_screen(Screen::Broken),
+            None => {
+                state.set_reason(failure.into());
+                state.set_screen(Screen::Broken);
+            }
         }
         Ok(controller)
     }
@@ -325,23 +329,16 @@ impl Controller {
         self.window.invoke_open_search();
     }
 
-    fn search_edited(self: &Rc<Self>, text: SharedString) {
+    /// The engine waits for a pause in typing before it asks the server.
+    fn search_edited(&self, text: SharedString) {
         let typed = text.trim().to_string();
         if let Some(picking) = &mut self.local.borrow_mut().picking {
             picking.typed = typed.clone();
         }
         self.refresh();
-        if typed.is_empty() {
-            self.search_timer.stop();
-            return;
+        if !typed.is_empty() {
+            self.send(Command::SearchManga(typed));
         }
-        let this = Rc::downgrade(self);
-        self.search_timer
-            .start(TimerMode::SingleShot, SEARCH_PAUSE, move || {
-                if let Some(this) = this.upgrade() {
-                    this.send(Command::SearchManga(typed.clone()));
-                }
-            });
     }
 
     fn choose_manga(&self, index: i32) {
@@ -350,7 +347,6 @@ impl Controller {
             Some((picking.ids.clone(), manga.clone()))
         });
         if let Some((ids, manga)) = chosen {
-            self.search_timer.stop();
             self.local.borrow_mut().picking = None;
             self.window.invoke_close_search();
             self.send(Command::SetManga(ids, manga));
@@ -442,6 +438,7 @@ impl Controller {
             Some(Confirm::SignOut) => self.send(Command::SignOut),
             Some(Confirm::Close) => {
                 self.save_geometry();
+                let _ = self.window.hide();
                 let _ = slint::quit_event_loop();
             }
             None => {}

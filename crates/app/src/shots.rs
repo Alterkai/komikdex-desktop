@@ -39,7 +39,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         other => other,
     };
     let engine = Arc::new(demo::DemoEngine::new(engine_name, Arc::new(|_| {})));
-    let controller = app::Controller::new(|_| Some(engine.clone() as Arc<dyn Engine>))?;
+    let controller = app::Controller::new(|_| Ok(engine.clone() as Arc<dyn Engine>))?;
     let window = controller.window();
     window.set_scheme(if light { 2 } else { 1 });
     let state = window.global::<State>();

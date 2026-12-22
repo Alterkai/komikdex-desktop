@@ -26,7 +26,8 @@ export component SignInScreen inherits Rectangle {
             if State.screen == Screen.loading: Centered { text: "Memeriksa akun kamu…"; }
 
             if State.screen == Screen.broken: Centered {
-                text: "Aplikasinya belum bisa dijalankan. Unduh ulang KomikDex Desktop, lalu buka lagi.";
+                text: State.reason != "" ? State.reason
+                    : "Aplikasinya belum bisa dijalankan. Unduh ulang KomikDex Desktop, lalu buka lagi.";
             }
 
             if State.screen == Screen.signed-out: Centered {

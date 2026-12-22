@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use komikdex_core::PageFailure;
 use komikdex_core::engine::{
-    Account, ChapterId, Command, Draft, Engine, GroupRef, MangaMatch, MangaRef, OnChange, Problem,
-    Queued, QueuedState, Snapshot,
+    Account, ChapterId, Command, Draft, Engine, GroupRef, Library, LibraryFailure, LibraryJob,
+    LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
+    OptimizedChapter, Problem, Queued, QueuedState, Snapshot,
 };
 
 const TICK: Duration = Duration::from_millis(120);
@@ -45,7 +46,7 @@ pub struct DemoEngine {
     on_change: OnChange,
 }
 
-fn manga(title: &str) -> MangaRef {
+pub fn manga(title: &str) -> MangaRef {
     MangaRef {
         id: title.to_lowercase().replace(' ', "-"),
         title: title.into(),
@@ -165,6 +166,128 @@ fn blank(account: Account) -> Snapshot {
     }
 }
 
+fn sample_library() -> Library {
+    // (chapters, not saved yet, heavy pages)
+    let counts = [
+        (24, 3, 812),
+        (18, 0, 0),
+        (12, 12, 430),
+        (16, 0, 96),
+        (20, 0, 0),
+        (9, 2, 0),
+        (11, 0, 240),
+        (8, 0, 0),
+        (6, 0, 0),
+        (4, 0, 31),
+        (3, 0, 0),
+        (3, 0, 0),
+    ];
+    let mut mangas: Vec<LibraryManga> = TITLES
+        .iter()
+        .zip(counts)
+        .map(|(title, (chapters, missing, heavy_pages))| LibraryManga {
+            id: manga(title).id,
+            title: (*title).into(),
+            chapters,
+            pages: chapters * 36,
+            backed_up: chapters - missing,
+            heavy_pages,
+        })
+        .collect();
+    mangas.sort_by(|a, b| a.title.cmp(&b.title));
+    Library {
+        loaded: true,
+        can_optimize: true,
+        backup_folder: Some(PathBuf::from("C:/Users/rani/Documents/KomikDex Cadangan")),
+        mangas,
+        ..Default::default()
+    }
+}
+
+fn library_job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
+    LibraryJob {
+        kind,
+        state,
+        chapters_done: 4,
+        chapters_total: 17,
+        current: "Dungeon Meshi · Chapter 41".into(),
+        pages_done: 171,
+        pages_total: 646,
+        bytes: 1_288_490_189,
+        failures: Vec::new(),
+    }
+}
+
+fn optimized() -> Vec<OptimizedChapter> {
+    let month = 30 * 86_400;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    [
+        ("Vinland Saga", "208", 42, 31, false),
+        ("Sakamoto Days", "149", 19, 12, true),
+        ("Frieren: Beyond Journey's End", "117", 18, 9, false),
+        ("The Apothecary Diaries", "66", 34, 22, false),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(
+        |(at, (manga, number, pages, mb, restoring))| OptimizedChapter {
+            id: format!("o{at}"),
+            manga: manga.into(),
+            number: number.into(),
+            pages,
+            saved: mb * 1024 * 1024,
+            restorable_until: now + month - at as u64 * 86_400,
+            restoring,
+        },
+    )
+    .collect()
+}
+
+fn library_scene(name: &str) -> Library {
+    let mut library = sample_library();
+    match name {
+        "backup-empty" => library.backup_folder = None,
+        "backup-running" => {
+            library.job = Some(library_job(
+                LibraryJobKind::Backup,
+                LibraryJobState::Running,
+            ));
+        }
+        "backup-done" => {
+            let mut job = library_job(LibraryJobKind::Backup, LibraryJobState::Finished);
+            job.chapters_done = 15;
+            job.failures = vec![
+                LibraryFailure {
+                    chapter: "Blue Lock · Chapter 12".into(),
+                    message: "Ada halaman yang tidak bisa diunduh.".into(),
+                },
+                LibraryFailure {
+                    chapter: "Dungeon Meshi · Chapter 7".into(),
+                    message: "Ruang di komputer tidak cukup.".into(),
+                },
+            ];
+            library.job = Some(job);
+            // All saved but the two that failed.
+            for manga in &mut library.mangas {
+                let failed = ["Blue Lock", "Dungeon Meshi"].contains(&manga.title.as_str());
+                manga.backed_up = manga.chapters - usize::from(failed);
+            }
+        }
+        "slim-running" => {
+            library.job = Some(library_job(
+                LibraryJobKind::Optimize,
+                LibraryJobState::Waiting("Menunggu unggahan selesai".into()),
+            ));
+            library.optimized = optimized();
+        }
+        "slim-recent" => library.optimized = optimized(),
+        _ => {}
+    }
+    library
+}
+
 /// The starting state of a scene; unknown names give the signed-in empty window.
 pub fn scene(name: &str) -> Snapshot {
     let signed_in = Account::SignedIn {
@@ -196,6 +319,9 @@ pub fn scene(name: &str) -> Snapshot {
                 .collect();
         }
         _ => {}
+    }
+    if name.starts_with("backup") || name.starts_with("slim") || name == "drafts-many" {
+        snapshot.library = library_scene(name);
     }
     snapshot
 }
@@ -246,7 +372,14 @@ impl Demo {
                 .queue
                 .iter()
                 .any(|c| !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. }));
-        uploading || self.approval > 0 || self.searching > 0 || self.scanning > 0
+        let working = matches!(
+            self.snapshot.library.job,
+            Some(LibraryJob {
+                state: LibraryJobState::Running,
+                ..
+            })
+        );
+        uploading || working || self.approval > 0 || self.searching > 0 || self.scanning > 0
     }
 
     fn step(&mut self) {
@@ -294,6 +427,7 @@ impl Demo {
                 check(&mut self.snapshot);
             }
         }
+        self.step_library();
         if self.snapshot.paused {
             return;
         }
@@ -318,6 +452,23 @@ impl Demo {
                 QueuedState::Uploading { .. } => QueuedState::Finishing,
                 _ => QueuedState::Done,
             };
+        }
+    }
+
+    fn step_library(&mut self) {
+        let Some(job) = &mut self.snapshot.library.job else {
+            return;
+        };
+        if job.state != LibraryJobState::Running {
+            return;
+        }
+        job.bytes += 410_000;
+        job.pages_done += 1;
+        if job.pages_done.is_multiple_of(38) {
+            job.chapters_done += 1;
+        }
+        if job.chapters_done >= job.chapters_total {
+            job.state = LibraryJobState::Finished;
         }
     }
 
@@ -404,6 +555,31 @@ impl Demo {
             Command::Pause => snapshot.paused = true,
             Command::Resume => snapshot.paused = false,
             Command::ClearFinished => snapshot.queue.retain(|c| c.state != QueuedState::Done),
+            Command::LoadLibrary => {
+                if !snapshot.library.loaded {
+                    snapshot.library = sample_library();
+                }
+            }
+            Command::SetBackupFolder(folder) => snapshot.library.backup_folder = Some(folder),
+            Command::StartBackup(_) => {
+                snapshot.library.job = Some(library_job(
+                    LibraryJobKind::Backup,
+                    LibraryJobState::Running,
+                ));
+            }
+            Command::StartOptimize(_) => {
+                snapshot.library.job = Some(library_job(
+                    LibraryJobKind::Optimize,
+                    LibraryJobState::Running,
+                ));
+            }
+            Command::StopLibraryJob => {
+                if let Some(job) = &mut snapshot.library.job {
+                    job.state = LibraryJobState::Stopped;
+                }
+            }
+            Command::RestoreBackup(_) => {}
+            Command::RestoreImages(id) => snapshot.library.optimized.retain(|c| c.id != id),
         }
     }
 }

@@ -1,0 +1,68 @@
+# Library API
+
+What the desktop app needs from the backend for local backups and for making
+old pages smaller. All routes take a desktop token (`Authorization: Bearer
+kdxd_…`) or a web sign-in, and answer errors as `{ "message": string }` like
+the rest of the API. Successful answers are wrapped the same way: the shapes
+below are what `data` holds.
+
+Scope: chapters of the groups the caller is a member of. With
+`chapter.upload` or `chapter.manage`: every chapter. Outside it, a chapter
+answers 404.
+
+## GET /desktop/library
+
+```json
+{
+  "canOptimize": true,
+  "mangas": [{ "id": "judul", "title": "Judul" }],
+  "groups": [{ "id": 1, "name": "Alterkai" }],
+  "chapters": [{
+    "id": "judul-12", "mangaId": "judul", "number": 12, "title": "Ch. 12",
+    "groupId": 1, "pages": 38, "heavyPages": 38, "version": "9f86d081…"
+  }]
+}
+```
+
+- `version`: hash of the page list; changes exactly when the pages do.
+- `heavyPages`: pages of ours that are stored as JPEG or PNG.
+- `canOptimize`: the caller has `chapter.manage`.
+- Mangas by title, chapters by manga and number. Only mangas with chapters in scope.
+
+## GET /desktop/library/chapters/:id
+
+```json
+{
+  "id": "judul-12", "mangaId": "judul", "number": 12, "title": "Ch. 12",
+  "groupId": 1, "version": "9f86d081…",
+  "pages": [{ "entry": "uploads/judul/ch-12/0.jpg", "url": "https://…" }]
+}
+```
+
+- `entry` is the stored value, in reading order. It names the page in a replacement.
+- `url` is a presigned GET, valid for an hour; null when the file is not in our storage.
+
+## POST /desktop/library/chapters/:id/replacements/presign
+
+Needs `chapter.manage`. Body `{ "sizes": [123456] }`, 1 to 50 WebP files.
+Answers 201 `[{ "key": "staging/…", "url": "https://…" }]`: presigned PUTs bound to
+`Content-Type: image/webp` and the exact length.
+
+## POST /desktop/library/chapters/:id/replacements
+
+Needs `chapter.manage`. Body
+`{ "pages": [{ "index": 0, "entry": "uploads/…/0.jpg", "key": "staging/…" }] }`, 1 to 50.
+All or nothing. Answers `{ "version": "…", "restorableUntil": "2027-01-21T…Z" }`.
+
+- 409 `code: "PAGES_CHANGED"`: a page at `index` is no longer `entry`. Load the chapter again.
+- 422 `code: "BAD_PAGE"` with `errors: [{ "index", "message" }]`: not a readable
+  WebP, larger than the rules allow, not smaller than the old page, or other
+  dimensions. Allowed: the old dimensions, or scaled down in proportion (within
+  1 px) when the old page is wider than `maxWidth`.
+
+The old files stay for 30 days.
+
+## POST /desktop/library/chapters/:id/restore-images
+
+Needs `chapter.manage`. Puts back every page that was replaced, is still in
+place and has its old file. Answers `{ "restored": 12, "version": "…" }`.

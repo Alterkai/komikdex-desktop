@@ -28,7 +28,7 @@ pub(super) struct Running {
 }
 
 /// Failures of the connection rather than of this chapter.
-pub(super) fn is_offline(error: &Error) -> bool {
+pub(crate) fn is_offline(error: &Error) -> bool {
     match error {
         Error::Network(_) | Error::FinalizeUnknown(_) => true,
         Error::Server { status, .. } => matches!(status, 429 | 502..=504),

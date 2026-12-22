@@ -5,6 +5,7 @@ pub mod auth;
 pub mod engine;
 mod error;
 mod events;
+mod library;
 pub mod pages;
 pub mod process;
 pub mod rules;

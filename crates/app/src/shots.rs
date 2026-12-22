@@ -64,8 +64,25 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     controller.apply(snapshot, Instant::now() + Duration::from_secs(20));
     settle();
 
+    if name.starts_with("backup") {
+        window.global::<Actions>().invoke_open_page(1);
+    } else if name.starts_with("slim") {
+        window.global::<Actions>().invoke_open_page(2);
+    }
+    settle();
+
     let actions = window.global::<Actions>();
     match name.as_str() {
+        "backup-done" => {
+            // Started from this window, so the failed ones can be tried again.
+            let done = engine.snapshot();
+            actions.invoke_start_job(1);
+            controller.apply(done, Instant::now());
+            actions.invoke_toggle_failures(1);
+        }
+        "slim-list" | "slim-recent" => {
+            actions.invoke_tick_manga(2, demo::manga("Frieren: Beyond Journey's End").id.into());
+        }
         "search" => {
             let header = state
                 .get_drafts()

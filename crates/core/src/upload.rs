@@ -15,9 +15,10 @@ use crate::api::{Api, FinalizeRequest, Job, JobStatus, PresignFile, PresignReque
 use crate::error::{Error, PageFailure, Result};
 use crate::events::{Event, Events};
 use crate::hash_hex;
+use crate::library::manifest::read_chapter;
 use crate::pages::{PageFile, list_pages};
-use crate::process::{ProcessOptions, process_pages};
-use crate::rules::ImageRules;
+use crate::process::{ProcessOptions, keep_pages, process_pages};
+use crate::rules::{ImageRules, WEBP};
 use store::{PageRow, Record, State, Store};
 
 const BATCH: usize = 50;
@@ -115,6 +116,14 @@ fn fingerprint(pages: &[PageFile]) -> String {
         .flat_map(|p| [p.name.clone(), p.size.to_string(), p.modified.to_string()])
         .collect();
     hash_hex(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// The website checks a chapter against one set of rules; only pages kept from a
+/// backup need the uncompressed one.
+fn compressed(pages: &[PageRow], rules: &ImageRules) -> bool {
+    pages
+        .iter()
+        .all(|p| p.content_type == WEBP && p.size <= rules.max_bytes.compressed)
 }
 
 fn is_rules_conflict(error: &Error) -> bool {
@@ -305,8 +314,16 @@ impl Uploader<'_> {
 
         let (sources, rules, options) = (sources.to_vec(), rules.clone(), self.options.clone());
         let (cancel, events) = (self.cancel.clone(), self.events.clone());
+        let backup = read_chapter(&run.request.folder).is_some();
         let pages = tokio::task::spawn_blocking(move || {
-            process_pages(&sources, &rules, &work, &options, &cancel, &events)
+            let kept = match backup {
+                true => keep_pages(&sources, &rules, &work, &cancel, &events)?,
+                false => None,
+            };
+            match kept {
+                Some(pages) => Ok(pages),
+                None => process_pages(&sources, &rules, &work, &options, &cancel, &events),
+            }
         })
         .await
         .map_err(|e| Error::Io(std::io::Error::other(e)))??;
@@ -342,6 +359,7 @@ impl Uploader<'_> {
                 return Err(Error::Storage(403));
             }
             let mut done = total - missing.len();
+            let compress_images = compressed(&pages, rules);
             for batch in missing.chunks(BATCH) {
                 let urls = self
                     .api
@@ -350,7 +368,7 @@ impl Uploader<'_> {
                         group_id: run.request.group_id,
                         pipeline: "client",
                         rules_version: &rules.version,
-                        compress_images: true,
+                        compress_images,
                         files: batch
                             .iter()
                             .map(|p| PresignFile {
@@ -417,7 +435,7 @@ impl Uploader<'_> {
             number: request.number,
             title,
             staging_keys: &keys,
-            compress_images: true,
+            compress_images: compressed(&pages, rules),
             pipeline: "client",
             rules_version: &rules.version,
         };

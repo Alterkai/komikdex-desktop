@@ -15,6 +15,12 @@ use crate::error::{Error, Result};
 use crate::rules::ImageRules;
 use crate::secret::Secret;
 
+mod library;
+pub use library::{
+    BadPage, ChapterPages, LibraryChapter, LibraryData, LibraryGroup, LibraryTitle, RemotePage,
+    ReplaceOutcome, Replaced, Replacement, Restored,
+};
+
 pub const DEFAULT_API: &str = "https://komikdex.net/api";
 
 const ATTEMPTS: u32 = 4;

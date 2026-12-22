@@ -9,6 +9,7 @@ mod eta;
 mod geometry;
 #[cfg(any(test, feature = "demo"))]
 mod headless;
+mod library;
 #[cfg(feature = "demo")]
 mod shots;
 mod sync;

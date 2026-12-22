@@ -1,0 +1,130 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { State, Actions, LibraryState, RecentRow } from "state.slint";
+import { Button, ButtonKind, Surface, Muted, Label } from "components.slint";
+import { Column, WaitingForList, StaleWarning, JobPanel, PickList } from "library.slint";
+
+component Optimized inherits VerticalLayout {
+    in property <RecentRow> item;
+    callback focused;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Label {
+                text: root.item.heading;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Muted {
+                text: root.item.sub;
+                overflow: elide;
+            }
+            Label {
+                text: root.item.note;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Kembalikan";
+                label: "Kembalikan " + root.item.heading;
+                enabled: root.item.can-restore;
+                clicked => { Actions.restore-images(root.item.key); }
+                focused => { root.focused(); }
+            }
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component SlimPage inherits Column {
+    widest: State.recent-count > 0 ? 1100px : 880px;
+
+    Label {
+        text: "Gambar lama sering lebih besar dari perlu. Aplikasi ini memperkecilnya supaya situs lebih cepat dibuka. Gambar aslinya disimpan 30 hari dan bisa dikembalikan.";
+        color: Theme.text-secondary;
+        wrap: word-wrap;
+    }
+    if State.library-state != LibraryState.ready: WaitingForList { }
+    if State.library-state == LibraryState.ready && State.library-error != "": StaleWarning { }
+    if State.library-state == LibraryState.ready && State.slim-job.shown: JobPanel {
+        job: State.slim-job;
+        page: 2;
+    }
+    if State.library-state == LibraryState.ready: HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 55;
+            preferred-width: 0px;
+            spacing: 10px;
+            PickList {
+                page: 2;
+                rows: State.slim-rows;
+                searchable: State.slim-searchable;
+                search: State.slim-search;
+                all: State.slim-all;
+                empty: State.slim-empty;
+            }
+            if State.slim-light != "": Muted { text: State.slim-light; }
+            if (State.slim-rows.length > 0 || State.slim-searchable) && !State.slim-job.running: HorizontalLayout {
+                height: 40px;
+                spacing: 12px;
+                Button {
+                    height: 40px;
+                    kind: ButtonKind.primary;
+                    text: State.slim-button;
+                    enabled: State.slim-ready;
+                    clicked => { Actions.start-job(2); }
+                }
+                Muted {
+                    text: State.slim-hint;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if State.recent-count > 0: VerticalLayout {
+            horizontal-stretch: 45;
+            preferred-width: 0px;
+            spacing: 6px;
+            Label {
+                text: "Baru diperkecil";
+                font-size: 16px;
+                font-weight: 700;
+            }
+            Surface {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 2px;
+                    list := ListView {
+                        property <int> last-focused;
+                        function reveal(index: int) {
+                            self.ensure-row-visible(
+                                clamp(index >= self.last-focused ? index + 1 : index - 1, 0, State.recent.length - 1),
+                                ScrollBehavior.instant);
+                            self.last-focused = index;
+                        }
+                        for item[index] in State.recent: Optimized {
+                            item: item;
+                            focused => { list.reveal(index); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

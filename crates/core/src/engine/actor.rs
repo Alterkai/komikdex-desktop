@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{self, Api, Chapter, Group, Me, User};
 use crate::auth::{self, LoginPrompt, TokenStore};
 use crate::engine::db::{Db, Saved};
+use crate::engine::library::{self, LibraryState};
 use crate::engine::model::{DraftItem, ItemState, Manga, QueueItem, Target};
 use crate::engine::names::{self, normalise};
 use crate::engine::publish::Publisher;
@@ -25,6 +26,7 @@ use crate::engine::{
 };
 use crate::error::{Error, Result};
 use crate::events::Event;
+use crate::library::manifest::Manifest;
 use crate::process::ProcessOptions;
 
 const SUGGESTIONS: usize = 5;
@@ -45,6 +47,7 @@ pub(super) enum Msg {
     Progress(u64, Event),
     Uploaded(u64, Result<()>),
     Reconnect(u64),
+    Library(library::Msg),
 }
 
 /// The small things that survive a restart.
@@ -66,14 +69,14 @@ pub(super) struct Actor {
     open_browser: OpenBrowser,
     pub delays: Delays,
     pub tx: mpsc::UnboundedSender<Msg>,
-    db: Db,
+    pub db: Db,
     saved: Saved,
     publisher: Publisher,
     _lock: File,
 
     account: Account,
     /// Answers for an earlier sign-in are ignored.
-    session: u64,
+    pub session: u64,
     login: Option<CancellationToken>,
     name: Option<String>,
     pub groups: Vec<GroupRef>,
@@ -96,12 +99,12 @@ pub(super) struct Actor {
     search: Search,
     search_id: u64,
     search_task: Option<AbortHandle>,
-    matches: HashMap<String, (Option<MangaRef>, Vec<MangaRef>)>,
+    pub matches: HashMap<String, (Option<MangaRef>, Vec<MangaRef>)>,
     match_queue: VecDeque<String>,
     matching: Option<String>,
 
     /// (number, group) of the chapters the website has, per manga.
-    existing: HashMap<String, Vec<(f64, Option<i64>)>>,
+    pub existing: HashMap<String, Vec<(f64, Option<i64>)>>,
     loading: HashSet<String>,
     stale: HashSet<String>,
 
@@ -114,7 +117,10 @@ pub(super) struct Actor {
     pub reconnect_delay: Duration,
     pub lost_connection: bool,
 
-    scanning: usize,
+    pub scanning: usize,
+    pub library: LibraryState,
+    /// Tells a library job to let uploads go first.
+    pub uploading: watch::Sender<bool>,
     pub notice: Option<String>,
     pub stopping: bool,
 }
@@ -151,6 +157,8 @@ impl Actor {
             "Sebagian data upload di komputer ini rusak dan tidak bisa dibuka. Tambahkan lagi folder yang hilang."
                 .to_string()
         });
+
+        let library = LibraryState::open(&config.data_dir)?;
 
         let mut actor = Self {
             api,
@@ -200,6 +208,8 @@ impl Actor {
             reconnect_delay: config.delays.reconnect_min,
             lost_connection: false,
             scanning: 0,
+            library,
+            uploading: watch::Sender::new(false),
             notice,
             stopping: false,
         };
@@ -231,12 +241,14 @@ impl Actor {
         for manga in mangas {
             self.need_chapters(&manga);
         }
+        self.read_backup_folder();
         loop {
             self.next_search();
             self.pump();
+            self.tell_uploading();
             self.save();
             self.publisher.publish(self.snapshot());
-            if self.stopping && self.running.is_none() {
+            if self.stopping && self.running.is_none() && !self.library_busy() {
                 break;
             }
             // The actor holds a sender, so the channel never closes under it.
@@ -257,6 +269,7 @@ impl Actor {
                     login.cancel();
                 }
                 self.stop_running(crate::engine::queue::Stop::Keep);
+                self.stop_library_job();
             }
             Msg::Scanned(scanned) => self.scanned(scanned),
             Msg::Matched(key, result) => self.matched(key, result),
@@ -275,6 +288,7 @@ impl Actor {
             Msg::Me(..) | Msg::CheckAgain(_) | Msg::Groups(..) | Msg::LoginPrompt(..) => {}
             Msg::Progress(run, event) => self.progress(run, event),
             Msg::Uploaded(run, result) => self.uploaded(run, result),
+            Msg::Library(message) => self.library_message(message),
             Msg::Reconnect(id) => {
                 if self.reconnect == Some(id) {
                     self.reconnect = None;
@@ -319,6 +333,13 @@ impl Actor {
             Command::Pause => self.pause(),
             Command::Resume => self.resume(),
             Command::ClearFinished => self.queue.retain(|q| !matches!(q.state, ItemState::Done)),
+            Command::LoadLibrary => self.want_library(),
+            Command::SetBackupFolder(folder) => self.set_backup_folder(folder),
+            Command::StartBackup(mangas) => self.start_backup(mangas),
+            Command::StartOptimize(mangas) => self.start_optimize(mangas),
+            Command::StopLibraryJob => self.stop_library_job(),
+            Command::RestoreBackup(folder) => self.restore_backup(folder),
+            Command::RestoreImages(chapter) => self.restore_images(chapter),
         }
     }
 
@@ -400,6 +421,7 @@ impl Actor {
         for manga in mangas {
             self.need_chapters(&manga);
         }
+        self.library_signed_in();
     }
 
     /// Series whose search could not reach the server.
@@ -545,6 +567,7 @@ impl Actor {
         self.groups.clear();
         self.groups_fetched = false;
         self.stop_running(crate::engine::queue::Stop::Keep);
+        self.library_signed_out();
     }
 
     fn sign_out(&mut self) {
@@ -576,7 +599,7 @@ impl Actor {
         });
     }
 
-    fn scanned(&mut self, scanned: Scanned) {
+    pub fn scanned(&mut self, scanned: Scanned) {
         self.scanning = self.scanning.saturating_sub(1);
         if scanned.notice.is_some() {
             self.notice = scanned.notice;
@@ -588,6 +611,7 @@ impl Actor {
             .chain(self.queue.iter().map(|q| q.key.clone()))
             .collect();
         self.search_again();
+        let mut backed_mangas = HashSet::new();
         for chapter in scanned.chapters {
             if !listed.insert(chapter.key.clone()) {
                 continue;
@@ -623,14 +647,46 @@ impl Actor {
                 warnings: chapter.warnings,
             });
             self.next_id += 1;
+            if let Some(backup) = chapter.backup {
+                backed_mangas.insert(backup.manga_id.clone());
+                self.describe_from_backup(self.drafts.len() - 1, *backup);
+            }
             self.find_manga(self.drafts.len() - 1);
         }
+        for manga in backed_mangas {
+            self.check_manga(manga);
+        }
+    }
+
+    /// A backup says what the chapter is, so nothing is read from the names.
+    fn describe_from_backup(&mut self, index: usize, backup: Manifest) {
+        let default = self.default_group();
+        let known = self.groups_fetched || !self.groups.is_empty();
+        let group = backup
+            .group_id
+            .filter(|id| !known || self.groups.iter().any(|g| g.id == *id));
+        let draft = &mut self.drafts[index];
+        if backup.group_id.is_some() && group.is_none() {
+            let name = backup.group_name.as_deref().unwrap_or("lain");
+            draft.warnings.push(format!(
+                "Di cadangan, chapter ini dari grup {name}, tapi akun ini bukan anggotanya. Cek grupnya sebelum mengunggah."
+            ));
+        }
+        draft.group = group.or(default);
+        draft.series = backup.manga_title.clone();
+        draft.number = backup.number.to_string();
+        draft.title = backup.title;
+        draft.manga = Some(Manga {
+            id: backup.manga_id.clone(),
+            title: backup.manga_title,
+        });
+        self.need_chapters(&backup.manga_id);
     }
 
     // Titles
 
     /// Fills in the manga from memory, or queues a search for the series.
-    fn find_manga(&mut self, index: usize) {
+    pub fn find_manga(&mut self, index: usize) {
         let Some(draft) = self.drafts.get_mut(index) else {
             return;
         };
@@ -905,6 +961,7 @@ impl Actor {
             search: self.search.clone(),
             scanning: self.scanning > 0,
             notice,
+            library: self.library_view(),
         }
     }
 

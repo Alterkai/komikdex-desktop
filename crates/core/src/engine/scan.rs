@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::Problem;
 use crate::error::Error;
+use crate::library::manifest::{Manifest, read_chapter};
 use crate::pages::{list_pages, natural_cmp};
 
 /// Levels below a dropped folder: series, volume, chapter.
@@ -22,6 +23,8 @@ pub(super) struct Chapter {
     pub bytes: u64,
     pub problem: Option<Problem>,
     pub warnings: Vec<String>,
+    /// What the folder says about itself, when it is part of a backup.
+    pub backup: Option<Box<Manifest>>,
 }
 
 #[derive(Debug, Default)]
@@ -106,7 +109,17 @@ impl Walk {
                 if below {
                     warnings.retain(|w| !w.starts_with("Folder \""));
                 }
+                let backup = read_chapter(folder);
+                if backup.as_ref().is_some_and(|b| {
+                    !b.complete || b.pages.iter().any(|p| !folder.join(&p.file).is_file())
+                }) {
+                    warnings.push(
+                        "Cadangan ini tidak lengkap: ada halaman yang tidak tersalin. Cek dulu sebelum diunggah."
+                            .into(),
+                    );
+                }
                 let chapter = Chapter {
+                    backup: backup.map(Box::new),
                     folder: folder.to_path_buf(),
                     key,
                     pages: list.pages.len(),
@@ -144,6 +157,7 @@ fn broken(folder: &Path, key: PathBuf, error: &Error) -> Chapter {
             _ => Problem::Unreadable,
         }),
         warnings: Vec::new(),
+        backup: None,
     }
 }
 

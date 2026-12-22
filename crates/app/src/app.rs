@@ -15,16 +15,25 @@ use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::eta::Estimator;
 use crate::geometry::{self, Geometry};
+use crate::library::{self, Choices};
 use crate::view::{self, Memory, parse_chapter_key};
-use crate::{Actions, AppWindow, DraftItem, QueueItem, Screen, SearchItem, State, sync};
+use crate::{
+    Actions, AppWindow, DraftItem, MangaRow, QueueItem, RecentRow, Screen, SearchItem, State, sync,
+};
 
 /// Files of one drop arrive as separate events within this time.
 const DROP_SETTLES: Duration = Duration::from_millis(100);
 
-#[derive(Clone, Copy)]
+#[path = "app/library.rs"]
+mod library_actions;
+
 enum Confirm {
     SignOut,
     Close,
+    /// Manga ids.
+    Optimize(Vec<String>),
+    /// Chapter id.
+    RestoreImages(String),
 }
 
 enum Menu {
@@ -57,6 +66,10 @@ struct Local {
     choosing_folder: bool,
     dropped: Vec<PathBuf>,
     geometry: Option<Geometry>,
+    choices: Choices,
+    /// The library was asked for since signing in, so the tabs can be right.
+    asked_library: bool,
+    modifiers: winit::keyboard::ModifiersState,
 }
 
 pub struct Controller {
@@ -65,6 +78,9 @@ pub struct Controller {
     local: RefCell<Local>,
     drafts: Rc<VecModel<DraftItem>>,
     queue: Rc<VecModel<QueueItem>>,
+    backup_rows: Rc<VecModel<MangaRow>>,
+    slim_rows: Rc<VecModel<MangaRow>>,
+    recent: Rc<VecModel<RecentRow>>,
     drop_timer: Timer,
     /// The newest snapshot the engine pushed and the window has not drawn.
     inbox: Arc<Mutex<Option<Snapshot>>>,
@@ -106,6 +122,9 @@ impl Controller {
             local: RefCell::default(),
             drafts: Rc::default(),
             queue: Rc::default(),
+            backup_rows: Rc::default(),
+            slim_rows: Rc::default(),
+            recent: Rc::default(),
             drop_timer: Timer::default(),
             inbox,
         });
@@ -113,6 +132,9 @@ impl Controller {
         let state = controller.window.global::<State>();
         state.set_drafts(ModelRc::from(controller.drafts.clone()));
         state.set_queue(ModelRc::from(controller.queue.clone()));
+        state.set_backup_rows(ModelRc::from(controller.backup_rows.clone()));
+        state.set_slim_rows(ModelRc::from(controller.slim_rows.clone()));
+        state.set_recent(ModelRc::from(controller.recent.clone()));
         state.set_version(env!("CARGO_PKG_VERSION").into());
         if cfg!(windows) {
             state.set_font("Segoe UI".into());
@@ -165,8 +187,23 @@ impl Controller {
             local.memory = Memory::default();
             local.editing = None;
             local.picking = None;
+            local.choices = Choices::default();
+            local.asked_library = false;
+            self.window.global::<State>().set_page(0);
         }
         self.refresh();
+
+        let ask = {
+            let mut local = self.local.borrow_mut();
+            let ask = !local.asked_library
+                && !local.snapshot.library.loaded
+                && matches!(local.snapshot.account, Account::SignedIn { .. });
+            local.asked_library |= ask;
+            ask
+        };
+        if ask {
+            self.load_library();
+        }
     }
 
     /// Writes everything derived from the snapshot into the window.
@@ -242,6 +279,8 @@ impl Controller {
                 .any(|c| !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. })),
         );
         state.set_has_finished(snapshot.queue.iter().any(|c| c.state == QueuedState::Done));
+        self.refresh_library(local);
+        let snapshot = &local.snapshot;
 
         if let Some(picking) = &mut local.picking {
             let found = view::search(&snapshot.search, &picking.typed, &picking.suggestions);
@@ -406,18 +445,34 @@ impl Controller {
     }
 
     fn sign_out(&self) {
-        let left = view::uploads_left(&self.local.borrow().snapshot);
-        if left == 0 {
-            self.send(Command::SignOut);
-            return;
-        }
-        self.ask(
-            Confirm::SignOut,
-            "Keluar dari akun?",
-            &format!(
+        let (left, job) = {
+            let local = self.local.borrow();
+            (
+                view::uploads_left(&local.snapshot),
+                library::at_work(&local.snapshot.library),
+            )
+        };
+        let body = match (left, job) {
+            (0, None) => {
+                self.send(Command::SignOut);
+                return;
+            }
+            (0, Some(job)) => {
+                format!("Masih ada {job}. Kalau kamu keluar, pekerjaan itu berhenti.")
+            }
+            (left, None) => format!(
                 "Masih ada {left} chapter di daftar unggahan yang belum selesai. \
                  Kalau kamu keluar, unggahannya berhenti dulu."
             ),
+            (left, Some(job)) => format!(
+                "Masih ada {left} chapter di daftar unggahan yang belum selesai, dan {job}. \
+                 Kalau kamu keluar, semuanya berhenti."
+            ),
+        };
+        self.ask(
+            Confirm::SignOut,
+            "Keluar dari akun?",
+            &body,
             "Keluar",
             "Batal",
         );
@@ -442,15 +497,23 @@ impl Controller {
                 let _ = self.window.hide();
                 let _ = slint::quit_event_loop();
             }
+            Some(Confirm::Optimize(ids)) => self.optimize_confirmed(ids),
+            Some(Confirm::RestoreImages(id)) => self.send(Command::RestoreImages(id)),
             None => {}
         }
     }
 
-    fn add_folder(self: &Rc<Self>) {
+    /// Shows one folder dialog at a time and hands over what was chosen.
+    fn dialog<F: Future + 'static>(
+        self: &Rc<Self>,
+        title: &str,
+        pick: impl FnOnce(rfd::AsyncFileDialog) -> F,
+        then: impl FnOnce(&Rc<Self>, F::Output) + 'static,
+    ) {
         if std::mem::replace(&mut self.local.borrow_mut().choosing_folder, true) {
             return;
         }
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Pilih folder chapter atau manga");
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
         if let Some(parented) = self
             .window
             .window()
@@ -459,19 +522,37 @@ impl Controller {
             dialog = parented;
         }
         let this = Rc::downgrade(self);
-        let chosen = dialog.pick_folders();
+        let chosen = pick(dialog);
         let spawned = slint::spawn_local(async move {
-            let folders = chosen.await;
+            let chosen = chosen.await;
             let Some(this) = this.upgrade() else { return };
             this.local.borrow_mut().choosing_folder = false;
-            if let Some(folders) = folders {
-                let paths = folders.iter().map(|f| f.path().to_path_buf()).collect();
-                this.send(Command::AddPaths(paths));
-            }
+            then(&this, chosen);
         });
         if spawned.is_err() {
             self.local.borrow_mut().choosing_folder = false;
         }
+    }
+
+    fn pick_folder(self: &Rc<Self>, title: &str, then: impl FnOnce(&Rc<Self>, PathBuf) + 'static) {
+        self.dialog(title, rfd::AsyncFileDialog::pick_folder, |this, folder| {
+            if let Some(folder) = folder {
+                then(this, folder.path().to_path_buf());
+            }
+        });
+    }
+
+    fn add_folder(self: &Rc<Self>) {
+        self.dialog(
+            "Pilih folder chapter atau manga",
+            rfd::AsyncFileDialog::pick_folders,
+            |this, folders| {
+                if let Some(folders) = folders {
+                    let paths = folders.iter().map(|f| f.path().to_path_buf()).collect();
+                    this.send(Command::AddPaths(paths));
+                }
+            },
+        );
     }
 
     fn open_browser(&self) {
@@ -599,6 +680,21 @@ impl Controller {
         ));
         on!(on_menu_chosen, |this, index| this.menu_chosen(index));
         on!(on_confirmed, |this| this.confirmed());
+        on!(on_open_page, |this, page| this.open_page(page));
+        on!(on_reload_library, |this| this.load_library());
+        on!(on_choose_backup_folder, |this| this.choose_backup_folder());
+        on!(on_open_backup_folder, |this| this.open_backup_folder());
+        on!(on_search_mangas, |this, page, text| this
+            .search_mangas(page, &text));
+        on!(on_tick_manga, |this, page, key| this.tick_manga(page, &key));
+        on!(on_tick_all, |this, page| this.tick_all(page));
+        on!(on_start_job, |this, page| this.start_job(page));
+        on!(on_stop_job, |this| this.send(Command::StopLibraryJob));
+        on!(on_retry_job, |this, page| this.retry_job(page));
+        on!(on_toggle_failures, |this, page| this.toggle_failures(page));
+        on!(on_restore_backup, |this, choose| this
+            .restore_backup(choose));
+        on!(on_restore_images, |this, key| this.restore_images(&key));
 
         let weak = Rc::downgrade(self);
         self.window.on_engine_changed(move || {
@@ -638,12 +734,18 @@ impl Controller {
             let Some(this) = weak.upgrade() else {
                 return slint::CloseRequestResponse::HideWindow;
             };
-            if view::running(&this.local.borrow().snapshot) {
+            let question = {
+                let local = this.local.borrow();
+                library::close_question(
+                    view::running(&local.snapshot),
+                    library::at_work(&local.snapshot.library),
+                )
+            };
+            if let Some(question) = question {
                 this.ask(
                     Confirm::Close,
                     "Tutup aplikasi?",
-                    "Masih ada yang diunggah. Kalau ditutup sekarang, \
-                     unggahannya dilanjutkan lain kali kamu membuka aplikasi.",
+                    &question,
                     "Tutup",
                     "Tetap buka",
                 );
@@ -670,6 +772,20 @@ impl Controller {
                     this.window.global::<State>().set_drop_hover(false)
                 }
                 WindowEvent::DroppedFile(path) => this.dropped(path.clone()),
+                WindowEvent::ModifiersChanged(modifiers) => {
+                    this.local.borrow_mut().modifiers = modifiers.state();
+                }
+                WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                    let held = this.local.borrow().modifiers;
+                    // AltGr types characters and reports Ctrl too.
+                    if held.control_key()
+                        && !held.alt_key()
+                        && let Some(page) = page_of(event.physical_key)
+                    {
+                        this.shortcut(page);
+                        return EventResult::PreventDefault;
+                    }
+                }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                     window.with_winit_window(|w| this.track_geometry(w));
                 }
@@ -693,6 +809,7 @@ impl Controller {
                 );
                 if signed_in {
                     this.window.global::<State>().set_tab(0);
+                    this.open_page(0);
                     this.send(Command::AddPaths(paths));
                 }
             });
@@ -712,6 +829,16 @@ impl Controller {
             y: position.y,
             maximized: false,
         });
+    }
+}
+
+fn page_of(key: winit::keyboard::PhysicalKey) -> Option<i32> {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    match key {
+        PhysicalKey::Code(KeyCode::Digit1 | KeyCode::Numpad1) => Some(0),
+        PhysicalKey::Code(KeyCode::Digit2 | KeyCode::Numpad2) => Some(1),
+        PhysicalKey::Code(KeyCode::Digit3 | KeyCode::Numpad3) => Some(2),
+        _ => None,
     }
 }
 

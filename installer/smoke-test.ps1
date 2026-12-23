@@ -71,6 +71,17 @@ try {
     # The update: the app is still open when the installer starts.
     Start-Process -FilePath $app
     $running = Wait-AppWindow
+
+    # Open for longer than the installer waits: it gives up and changes nothing.
+    # A removed file shows whether it wrote any.
+    $kdxExe = Join-Path $program 'kdx.exe'
+    Remove-Item $kdxExe
+    $refused = Start-Watched $Installer ($silent + '/RELAUNCH=1' + "/LOG=$setupLog")
+    Assert ($refused.WaitForExit(180000)) 'an update of an app that stays open ends'
+    Assert ($refused.ExitCode -ne 0) "it fails (exit code $($refused.ExitCode))"
+    Assert (-not $running.HasExited) 'the open app is left alone'
+    Assert (-not (Test-Path $kdxExe)) 'no file was changed'
+
     $update = Start-Watched $Installer ($silent + '/RELAUNCH=1' + "/LOG=$setupLog")
     Assert (-not $update.WaitForExit(10000)) 'the update waits for the open app'
     Assert (-not $running.HasExited) 'the update leaves the open app alone'
@@ -78,6 +89,7 @@ try {
     Assert-Success $update 'updating'
     $relaunched = Wait-AppWindow
     Assert ($relaunched.Id -ne $running.Id) 'the update opens the app again'
+    Assert (Test-Path $kdxExe) 'the update puts the files back'
     Close-App $relaunched
 
     Assert-Success (Start-Watched (Join-Path $program 'unins000.exe') $silent) 'removing'

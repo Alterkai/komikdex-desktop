@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use komikdex_core::engine::{
     Account, ChapterId, Command, Engine, MangaMatch, MangaRef, OnChange, QueuedState, Snapshot,
+    UpdateState,
 };
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -27,12 +28,16 @@ const DROP_SETTLES: Duration = Duration::from_millis(100);
 
 #[path = "app/library.rs"]
 mod library_actions;
+#[path = "app/update.rs"]
+mod update_actions;
 
 enum Confirm {
     SignOut,
     Close,
     /// Chapter id.
     RestoreImages(String),
+    /// While something is at work; "no" means afterwards.
+    Update,
 }
 
 enum Menu {
@@ -81,6 +86,13 @@ struct Local {
     /// The library was asked for since signing in, so the tabs can be right.
     asked_library: bool,
     modifiers: winit::keyboard::ModifiersState,
+    /// "Nanti": the update bar stays away until the next start.
+    update_hidden: bool,
+    /// Install the downloaded version once nothing is at work.
+    update_after: bool,
+    /// Tests look here instead of opening a browser.
+    #[cfg(test)]
+    browsed: Vec<String>,
 }
 
 pub struct Controller {
@@ -176,6 +188,7 @@ impl Controller {
 
     /// Draws `snapshot`; `now` feeds the time estimate.
     pub fn apply(&self, snapshot: Snapshot, now: Instant) {
+        let was_ready = self.update_state() == Some(UpdateState::Ready);
         let signed_out;
         {
             let mut local = self.local.borrow_mut();
@@ -204,6 +217,7 @@ impl Controller {
             local.picking = None;
             local.choices = Choices::default();
             local.asked_library = false;
+            local.confirm = None;
             self.window.global::<State>().set_page(0);
         }
         self.refresh();
@@ -220,6 +234,7 @@ impl Controller {
         if ask {
             self.load_library();
         }
+        self.follow_update(was_ready);
     }
 
     /// Writes everything derived from the snapshot into the window.
@@ -257,6 +272,8 @@ impl Controller {
         state.set_outdated(snapshot.outdated.is_some());
         let detail = snapshot.outdated.as_ref().map(view::outdated_detail);
         state.set_outdated_detail(detail.unwrap_or_default().into());
+        update_actions::show(&state, local);
+        let snapshot = &local.snapshot;
 
         // A field whose chapter is gone cannot report losing the keyboard.
         if local.editing.as_deref().is_some_and(|field| {
@@ -513,14 +530,19 @@ impl Controller {
         let kind = self.local.borrow_mut().confirm.take();
         match kind {
             Some(Confirm::SignOut) => self.send(Command::SignOut),
-            Some(Confirm::Close) => {
-                self.save_geometry();
-                let _ = self.window.hide();
-                let _ = slint::quit_event_loop();
-            }
+            Some(Confirm::Close) => self.quit(),
+            Some(Confirm::Update) => self.install(),
             Some(Confirm::RestoreImages(id)) => self.send(Command::RestoreImages(id)),
             None => {}
         }
+    }
+
+    /// Closes the app the way the close button does: what runs is stopped and
+    /// kept when the engine is dropped.
+    fn quit(&self) {
+        self.save_geometry();
+        let _ = self.window.hide();
+        let _ = slint::quit_event_loop();
     }
 
     /// Shows one folder dialog at a time and hands over what was chosen.
@@ -581,11 +603,18 @@ impl Controller {
             _ => return,
         };
         if url.starts_with("https://") || url.starts_with("http://") {
-            // Starting a browser can take a while.
-            std::thread::spawn(move || {
-                let _ = webbrowser::open(&url);
-            });
+            self.browse(url);
         }
+    }
+
+    fn browse(&self, url: String) {
+        #[cfg(test)]
+        self.local.borrow_mut().browsed.push(url);
+        // Starting a browser can take a while.
+        #[cfg(not(test))]
+        std::thread::spawn(move || {
+            let _ = webbrowser::open(&url);
+        });
     }
 
     fn jump_to_problem(&self) {
@@ -701,6 +730,12 @@ impl Controller {
         ));
         on!(on_menu_chosen, |this, index| this.menu_chosen(index));
         on!(on_confirmed, |this| this.confirmed());
+        on!(on_confirm_closed, |this, declined| this
+            .confirm_closed(declined));
+        on!(on_install_update, |this| this.update_clicked());
+        on!(on_cancel_update, |this| this.send(Command::CancelUpdate));
+        on!(on_later_update, |this| this.later_update());
+        on!(on_open_release, |this| this.open_release());
         on!(on_open_page, |this, page| this.open_page(page));
         on!(on_reload_library, |this| this.load_library());
         on!(on_choose_backup_folder, |this| this.choose_backup_folder());

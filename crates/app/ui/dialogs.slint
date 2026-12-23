@@ -38,6 +38,7 @@ export component Dialog inherits Rectangle {
 
 export component ConfirmDialog inherits Dialog {
     callback accepted;
+    callback declined;
     name: State.confirm-title;
     Label {
         text: State.confirm-title;
@@ -55,7 +56,7 @@ export component ConfirmDialog inherits Dialog {
         spacing: 8px;
         Button {
             text: State.confirm-no;
-            clicked => { root.dismissed(); }
+            clicked => { root.declined(); }
             init => { self.take-focus(); }
         }
         Button {

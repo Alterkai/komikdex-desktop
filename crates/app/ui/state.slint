@@ -107,6 +107,18 @@ export global State {
     in property <bool> outdated;
     in property <string> outdated-detail;
 
+    // A newer version: the bar over the pages, and the button of the banner above.
+    in property <bool> update-bar;
+    in property <string> update-text;
+    // `update-text` for the banner, empty while there is only the button to show.
+    in property <string> update-note;
+    in property <string> update-action;
+    in property <bool> update-failed;
+    in property <bool> update-downloading;
+    in property <float> update-progress;
+    in property <bool> update-can-wait;
+    in property <bool> update-news;
+
     in property <[DraftItem]> drafts;
     in property <int> draft-count;
     in property <int> start-count;
@@ -271,4 +283,11 @@ export global Actions {
     callback preview-settings(another: bool);
 
     callback confirmed();
+    // The second button, or Esc.
+    callback confirm-closed(declined: bool);
+
+    callback install-update();
+    callback cancel-update();
+    callback later-update();
+    callback open-release();
 }

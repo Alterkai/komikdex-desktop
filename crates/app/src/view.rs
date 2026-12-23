@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use komikdex_core::engine::{
     Account, ChapterId, Draft, MangaMatch, MangaRef, Outdated, Problem, Queued, QueuedState,
-    Search, Snapshot,
+    Search, Snapshot, Update, UpdateState,
 };
 
 use crate::eta;
@@ -447,6 +447,57 @@ pub fn outdated_detail(outdated: &Outdated) -> String {
         "{} Versi terpasang {installed}{needed}.",
         komikdex_core::Error::Outdated { min_version: None }.message()
     )
+}
+
+/// What the update bar and the outdated banner say about a newer version.
+#[derive(Debug, Default, PartialEq)]
+pub struct UpdateView {
+    pub text: String,
+    /// The main button; empty when there is none.
+    pub action: &'static str,
+    /// Part done, while downloading.
+    pub progress: Option<f32>,
+    pub failed: bool,
+    /// "Nanti" makes sense.
+    pub can_wait: bool,
+}
+
+/// `after` is set when it installs by itself once the work is done.
+pub fn update(update: &Update, after: bool) -> UpdateView {
+    let version = &update.version;
+    let mut view = UpdateView::default();
+    match &update.state {
+        UpdateState::Available => {
+            view.text = format!("Versi {version} sudah ada");
+            view.action = "Perbarui";
+            view.can_wait = true;
+        }
+        UpdateState::Downloading { percent } => {
+            view.text = format!("Mengunduh versi {version}… {percent}%");
+            view.progress = Some(f32::from(*percent) / 100.0);
+        }
+        UpdateState::Ready => {
+            (view.text, view.action) = if after {
+                (
+                    format!("Versi {version} dipasang setelah semuanya selesai"),
+                    "Perbarui sekarang",
+                )
+            } else {
+                (format!("Versi {version} siap dipasang"), "Perbarui")
+            };
+            view.can_wait = true;
+        }
+        UpdateState::Installing | UpdateState::Launched => {
+            view.text = "Membuka pemasang…".into();
+        }
+        UpdateState::Failed(message) => {
+            view.text = message.clone();
+            view.action = "Coba lagi";
+            view.failed = true;
+            view.can_wait = true;
+        }
+    }
+    view
 }
 
 /// Whether closing the window now would interrupt something.

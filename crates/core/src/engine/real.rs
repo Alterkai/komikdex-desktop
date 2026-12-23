@@ -17,6 +17,7 @@ use crate::engine::publish::Publisher;
 use crate::engine::{Command, Engine, OnChange, Snapshot};
 use crate::error::{Error, Result};
 use crate::process::ProcessOptions;
+use crate::update::{self, UpdateConfig};
 
 pub type OpenBrowser = Arc<dyn Fn(&Url) + Send + Sync>;
 
@@ -53,6 +54,8 @@ pub struct Config {
     pub process: ProcessOptions,
     pub open_browser: OpenBrowser,
     pub delays: Delays,
+    /// `None` never looks for a new version.
+    pub update: Option<UpdateConfig>,
 }
 
 impl Config {
@@ -66,6 +69,7 @@ impl Config {
             process: ProcessOptions::default(),
             open_browser: Arc::new(auth::open_browser),
             delays: Delays::default(),
+            update: Some(UpdateConfig::default()),
         })
     }
 }
@@ -96,6 +100,7 @@ impl RealEngine {
     /// Fails with a message for the person, e.g. when the app is already open.
     pub fn start(config: Config, on_change: OnChange) -> Result<Self> {
         let lock = lock_instance(&config.data_dir)?;
+        update::clean(&config.data_dir);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("kdx-engine-worker")

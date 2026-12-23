@@ -1,0 +1,54 @@
+import { Theme } from "theme.slint";
+import { State, Actions } from "state.slint";
+import { Button, ButtonKind, Label, ProgressBar } from "components.slint";
+
+// Above every page when a newer version is out.
+export component UpdateBar inherits Rectangle {
+    background: Theme.blue-tint;
+    HorizontalLayout {
+        padding: 6px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+        Label {
+            text: State.update-text;
+            color: State.update-failed ? Theme.danger : Theme.text;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        if State.update-downloading: VerticalLayout {
+            alignment: center;
+            ProgressBar {
+                width: 160px;
+                value: State.update-progress;
+                label: State.update-text;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                if State.update-news: Button {
+                    kind: ButtonKind.ghost;
+                    text: "Yang baru";
+                    text-color: Theme.blue-text;
+                    clicked => { Actions.open-release(); }
+                }
+                if State.update-action != "": Button {
+                    text: State.update-action;
+                    kind: ButtonKind.primary;
+                    clicked => { Actions.install-update(); }
+                }
+                if State.update-downloading: Button {
+                    text: "Batal";
+                    label: "Batal mengunduh";
+                    clicked => { Actions.cancel-update(); }
+                }
+                if State.update-can-wait: Button {
+                    text: "Nanti";
+                    clicked => { Actions.later-update(); }
+                }
+            }
+        }
+    }
+}

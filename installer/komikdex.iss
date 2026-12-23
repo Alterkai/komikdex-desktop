@@ -152,7 +152,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\kdx.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\KomikDex"; Filename: "{app}\{#AppExe}"
@@ -165,6 +164,9 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,KomikDex}"; Flags: 
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: Relaunching
 
 [Code]
+var
+  Installed: Boolean;
+
 function Relaunching: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
@@ -183,6 +185,26 @@ begin
     Tries := Tries + 1;
   end;
   Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+{ The app closed itself for this update. If the update fails after that, the
+  installed version is opened again. }
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+  App: String;
+begin
+  if Installed or not Relaunching or CheckForMutexes('{#RunningMutex}') then
+    Exit;
+  App := ExpandConstant('{localappdata}\Programs\KomikDex\{#AppExe}');
+  if FileExists(App) then
+    Exec(App, '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 { The data stays unless the person says otherwise; a silent removal keeps it. }

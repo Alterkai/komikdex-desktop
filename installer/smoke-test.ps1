@@ -54,16 +54,17 @@ try {
     Set-Content (Join-Path $data 'smoke-marker.txt') 'keep me'
 
     Assert-Success (Start-Watched $Installer ($silent + "/LOG=$setupLog")) 'installing'
-    foreach ($file in $app, (Join-Path $program 'kdx.exe'), (Join-Path $program 'unins000.exe')) {
+    foreach ($file in $app, (Join-Path $program 'unins000.exe')) {
         Assert (Test-Path $file) "$file exists"
     }
     $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\KomikDex.lnk'
     Assert (Test-Path $shortcut) 'the Start menu has a shortcut'
     Assert ((Get-Item $app).VersionInfo.ProductVersion.Trim() -eq $Version) "the app is version $Version"
     Assert ((Get-Item $Installer).VersionInfo.ProductVersion.Trim() -eq $Version) "the installer is version $Version"
-    $kdx = & (Join-Path $program 'kdx.exe') --version
+    $kdxExe = 'target\release\kdx.exe'
+    $kdx = & $kdxExe --version
     Assert ($kdx -eq "kdx $Version") "kdx says '$kdx'"
-    foreach ($file in $app, (Join-Path $program 'kdx.exe')) {
+    foreach ($file in $app, $kdxExe) {
         Assert (-not (Select-String -Path $file -Pattern 'VCRUNTIME140' -Quiet)) "$file needs no Visual C++ runtime"
     }
     Assert (-not (Get-Process komikdex-desktop -ErrorAction SilentlyContinue)) 'installing silently does not open the app'
@@ -73,14 +74,13 @@ try {
     $running = Wait-AppWindow
 
     # Open for longer than the installer waits: it gives up and changes nothing.
-    # A removed file shows whether it wrote any.
-    $kdxExe = Join-Path $program 'kdx.exe'
-    Remove-Item $kdxExe
+    # A removed shortcut shows whether it wrote any.
+    Remove-Item $shortcut
     $refused = Start-Watched $Installer ($silent + '/RELAUNCH=1' + "/LOG=$setupLog")
     Assert ($refused.WaitForExit(180000)) 'an update of an app that stays open ends'
     Assert ($refused.ExitCode -ne 0) "it fails (exit code $($refused.ExitCode))"
     Assert (-not $running.HasExited) 'the open app is left alone'
-    Assert (-not (Test-Path $kdxExe)) 'no file was changed'
+    Assert (-not (Test-Path $shortcut)) 'no file was changed'
 
     $update = Start-Watched $Installer ($silent + '/RELAUNCH=1' + "/LOG=$setupLog")
     Assert (-not $update.WaitForExit(10000)) 'the update waits for the open app'
@@ -89,8 +89,19 @@ try {
     Assert-Success $update 'updating'
     $relaunched = Wait-AppWindow
     Assert ($relaunched.Id -ne $running.Id) 'the update opens the app again'
-    Assert (Test-Path $kdxExe) 'the update puts the files back'
+    Assert (Test-Path $shortcut) 'the update puts the files back'
     Close-App $relaunched
+
+    # It fails after the app closed: the person still gets the app back.
+    # Held the way a virus scanner may do it: it can be run, but not replaced.
+    $held = [IO.File]::Open($app, 'Open', 'Read', 'Read')
+    try {
+        $failed = Start-Watched $Installer ($silent + '/RELAUNCH=1' + "/LOG=$setupLog")
+        Assert ($failed.WaitForExit(180000)) 'an update that cannot write ends'
+        Assert ($failed.ExitCode -ne 0) "it fails (exit code $($failed.ExitCode))"
+    }
+    finally { $held.Dispose() }
+    Close-App (Wait-AppWindow)
 
     Assert-Success (Start-Watched (Join-Path $program 'unins000.exe') $silent) 'removing'
     foreach ($i in 1..60) {

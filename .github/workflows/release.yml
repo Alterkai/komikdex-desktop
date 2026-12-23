@@ -5,6 +5,7 @@ name: release
 on:
   push:
     tags: ['v*.*.*']
+    branches: [feat/installer-release]
   workflow_dispatch:
 
 concurrency:

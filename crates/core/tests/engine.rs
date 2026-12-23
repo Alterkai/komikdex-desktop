@@ -9,9 +9,10 @@ use komikdex_core::api::Timing;
 use komikdex_core::auth::TokenStore;
 use komikdex_core::engine::{
     Account, Command, Config, Delays, Draft, Engine, MangaMatch, MangaRef, Problem, QueuedState,
-    RealEngine, Snapshot,
+    RealEngine, Snapshot, UpdateState,
 };
 use komikdex_core::process::ProcessOptions;
+use komikdex_core::update::UpdateConfig;
 use komikdex_core::{Error, Result, Secret};
 use serde_json::json;
 
@@ -48,6 +49,7 @@ struct Bench {
     engine: Option<RealEngine>,
     notify: Duration,
     reconnect: Duration,
+    update: Option<UpdateConfig>,
 }
 
 fn delays() -> Delays {
@@ -100,6 +102,7 @@ impl Bench {
             engine: None,
             notify: delays().notify,
             reconnect: Duration::from_millis(20),
+            update: None,
         }
     }
 
@@ -117,6 +120,7 @@ impl Bench {
             token_store: Box::new(self.token.clone()),
             process: ProcessOptions::default(),
             open_browser: Arc::new(|_| {}),
+            update: self.update.clone(),
             delays: Delays {
                 notify: self.notify,
                 reconnect_min: self.reconnect,
@@ -839,4 +843,102 @@ fn a_title_search_can_find_the_version_too_old() {
     bench.set(|w| w.outdated = false);
     bench.send(Command::CheckVersion);
     bench.wait(ready(1));
+}
+
+/// A pretend GitHub with version 9.0.0; the bench looks there for updates.
+fn publish(bench: &mut Bench, installer: &'static [u8]) -> wiremock::MockServer {
+    use sha2::Digest;
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = bench._server.block_on(MockServer::start());
+    let name = "KomikDex-Setup-9.0.0.exe";
+    let file = format!("/Alterkai/komikdex-desktop/releases/download/v9.0.0/{name}");
+    let release = json!({
+        "tag_name": "v9.0.0",
+        "assets": [{
+            "name": name,
+            "browser_download_url": format!("{}{file}", server.uri()),
+            "size": installer.len(),
+            "digest": format!("sha256:{}", hex::encode(sha2::Sha256::digest(installer))),
+        }],
+    });
+    bench._server.block_on(async {
+        Mock::given(path("/repos/Alterkai/komikdex-desktop/releases/latest"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(release))
+            .mount(&server)
+            .await;
+        Mock::given(path(file.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(installer))
+            .mount(&server)
+            .await;
+    });
+    bench.update = Some(UpdateConfig {
+        api_base: server.uri(),
+        download_base: server.uri(),
+        current: "1.0.0".into(),
+        installed: true,
+        first_check: Duration::from_millis(5),
+        ..UpdateConfig::default()
+    });
+    server
+}
+
+fn update_state(wanted: UpdateState) -> impl Fn(&Snapshot) -> bool {
+    move |s| s.update.as_ref().is_some_and(|u| u.state == wanted)
+}
+
+#[test]
+fn a_new_version_is_downloaded_and_checked_again_before_it_runs() {
+    let mut bench = Bench::new();
+    let _github = publish(&mut bench, b"pretend installer");
+    let left = bench.data.path().join("updates/old.part");
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    std::fs::write(&left, b"old").unwrap();
+    bench.start();
+    assert!(!left.exists(), "leftovers go at start");
+
+    let found = bench.wait(update_state(UpdateState::Available));
+    let update = found.update.unwrap();
+    assert_eq!(
+        (update.version.as_str(), update.installable),
+        ("9.0.0", true)
+    );
+
+    bench.send(Command::DownloadUpdate);
+    bench.wait(update_state(UpdateState::Ready));
+    let file = bench.data.path().join("updates/KomikDex-Setup-9.0.0.exe");
+    std::fs::write(&file, b"tampered with!!!!").unwrap();
+    bench.send(Command::InstallUpdate);
+    bench.wait(|s| {
+        matches!(
+            s.update.as_ref().map(|u| &u.state),
+            Some(UpdateState::Failed(_))
+        )
+    });
+}
+
+#[test]
+fn a_copy_that_was_not_installed_is_only_told_about_it() {
+    let mut bench = Bench::new();
+    let github = publish(&mut bench, b"pretend installer");
+    bench.update.as_mut().unwrap().installed = false;
+    bench.start();
+    let found = bench.wait(update_state(UpdateState::Available));
+    assert!(!found.update.unwrap().installable);
+    bench.send(Command::DownloadUpdate);
+    bench.send(Command::Pause);
+    bench.wait(|s| s.paused);
+    let asked = bench._server.block_on(github.received_requests()).unwrap();
+    assert_eq!(asked.len(), 1);
+}
+
+#[test]
+fn being_refused_as_too_old_looks_for_an_update_at_once() {
+    let mut bench = Bench::new();
+    let _github = publish(&mut bench, b"pretend installer");
+    bench.update.as_mut().unwrap().first_check = Duration::from_secs(3600);
+    bench.set(|w| w.outdated = true);
+    bench.start();
+    bench.wait(|s| s.outdated.is_some() && s.update.is_some());
 }

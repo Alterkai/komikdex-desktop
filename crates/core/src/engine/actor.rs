@@ -20,6 +20,7 @@ use crate::engine::names::{self, normalise};
 use crate::engine::publish::Publisher;
 use crate::engine::queue::{Running, is_offline};
 use crate::engine::scan::{self, Scanned};
+use crate::engine::updates::{self, Updates};
 use crate::engine::{
     Account, ChapterId, Command, Config, Delays, GroupRef, MangaRef, OpenBrowser, Outdated,
     Problem, Search, Snapshot,
@@ -48,6 +49,7 @@ pub(super) enum Msg {
     Uploaded(u64, Result<()>),
     Reconnect(u64),
     Library(library::Msg),
+    Update(updates::Msg),
     /// The server refused this version.
     Outdated,
 }
@@ -95,6 +97,7 @@ pub(super) struct Actor {
     offline_start: bool,
     /// Set while the server refuses this version; not kept on disk.
     pub outdated: Option<Outdated>,
+    pub updates: Updates,
 
     pub drafts: Vec<DraftItem>,
     pub queue: Vec<QueueItem>,
@@ -200,6 +203,7 @@ impl Actor {
             checking: None,
             offline_start: false,
             outdated: None,
+            updates: Updates::new(config.update),
             drafts,
             queue,
             next_id,
@@ -254,6 +258,7 @@ impl Actor {
             self.need_chapters(&manga);
         }
         self.read_backup_folder();
+        self.plan_update_checks();
         loop {
             self.next_search();
             self.pump();
@@ -282,6 +287,7 @@ impl Actor {
                 }
                 self.stop_running(crate::engine::queue::Stop::Keep);
                 self.stop_library_job();
+                self.updates.cancel();
             }
             Msg::Scanned(scanned) => self.scanned(scanned),
             Msg::Matched(key, result) => self.matched(key, result),
@@ -301,6 +307,7 @@ impl Actor {
             Msg::Progress(run, event) => self.progress(run, event),
             Msg::Uploaded(run, result) => self.uploaded(run, result),
             Msg::Library(message) => self.library_message(message),
+            Msg::Update(message) => self.update_message(message),
             Msg::Reconnect(id) => {
                 if self.reconnect == Some(id) {
                     self.reconnect = None;
@@ -323,6 +330,7 @@ impl Actor {
         self.lost_connection = false;
         self.offline_start = false;
         self.planned_check += 1;
+        self.check_update();
     }
 
     fn check_version(&mut self) {
@@ -393,7 +401,13 @@ impl Actor {
             Command::StopLibraryJob => self.stop_library_job(),
             Command::RestoreBackup(folder) => self.restore_backup(folder),
             Command::RestoreImages(chapter) => self.restore_images(chapter),
-            Command::CheckVersion => self.check_version(),
+            Command::CheckVersion => {
+                self.check_version();
+                self.check_update();
+            }
+            Command::DownloadUpdate => self.download_update(),
+            Command::CancelUpdate => self.cancel_update(),
+            Command::InstallUpdate => self.install_update(),
         }
     }
 
@@ -401,7 +415,7 @@ impl Actor {
         self.drafts.iter_mut().find(|d| d.id == id)
     }
 
-    fn after(&self, delay: Duration, message: Msg) {
+    pub fn after(&self, delay: Duration, message: Msg) {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
@@ -1026,6 +1040,7 @@ impl Actor {
             notice,
             library: self.library_view(),
             outdated: self.outdated.clone(),
+            update: self.updates.update.clone(),
         }
     }
 

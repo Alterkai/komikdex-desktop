@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { State, Actions } from "state.slint";
-import { Button, Label } from "components.slint";
+import { Button, ButtonKind, Label } from "components.slint";
 
 // Above every page while the website refuses this version. It covers nothing, so
 // what is there can still be read.
@@ -26,14 +26,33 @@ export component OutdatedBanner inherits Rectangle {
                 color: Theme.warning;
                 wrap: word-wrap;
             }
+            // How the download is going.
+            if State.update-note != "": Label {
+                text: State.update-note;
+                color: State.update-failed ? Theme.danger : Theme.text;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
         }
         VerticalLayout {
             alignment: center;
-            Button {
-                text: "Cek lagi";
-                clicked => { Actions.check-version(); }
+            HorizontalLayout {
+                spacing: 8px;
+                if State.update-action != "": Button {
+                    text: State.update-action;
+                    kind: ButtonKind.primary;
+                    clicked => { Actions.install-update(); }
+                }
+                if State.update-downloading: Button {
+                    text: "Batal";
+                    label: "Batal mengunduh";
+                    clicked => { Actions.cancel-update(); }
+                }
+                Button {
+                    text: "Cek lagi";
+                    clicked => { Actions.check-version(); }
+                }
             }
-            // A download button goes here once there is a download page.
         }
     }
 }

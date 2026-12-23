@@ -11,6 +11,8 @@ use crate::headless;
 
 #[path = "library_tests.rs"]
 mod library;
+#[path = "update_tests.rs"]
+mod update;
 
 #[derive(Default)]
 struct Recorder {

@@ -165,6 +165,7 @@ impl Bench {
             token_store: Box::new(self.token.clone()),
             process: ProcessOptions::default(),
             open_browser: Arc::new(|_| {}),
+            update: None,
             delays: Delays {
                 api: Timing::fast(),
                 search_debounce: Duration::from_millis(1),

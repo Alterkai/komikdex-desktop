@@ -9,8 +9,9 @@ use komikdex_core::engine::{
     Account, ChapterId, Command, Draft, Engine, Estimate, GroupRef, Library, LibraryFailure,
     LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
     OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Sample, SampleSide,
-    Snapshot,
+    Snapshot, Update, UpdateState,
 };
+use komikdex_core::update::UpdateError;
 
 const TICK: Duration = Duration::from_millis(120);
 
@@ -364,11 +365,32 @@ pub fn scene(name: &str) -> Snapshot {
             ]);
         }
         "signin-outdated" => snapshot.account = Account::SignedOut { reason: None },
+        "update" | "update-downloading" | "update-failed" => {
+            snapshot.drafts = sample_drafts();
+        }
+        "update-busy" => {
+            snapshot.drafts = sample_drafts();
+            snapshot.queue = sample_queue();
+        }
         _ => {}
     }
     if name.contains("outdated") {
         snapshot.outdated = Some(Outdated {
             min_version: Some("1.2.0".into()),
+        });
+    }
+    if name.starts_with("update") || name == "outdated" {
+        let state = match name {
+            "update-downloading" => UpdateState::Downloading { percent: 42 },
+            "update-failed" => UpdateState::Failed(UpdateError::Network.message().into()),
+            "update-busy" => UpdateState::Ready,
+            _ => UpdateState::Available,
+        };
+        snapshot.update = Some(Update {
+            version: "1.2.0".into(),
+            page: "https://github.com/Alterkai/komikdex-desktop/releases".into(),
+            installable: true,
+            state,
         });
     }
     if name.starts_with("backup") || name.starts_with("slim") || name == "drafts-many" {
@@ -430,7 +452,19 @@ impl Demo {
                 ..
             })
         );
-        uploading || working || self.approval > 0 || self.searching > 0 || self.scanning > 0
+        let downloading = matches!(
+            self.snapshot.update,
+            Some(Update {
+                state: UpdateState::Downloading { .. },
+                ..
+            })
+        );
+        uploading
+            || working
+            || downloading
+            || self.approval > 0
+            || self.searching > 0
+            || self.scanning > 0
     }
 
     fn step(&mut self) {
@@ -479,6 +513,17 @@ impl Demo {
             }
         }
         self.step_library();
+        if let Some(update) = &mut self.snapshot.update
+            && let UpdateState::Downloading { percent } = update.state
+        {
+            update.state = if percent < 100 {
+                UpdateState::Downloading {
+                    percent: (percent + 4).min(100),
+                }
+            } else {
+                UpdateState::Ready
+            };
+        }
         if self.snapshot.paused {
             return;
         }
@@ -653,6 +698,22 @@ impl Demo {
             Command::RestoreBackup(_) => {}
             Command::RestoreImages(id) => snapshot.library.optimized.retain(|c| c.id != id),
             Command::CheckVersion => snapshot.outdated = None,
+            Command::DownloadUpdate => {
+                if let Some(update) = &mut snapshot.update {
+                    update.state = UpdateState::Downloading { percent: 0 };
+                }
+            }
+            Command::CancelUpdate => {
+                if let Some(update) = &mut snapshot.update {
+                    update.state = UpdateState::Available;
+                }
+            }
+            // Closes the window, as the real installer would have it do.
+            Command::InstallUpdate => {
+                if let Some(update) = &mut snapshot.update {
+                    update.state = UpdateState::Launched;
+                }
+            }
         }
     }
 }

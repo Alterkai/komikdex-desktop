@@ -1,0 +1,123 @@
+name: release
+
+# A tag vX.Y.Z publishes the release. Started by hand, it only builds and tests
+# the installer and keeps it as an artifact of the run.
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      # The C runtime goes inside the exe: a fresh Windows may not have it, and a
+      # per-person installer cannot add it.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the version
+        id: version
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'komikdex-desktop').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Version '$version' is not X.Y.Z." }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cne "v$version") {
+              throw "Tag $env:GITHUB_REF_NAME does not match the workspace version $version."
+            }
+            git merge-base --is-ancestor HEAD origin/main
+            if ($LASTEXITCODE -ne 0) { throw 'The tagged commit is not on main.' }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p kdx -p komikdex-desktop
+      - name: Build the installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --version=6.7.1 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup could not be installed.' }
+          }
+          # The icon that build.rs made from the logo.
+          # Where Cargo puts it differs between versions, so it is searched for.
+          $icon = Get-ChildItem target -Recurse -Filter komikdex.ico |
+            Sort-Object LastWriteTime | Select-Object -Last 1
+          if (-not $icon) { throw 'The build wrote no icon.' }
+          & $iscc "/DAppVersion=$env:VERSION" "/DIconFile=$($icon.FullName)" installer\komikdex.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
+      - name: Test installing, updating and removing
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./installer/smoke-test.ps1 -Installer "target/installer/KomikDex-Setup-$env:VERSION.exe" -Version $env:VERSION
+      - name: Collect the files
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item "target/installer/KomikDex-Setup-$env:VERSION.exe" dist
+          Compress-Archive -Path target/release/kdx.exe -DestinationPath "dist/kdx-$env:VERSION-windows-x64.zip"
+          $sums = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n"
+          }
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", -join $sums)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: komikdex-${{ steps.version.outputs.version }}-windows-x64
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: komikdex-${{ needs.build.outputs.version }}-windows-x64
+          path: dist
+      # A draft until every file is there, so the app never sees half a release.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          # A draft left by a failed run is replaced; a published release is not touched.
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            [ "$draft" = true ] || { echo "Release $tag is already published." >&2; exit 1; }
+            gh release delete "$tag" --yes
+          fi
+          notes=(--generate-notes)
+          if [ -f "docs/releases/$VERSION.md" ]; then
+            notes=(--notes-file "docs/releases/$VERSION.md")
+          fi
+          gh release create "$tag" --draft --verify-tag --title "KomikDex $VERSION" "${notes[@]}"
+          gh release upload "$tag" dist/*
+          gh release edit "$tag" --draft=false

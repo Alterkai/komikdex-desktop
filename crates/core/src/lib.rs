@@ -12,6 +12,7 @@ pub mod rules;
 mod secret;
 #[cfg(test)]
 mod test_images;
+pub mod update;
 pub mod upload;
 
 pub use error::{Error, PageFailure, Result};

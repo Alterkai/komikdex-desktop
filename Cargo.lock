@@ -2845,7 +2845,7 @@ dependencies = [
 
 [[package]]
 name = "kdx"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "dirs",
@@ -2896,7 +2896,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "komikdex-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "dirs",
  "image",
@@ -2907,12 +2907,13 @@ dependencies = [
  "slint",
  "slint-build",
  "webbrowser",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
 [[package]]
 name = "komikdex_core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "fast_image_resize",

@@ -65,6 +65,11 @@ pub enum Command {
     RestoreImages(String),
     /// Leaves [`Snapshot::outdated`] and asks the server once more.
     CheckVersion,
+    /// Fetches the installer of [`Snapshot::update`].
+    DownloadUpdate,
+    CancelUpdate,
+    /// Starts the downloaded installer, after which the app has to close.
+    InstallUpdate,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -87,12 +92,39 @@ pub struct Snapshot {
     /// The server no longer accepts this version: nothing is sent to it, and
     /// what was running waits.
     pub outdated: Option<Outdated>,
+    /// A newer version that was published.
+    pub update: Option<Update>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outdated {
     /// The oldest version the server accepts, when it says.
     pub min_version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    /// Such as "1.2.0".
+    pub version: String,
+    /// The release on GitHub.
+    pub page: String,
+    /// The app can install it itself; otherwise only the page is offered.
+    pub installable: bool,
+    pub state: UpdateState,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpdateState {
+    Available,
+    Downloading {
+        percent: u8,
+    },
+    /// Downloaded and checked.
+    Ready,
+    Installing,
+    /// The installer runs and waits for the app to close.
+    Launched,
+    Failed(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -406,3 +438,4 @@ mod publish;
 mod queue;
 mod real;
 mod scan;
+mod updates;

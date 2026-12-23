@@ -58,7 +58,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup could not be installed.' }
           }
           # The icon that build.rs made from the logo.
-          $icon = Get-ChildItem target/release/build/komikdex-desktop-*/out/komikdex.ico |
+          # Where Cargo puts it differs between versions, so it is searched for.
+          $icon = Get-ChildItem target -Recurse -Filter komikdex.ico |
             Sort-Object LastWriteTime | Select-Object -Last 1
           if (-not $icon) { throw 'The build wrote no icon.' }
           & $iscc "/DAppVersion=$env:VERSION" "/DIconFile=$($icon.FullName)" installer\komikdex.iss

@@ -22,6 +22,14 @@ slint = { version = "1.19.1", default-features = false, features = ["std", "comp
 [target.'cfg(target_os = "linux")'.dependencies]
 slint = { version = "1.19.1", default-features = false, features = ["backend-winit-x11", "backend-winit-wayland"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_System_SystemServices",
+    "Win32_Security",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
 [build-dependencies]
 slint-build = "1.19.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "ico"] }

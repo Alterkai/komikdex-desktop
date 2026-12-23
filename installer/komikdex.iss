@@ -167,7 +167,7 @@ Filename: "{app}\{#AppExe}"; Flags: nowait; Check: Relaunching
 [Code]
 function Relaunching: Boolean;
 begin
-  Result := ExpandConst('{param:RELAUNCH|0}') = '1';
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
 
 { A silent update starts while the app is still closing, so give it a minute.
@@ -192,12 +192,12 @@ var
 begin
   if (CurUninstallStep <> usPostUninstall) or UninstallSilent then
     Exit;
-  Data := ExpandConst('{localappdata}\KomikDex');
+  Data := ExpandConstant('{localappdata}\KomikDex');
   if DirExists(Data) and (SuppressibleMsgBox(CustomMessage('DeleteData'),
     mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then
   begin
     DelTree(Data, True, True, True);
     { Where the window was. }
-    DelTree(ExpandConst('{userappdata}\KomikDex Desktop'), True, True, True);
+    DelTree(ExpandConstant('{userappdata}\KomikDex Desktop'), True, True, True);
   end;
 end;

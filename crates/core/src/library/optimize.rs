@@ -384,7 +384,7 @@ impl Optimize<'_> {
         let budget = Arc::new(Budget::new(self.options.memory_budget));
         let mut result = Ok(());
         for (summary, _) in todo {
-            if let Err(error) = self.wait_for_uploads().await {
+            if let Err(error) = self.job.wait_for_uploads(&mut self.uploading).await {
                 result = Err(error);
                 break;
             }
@@ -425,20 +425,6 @@ impl Optimize<'_> {
         }
         let _ = std::fs::remove_dir_all(&work);
         result
-    }
-
-    async fn wait_for_uploads(&mut self) -> Result<()> {
-        self.job.check()?;
-        if !*self.uploading.borrow() {
-            return Ok(());
-        }
-        self.job
-            .report(Report::Waiting("Menunggu unggahan selesai".into()));
-        // An error means the engine is gone, which cancels the job anyway.
-        let idle = self.uploading.wait_for(|busy| !*busy);
-        let _ = self.job.guard(idle).await?;
-        self.job.report(Report::Running);
-        Ok(())
     }
 
     /// Learns from a freshly loaded chapter what became of an unanswered request.

@@ -25,7 +25,9 @@ slint = { version = "1.19.1", default-features = false, features = ["backend-win
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Wdk_System_SystemServices",
+    "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }

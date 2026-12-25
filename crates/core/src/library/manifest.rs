@@ -30,6 +30,9 @@ pub(crate) struct Manifest {
     pub complete: bool,
     /// In reading order.
     pub pages: Vec<ManifestPage>,
+    /// Unix seconds; set once a newer copy took its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -3,6 +3,8 @@
 slint::include_modules!();
 
 mod app;
+mod auto;
+mod background;
 #[cfg(feature = "demo")]
 mod demo;
 mod eta;
@@ -14,6 +16,7 @@ mod library;
 mod shots;
 mod startup;
 mod sync;
+mod task;
 mod view;
 mod when;
 
@@ -25,24 +28,31 @@ use komikdex_core::api::DEFAULT_API;
 use komikdex_core::engine::{Config, Engine, OnChange, RealEngine};
 use slint::ComponentHandle;
 
-/// THE place where the real engine is created. The error is shown to the person.
-fn create_engine(on_change: OnChange) -> Result<Arc<dyn Engine>, app::Failure> {
+fn failure(error: Error) -> app::Failure {
+    startup::record_error(&error);
+    app::Failure {
+        message: error.message(),
+        needs_newer: matches!(error, Error::NewerData),
+    }
+}
+
+fn config() -> Result<Config, app::Failure> {
     let api = std::env::var("KDX_API").unwrap_or_else(|_| DEFAULT_API.to_string());
     let data_dir = startup::data_dir().ok_or("Folder data aplikasi tidak ditemukan.")?;
-    let engine = Config::new(&api, data_dir)
-        .and_then(|config| RealEngine::start(config, on_change))
-        .map_err(|error| {
-            startup::record_error(&error);
-            app::Failure {
-                message: error.message(),
-                needs_newer: matches!(error, Error::NewerData),
-            }
-        })?;
+    Config::new(&api, data_dir).map_err(failure)
+}
+
+/// THE place where the real engine is created. The error is shown to the person.
+fn create_engine(on_change: OnChange) -> Result<Arc<dyn Engine>, app::Failure> {
+    let engine = RealEngine::start(config()?, on_change).map_err(failure)?;
     Ok(Arc::new(engine))
 }
 
 fn main() -> ExitCode {
     startup::record_panics();
+    if let Some(code) = background::from_args() {
+        return code;
+    }
     startup::hold_app_mutex();
     // A panic on another thread is only logged; one that reaches here ends the app.
     match std::panic::catch_unwind(run) {
@@ -74,15 +84,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .renderer_name("software".into())
         .select()?;
 
+    let real = || {
+        let controller = app::Controller::new(create_engine)?;
+        controller.follow_task(task::follow);
+        Ok::<_, slint::PlatformError>(controller)
+    };
     #[cfg(feature = "demo")]
     let controller = match args.as_slice() {
         [flag, scene] if flag == "--demo" => {
             app::Controller::new(|on_change| Ok(demo::live(scene, on_change)))?
         }
-        _ => app::Controller::new(create_engine)?,
+        _ => real()?,
     };
     #[cfg(not(feature = "demo"))]
-    let controller = app::Controller::new(create_engine)?;
+    let controller = real()?;
 
     controller.attach_desktop();
     controller.window().run()?;

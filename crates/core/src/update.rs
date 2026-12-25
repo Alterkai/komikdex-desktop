@@ -55,7 +55,7 @@ impl Default for UpdateConfig {
 }
 
 /// Inno Setup leaves its uninstaller beside the program.
-fn installed_by_setup() -> bool {
+pub fn installed_by_setup() -> bool {
     cfg!(windows)
         && std::env::current_exe()
             .ok()

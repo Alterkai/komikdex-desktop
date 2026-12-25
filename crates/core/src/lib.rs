@@ -3,6 +3,7 @@
 pub mod api;
 pub mod auth;
 mod awake;
+pub mod background;
 mod database;
 pub mod engine;
 mod error;

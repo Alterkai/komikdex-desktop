@@ -74,7 +74,7 @@ impl LibraryStore {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn setting(&self, key: &str) -> Result<Option<String>> {
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .db()
             .query_row(
@@ -85,7 +85,7 @@ impl LibraryStore {
             .optional()?)
     }
 
-    fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.db().execute(
             "INSERT OR REPLACE INTO library_settings VALUES (?1, ?2)",
             [key, value],

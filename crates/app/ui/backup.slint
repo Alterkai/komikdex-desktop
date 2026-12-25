@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { State, Actions, LibraryState } from "state.slint";
 import { Button, ButtonKind, Surface, Muted, Label } from "components.slint";
+import { AutoPanel } from "auto.slint";
 import { Column, WaitingForList, StaleWarning, JobPanel, PickList } from "library.slint";
 
 component Restore inherits VerticalLayout {
@@ -105,6 +106,9 @@ export component BackupPage inherits Column {
                 clicked => { Actions.open-backup-folder(); }
             }
         }
+    }
+    if State.library-state == LibraryState.ready && State.backup-folder != "" && !State.backup-job.expanded: AutoPanel {
+        compact: State.backup-job.failed != "";
     }
     if State.library-state == LibraryState.ready && State.backup-folder != "" && State.backup-summary != "": Label {
         text: State.backup-summary;

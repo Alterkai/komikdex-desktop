@@ -10,6 +10,8 @@ use slint::{Model, SharedString};
 use super::*;
 use crate::headless;
 
+#[path = "auto_tests.rs"]
+mod auto;
 #[path = "library_tests.rs"]
 mod library;
 #[path = "update_tests.rs"]

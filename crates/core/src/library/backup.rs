@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use futures_util::{StreamExt, stream};
 use image::{ImageFormat, ImageReader};
+use tokio::sync::watch;
 
 use crate::api::{ChapterPages, LibraryChapter, LibraryData, RemotePage};
 use crate::error::{Error, Result};
@@ -14,13 +15,16 @@ use crate::library::index::{self, Found, Index};
 use crate::library::manifest::{
     self, CHAPTER_FILE, FORMAT, MANGA_FILE, MangaManifest, Manifest, ManifestPage, TEMP_PREFIX,
 };
-use crate::library::{Failed, Job, Report, label, names};
+use crate::library::{Failed, Job, Report, label, names, versions};
+use crate::schedule;
 use crate::secret::Secret;
 
 const PARALLEL: usize = 4;
 /// Times the addresses of one chapter are asked for again after they expire.
 const REFRESHES: usize = 3;
 const ASIDE: &str = ".kdx-tmp-old-";
+/// Further than this from the website's clock, the one here is not trusted.
+const CLOCK_ERROR: i64 = 24 * 60 * 60;
 
 /// A folder that is removed again unless it got its final name.
 struct Temp(PathBuf);
@@ -40,18 +44,42 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .map_err(|e| Error::Io(io::Error::other(e)))
 }
 
-pub(crate) async fn run(job: &Job, root: &Path, mangas: &[String]) -> Result<()> {
-    if !root.is_dir() {
-        return Err(Error::Folder(io::ErrorKind::NotFound.into()));
+pub(crate) struct Order {
+    /// Manga ids; `None` is all of them.
+    pub mangas: Option<Vec<String>>,
+    /// How long old versions stay; `None` is for good.
+    pub keep_days: Option<u32>,
+    /// While this says so, the next chapter waits.
+    pub uploading: Option<watch::Receiver<bool>>,
+}
+
+fn check_folder(root: &Path) -> Result<()> {
+    match root.is_dir() {
+        true => Ok(()),
+        false => Err(Error::Folder(io::ErrorKind::NotFound.into())),
     }
+}
+
+/// What time it is, by the website's clock where possible.
+fn now(job: &Job) -> i64 {
+    job.api.server_now().unwrap_or_else(schedule::now)
+}
+
+/// The same, unless the clock here and that of the website disagree.
+fn trusted_now(server: Option<i64>, here: i64) -> Option<i64> {
+    server.filter(|server| (server - here).abs() <= CLOCK_ERROR)
+}
+
+pub(crate) async fn run(job: &Job, root: &Path, mut order: Order) -> Result<()> {
+    check_folder(root)?;
     let library = job.online(|| job.api.library()).await?;
-    let folder = root.to_path_buf();
+    let (folder, at) = (root.to_path_buf(), now(job));
     let index = blocking(move || {
         let index = index::scan(&folder);
         if index.leftovers.is_empty() {
             return index;
         }
-        clean(&index.leftovers);
+        clean(&folder, &index.leftovers, at);
         index::scan(&folder)
     })
     .await?;
@@ -60,7 +88,10 @@ pub(crate) async fn run(job: &Job, root: &Path, mangas: &[String]) -> Result<()>
     let (current, todo): (Vec<&LibraryChapter>, Vec<&LibraryChapter>) = library
         .chapters
         .iter()
-        .filter(|c| mangas.contains(&c.manga_id))
+        .filter(|c| {
+            let wanted = order.mangas.as_ref();
+            wanted.is_none_or(|w| w.contains(&c.manga_id))
+        })
         .partition(|c| versions.get(&c.id).is_some_and(|v| v.contains(&c.version)));
     job.report(Report::Totals {
         chapters: todo.len(),
@@ -76,20 +107,39 @@ pub(crate) async fn run(job: &Job, root: &Path, mangas: &[String]) -> Result<()>
     for chapter in current {
         writer.describe_again(chapter);
     }
+    let mut failed = false;
     for chapter in todo {
         job.check()?;
+        if let Some(uploading) = &mut order.uploading {
+            job.wait_for_uploads(uploading).await?;
+        }
         let name = label(writer.title(&chapter.manga_id), chapter.number);
         job.report(Report::Current(name.clone()));
         match writer.chapter(chapter).await {
             Ok(()) => {}
-            Err(Failed::Chapter(message)) => job.report(Report::Failure {
-                chapter: name,
-                message,
-            }),
+            Err(Failed::Chapter(message)) => {
+                // Such as a drive that was unplugged.
+                check_folder(root)?;
+                if job.gave_up() {
+                    return Err(Error::Network(message.into()));
+                }
+                failed = true;
+                job.report(Report::Failure {
+                    chapter: name,
+                    message,
+                });
+            }
             Err(Failed::Job(error)) => return Err(error),
         }
         job.connected();
         job.report(Report::ChapterDone);
+    }
+    if let Some(days) = order.keep_days
+        && !failed
+        && let Some(now) = trusted_now(job.api.server_now(), schedule::now())
+    {
+        let folder = root.to_path_buf();
+        blocking(move || versions::purge(&folder, days, now)).await?;
     }
     Ok(())
 }
@@ -228,6 +278,7 @@ impl Writer<'_> {
             version: detail.version.clone(),
             complete,
             pages: pages.into_values().collect(),
+            replaced_at: None,
         };
         manifest::write_json(&temp.0.join(CHAPTER_FILE), &manifest)?;
 
@@ -238,7 +289,10 @@ impl Writer<'_> {
                 manga.join(names::unique(&name, &names::taken_in(&manga)))
             }
         };
-        swap(&temp.0, &target, &|from, to| std::fs::rename(from, to))?;
+        let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
+        if let Some(aside) = swap(&temp.0, &target, &rename)? {
+            put_away(self.root, &aside, &target, now(self.job));
+        }
 
         if complete {
             self.job.report(Report::BackedUp {
@@ -389,14 +443,15 @@ fn extension(path: &Path) -> Result<&'static str> {
 }
 
 /// Gives `temp` the name `target`. An old folder there is set aside first and
-/// put back if that fails, so the chapter is never left without a copy.
+/// put back if that fails, so the chapter is never left without a copy. Returns
+/// where it is now.
 fn swap(
     temp: &Path,
     target: &Path,
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Option<PathBuf>> {
     if !target.exists() {
-        return rename(temp, target);
+        return rename(temp, target).map(|()| None);
     }
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let aside = target.with_file_name(format!("{ASIDE}{name}"));
@@ -406,27 +461,49 @@ fn swap(
         rename(&aside, target)?;
         return Err(error);
     }
-    retire(&aside, target);
-    Ok(())
+    Ok(Some(aside))
+}
+
+/// Decides what becomes of a replaced folder: with other contents it joins the
+/// old versions, and without it is not needed any more.
+fn put_away(root: &Path, old: &Path, new: &Path, now: i64) {
+    let (Some(before), Some(after)) = (manifest::read_chapter(old), manifest::read_chapter(new))
+    else {
+        keep(old, new);
+        return;
+    };
+    if before.chapter_id == after.chapter_id
+        && before.version == after.version
+        && (after.complete || !before.complete)
+    {
+        retire(old, new, &before);
+        return;
+    }
+    move_added(old, new, &before);
+    // Where this fails, the next backup tries it again.
+    let _ = versions::keep(root, old, before, new, now);
+}
+
+/// Files a person added belong to the chapter, not to one version of it.
+fn move_added(old: &Path, new: &Path, manifest: &Manifest) {
+    for entry in std::fs::read_dir(old).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name == CHAPTER_FILE || manifest.pages.iter().any(|p| name == p.file.as_str());
+        let to = new.join(&name);
+        if !ours && !to.exists() {
+            let _ = std::fs::rename(entry.path(), to);
+        }
+    }
 }
 
 /// Removes a replaced folder, but only what the app put there: files a person
 /// added move into the new one.
-fn retire(old: &Path, new: &Path) {
-    let Some(manifest) = manifest::read_chapter(old) else {
-        keep(old, new);
-        return;
-    };
+fn retire(old: &Path, new: &Path, manifest: &Manifest) {
+    move_added(old, new, manifest);
     for page in &manifest.pages {
         let _ = std::fs::remove_file(old.join(&page.file));
     }
     let _ = std::fs::remove_file(old.join(CHAPTER_FILE));
-    for entry in std::fs::read_dir(old).into_iter().flatten().flatten() {
-        let to = new.join(entry.file_name());
-        if !to.exists() {
-            let _ = std::fs::rename(entry.path(), to);
-        }
-    }
     if std::fs::remove_dir(old).is_err() {
         keep(old, new);
     }
@@ -443,17 +520,26 @@ fn keep(old: &Path, new: &Path) {
     let _ = std::fs::rename(old, parent.join(name));
 }
 
+/// Back in its place, a copy is the newest there is.
+fn put_back(aside: &Path, original: &Path) {
+    if let Some(mut manifest) = manifest::read_chapter(aside)
+        && manifest.replaced_at.take().is_some()
+        && manifest::write_json(&aside.join(CHAPTER_FILE), &manifest).is_err()
+    {
+        return;
+    }
+    let _ = std::fs::rename(aside, original);
+}
+
 /// What an interrupted run left behind.
-fn clean(leftovers: &[PathBuf]) {
+fn clean(root: &Path, leftovers: &[PathBuf], now: i64) {
     for path in leftovers {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if let Some(original) = name.strip_prefix(ASIDE) {
             let original = path.with_file_name(original);
             match original.exists() {
-                true => retire(path, &original),
-                false => {
-                    let _ = std::fs::rename(path, original);
-                }
+                true => put_away(root, path, &original, now),
+                false => put_back(path, &original),
             }
             continue;
         }

@@ -23,7 +23,7 @@ fn gone<T: Default>(result: Result<T>) -> Result<T> {
 
 pub(crate) async fn plan(api: &Api, folder: &Path) -> Result<Plan> {
     let folder = folder.to_path_buf();
-    let index = tokio::task::spawn_blocking(move || index::scan(&folder))
+    let index = tokio::task::spawn_blocking(move || index::scan_chosen(&folder))
         .await
         .map_err(|e| Error::Io(std::io::Error::other(e)))?;
     let mut backed: Vec<&Found> = index

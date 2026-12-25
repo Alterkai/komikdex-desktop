@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use komikdex_core::PageFailure;
 use komikdex_core::engine::{
-    Account, ChapterId, Command, Draft, Engine, Estimate, GroupRef, Library, LibraryFailure,
-    LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
-    OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Sample, SampleSide,
-    Snapshot, Update, UpdateState,
+    Account, AutoBackup, BackupPlan, BackupTrouble, ChapterId, Command, Draft, Engine, Estimate,
+    Every, GroupRef, Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState,
+    LibraryManga, MangaMatch, MangaRef, OnChange, OptimizeSettings, OptimizedChapter, Outdated,
+    Problem, Queued, QueuedState, Sample, SampleSide, Snapshot, Update, UpdateState,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -289,17 +289,51 @@ fn optimized() -> Vec<OptimizedChapter> {
     .collect()
 }
 
+fn auto_backup(name: &str) -> AutoBackup {
+    let zone = Zone::default();
+    let ago = |days: i64| zone.to_unix(evening(-days)) + 65 * 60;
+    let mut plan = BackupPlan {
+        every: Every::Day,
+        ..BackupPlan::default()
+    };
+    if name == "backup-settings" {
+        plan.every = Every::Week(6);
+        let some = [
+            "Blue Lock",
+            "Dungeon Meshi",
+            "Frieren: Beyond Journey's End",
+        ];
+        plan.mangas = Some(some.map(|title| manga(title).id).into());
+    }
+    let failed = name == "backup-auto-failed";
+    AutoBackup {
+        last_ok: Some(ago(if failed { 3 } else { 1 })),
+        next: plan.next(schedule::now(), zone),
+        trouble: failed.then(|| BackupTrouble {
+            at: ago(1),
+            message:
+                "Folder cadangan tidak ditemukan. Sambungkan drivenya atau pilih foldernya lagi."
+                    .into(),
+        }),
+        plan,
+    }
+}
+
 fn library_scene(name: &str) -> Library {
     let mut library = sample_library();
     match name {
         "backup-empty" => library.backup_folder = None,
+        "backup-auto" | "backup-auto-failed" | "backup-settings" => {
+            library.auto = auto_backup(name);
+        }
         "backup-running" => {
+            library.auto = auto_backup(name);
             library.job = Some(library_job(
                 LibraryJobKind::Backup,
                 LibraryJobState::Running,
             ));
         }
-        "backup-done" => {
+        "backup-done" | "backup-done-closed" => {
             let mut job = library_job(LibraryJobKind::Backup, LibraryJobState::Finished);
             job.chapters_done = 15;
             job.failures = vec![
@@ -313,6 +347,13 @@ fn library_scene(name: &str) -> Library {
                 },
             ];
             library.job = Some(job);
+            library.auto = auto_backup(name);
+            library.auto.trouble = Some(BackupTrouble {
+                at: schedule::now(),
+                message: "Blue Lock chapter 12 dan 1 chapter lain belum tersimpan. \
+                          Ada halaman yang tidak bisa diunduh."
+                    .into(),
+            });
             // All saved but the two that failed.
             for manga in &mut library.mangas {
                 let failed = ["Blue Lock", "Dungeon Meshi"].contains(&manga.title.as_str());
@@ -761,6 +802,11 @@ impl Demo {
                 }
             }
             Command::SetBackupFolder(folder) => snapshot.library.backup_folder = Some(folder),
+            Command::SetBackupPlan(plan) => {
+                let auto = &mut snapshot.library.auto;
+                auto.next = plan.next(schedule::now(), Zone::default());
+                auto.plan = plan;
+            }
             Command::StartBackup(_) => {
                 snapshot.library.job = Some(library_job(
                     LibraryJobKind::Backup,

@@ -12,8 +12,9 @@ import { SlimPage } from "slim.slint";
 import { AnalysisDialog } from "analysis.slint";
 import { ConfirmDialog, SearchDialog, AboutDialog, Menu } from "dialogs.slint";
 import { WhenDialog } from "when.slint";
+import { Auto, AutoDialog } from "auto.slint";
 
-export { State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { Auto, State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -174,6 +175,8 @@ export component AppWindow inherits Window {
     public function close-search() { search.close(); }
     public function open-when() { when.show(); }
     public function close-when() { when.close(); }
+    public function open-auto() { auto.show(); }
+    public function close-auto() { auto.close(); }
     public function open-confirm() { confirm.show(); }
     public function open-analysis() { analysis.show(); }
     public function open-about() { about.show(); }
@@ -181,6 +184,7 @@ export component AppWindow inherits Window {
         menu.close();
         search.close();
         when.close();
+        auto.close();
         confirm.close();
         about.close();
         analysis.close();
@@ -358,6 +362,19 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             dismissed => { when.close(); }
+        }
+    }
+
+    auto := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        AutoDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => { auto.close(); }
         }
     }
 

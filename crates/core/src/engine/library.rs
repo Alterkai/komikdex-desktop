@@ -5,10 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{LibraryData, Restored};
 use crate::engine::actor::{Actor, Msg as ActorMsg};
+use crate::engine::auto::Auto;
 use crate::engine::scan::{self, Scanned};
 use crate::engine::{
     Estimate, Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
@@ -20,9 +22,7 @@ use crate::library::optimize::Optimize;
 use crate::library::preview::{self, Failure};
 use crate::library::restore::{self, Plan};
 use crate::library::store::{LibraryStore, Skip, tried_under};
-use crate::library::{self, Job, Report, Reporter, backup, index, manifest};
-
-const UNSUPPORTED: &str = "Situsnya belum mendukung fitur ini. Coba lagi nanti.";
+use crate::library::{self, Job, Report, Reporter, UNSUPPORTED, backup, index, manifest, versions};
 
 /// Chapter id to the versions the backup folder holds completely.
 type Backed = HashMap<String, HashSet<String>>;
@@ -37,6 +37,8 @@ pub(super) enum Msg {
     MangaGone(String),
     Previewed(u64, preview::Outcome),
     Estimated(u64, std::result::Result<Measured, Failure>),
+    /// Wakes the actor, which then sees whether a backup has to start by itself.
+    BackupCheck,
 }
 
 struct Active {
@@ -70,9 +72,14 @@ pub(super) struct LibraryState {
     estimate: Estimate,
     /// As for previews.
     estimates: (u64, CancellationToken),
+    pub auto: Auto,
 }
 
 impl LibraryState {
+    pub fn store(&self) -> &LibraryStore {
+        &self.store
+    }
+
     pub fn clear_error(&mut self) {
         self.error = None;
     }
@@ -82,6 +89,7 @@ impl LibraryState {
         let folder = store.backup_folder()?;
         let optimized = store.optimized()?;
         let settings = store.optimize_settings()?;
+        let auto = Auto::open(&store)?;
         Ok(Self {
             store,
             wanted: false,
@@ -103,6 +111,7 @@ impl LibraryState {
             preview_page: preview::Kept::default(),
             estimate: Estimate::default(),
             estimates: (0, CancellationToken::new()),
+            auto,
         })
     }
 }
@@ -158,6 +167,7 @@ impl Actor {
             backup_folder: state.folder.clone(),
             job: state.job.clone(),
             optimized,
+            auto: state.auto.view(self.zone),
         }
     }
 
@@ -220,6 +230,7 @@ impl Actor {
         if self.library.wanted {
             self.load_library();
         }
+        self.library.auto.try_again();
     }
 
     fn load_library(&mut self) {
@@ -261,6 +272,12 @@ impl Actor {
             );
             return;
         }
+        if versions::is_inside(&folder) {
+            self.library.error = Some(
+                "Folder itu berisi versi lama dari sebuah cadangan. Pilih folder lain.".into(),
+            );
+            return;
+        }
         if !writable(&folder) {
             self.library.error =
                 Some("Folder itu tidak bisa dipakai untuk menyimpan. Pilih folder lain.".into());
@@ -274,6 +291,7 @@ impl Actor {
         self.library.backed.clear();
         self.recount();
         self.read_backup_folder();
+        self.library.auto.try_again();
     }
 
     /// One job at a time; returns what it needs, unless it may not start.
@@ -320,14 +338,32 @@ impl Actor {
     }
 
     pub fn start_backup(&mut self, mangas: Vec<String>) {
-        let Some(folder) = self.library.folder.clone() else {
+        if self.library.folder.is_none() {
             self.library.error = Some("Pilih folder cadangan dulu.".into());
             return;
+        }
+        self.run_backup(Some(mangas), None);
+    }
+
+    /// Returns whether it started.
+    pub fn run_backup(
+        &mut self,
+        mangas: Option<Vec<String>>,
+        uploading: Option<watch::Receiver<bool>>,
+    ) -> bool {
+        let Some(folder) = self.library.folder.clone() else {
+            return false;
         };
         let Some((id, job)) = self.new_job(LibraryJobKind::Backup) else {
-            return;
+            return false;
         };
-        self.spawn_job(id, async move { backup::run(&job, &folder, &mangas).await });
+        let order = backup::Order {
+            mangas,
+            keep_days: self.library.auto.keep_days(),
+            uploading,
+        };
+        self.spawn_job(id, async move { backup::run(&job, &folder, order).await });
+        true
     }
 
     pub fn start_optimize(&mut self, mangas: Vec<String>) {
@@ -574,6 +610,13 @@ impl Actor {
             return;
         }
         self.library.active = None;
+        // Without a job the person has signed out, which stopped it.
+        let job = self.library.job.as_ref();
+        match job.map(|j| (j.kind, j.failures.clone())) {
+            Some((LibraryJobKind::Backup, failures)) => self.backup_ended(&result, &failures),
+            None => self.backup_ended(&Err(Error::Cancelled), &[]),
+            _ => {}
+        }
         if matches!(result, Err(Error::SignedOut | Error::NotSignedIn))
             && self.library.job.is_some()
         {
@@ -588,18 +631,9 @@ impl Actor {
             if let Err(error) = &result
                 && !matches!(error, Error::Cancelled | Error::Outdated { .. })
             {
-                let message = match error {
-                    // Only the first request of a job can find no such route.
-                    Error::Server { status: 404, .. } => UNSUPPORTED.into(),
-                    Error::Folder(_) => {
-                        "Folder cadangan tidak ditemukan. Sambungkan drivenya atau pilih foldernya lagi."
-                            .into()
-                    }
-                    _ => library::message(error),
-                };
                 job.failures.push(LibraryFailure {
                     chapter: job.current.clone(),
-                    message,
+                    message: library::job_message(error),
                 });
             }
         }
@@ -813,6 +847,7 @@ impl Actor {
             Msg::MangaGone(id) => self.manga_gone(&id),
             Msg::Previewed(id, made) => self.previewed(id, made),
             Msg::Estimated(id, made) => self.estimated(id, made),
+            Msg::BackupCheck => self.look_for_backup_later(),
         }
     }
 }

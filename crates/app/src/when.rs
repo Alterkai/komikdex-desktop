@@ -2,7 +2,7 @@
 
 use komikdex_core::schedule::{self, Gap, Publish, Schedule, WallTime, Zone};
 
-const DAYS: [&str; 7] = [
+pub const DAYS: [&str; 7] = [
     "Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu",
 ];
 const MONTHS: [&str; 12] = [
@@ -106,7 +106,7 @@ fn parse_date(text: &str, today: WallTime) -> Option<WallTime> {
 }
 
 /// `19.00`, `19:00`, `1900` or `19`.
-fn parse_time(text: &str) -> Option<(u8, u8)> {
+pub fn parse_time(text: &str) -> Option<(u8, u8)> {
     let text = text.trim();
     let (hour, minute) = match text.split_once(['.', ':']) {
         Some((hour, minute)) if minute.len() == 2 => (hour, minute),

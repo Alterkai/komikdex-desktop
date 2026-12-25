@@ -1,3 +1,6 @@
+#[path = "library/scheduled.rs"]
+mod scheduled;
+
 mod common;
 
 use std::io::Cursor;
@@ -161,8 +164,8 @@ impl Bench {
         bench
     }
 
-    fn start(&mut self) {
-        let config = Config {
+    fn config(&self) -> Config {
+        Config {
             api_base: self.base.clone(),
             data_dir: self.data.path().to_path_buf(),
             token_store: Box::new(self.token.clone()),
@@ -181,10 +184,13 @@ impl Bench {
                 reconnect_max: Duration::from_millis(80),
                 notify: Duration::from_millis(2),
             },
-        };
+        }
+    }
+
+    fn start(&mut self) {
         let seen = self.seen.clone();
         let engine = RealEngine::start(
-            config,
+            self.config(),
             Arc::new(move |snapshot| {
                 seen.0.lock().unwrap().push(snapshot);
                 seen.1.notify_all();
@@ -224,6 +230,8 @@ impl Bench {
     /// Sends a command and waits for something it leads to.
     #[track_caller]
     fn after(&self, command: Command, wanted: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        // What was already on its way is not an answer to it.
+        std::thread::sleep(Duration::from_millis(40));
         let next = self.seen.0.lock().unwrap().len();
         self.send(command);
         self.wait_from(next, wanted)

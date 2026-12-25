@@ -267,10 +267,12 @@ impl Actor {
         }
         self.read_backup_folder();
         self.plan_update_checks();
+        self.look_for_backup_later();
         loop {
             self.next_search();
             self.pump();
             self.tell_uploading();
+            self.start_due_backup();
             self.share_plans();
             self.awake.follow(self.working());
             self.save();
@@ -419,7 +421,11 @@ impl Actor {
                 nth,
             } => self.preview_optimize(mangas, settings, nth),
             Command::EstimateOptimize { mangas, tries } => self.estimate_optimize(mangas, tries),
-            Command::StopLibraryJob => self.stop_library_job(),
+            Command::StopLibraryJob => {
+                self.library.auto.stopped_by_person();
+                self.stop_library_job();
+            }
+            Command::SetBackupPlan(plan) => self.set_backup_plan(plan),
             Command::RestoreBackup(folder) => self.restore_backup(folder),
             Command::RestoreImages(chapter) => self.restore_images(chapter),
             Command::CheckVersion => {

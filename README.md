@@ -44,8 +44,9 @@ Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `bot
 `update-downloading`, `update-failed`, `update-busy`;
 `--shot` also has `search`, `drop`, `menu`, `problems`, `about`, `signout`, `schedule-menu`,
 `schedule-dialog`, `schedule-one` and `newer`. The library pages:
-`backup-empty`, `backup-list`, `backup-running`, `backup-done`, `slim-list`, `slim-running`,
-`slim-recent`, `slim-analysing`, `slim-analysis` and `slim-manual`.
+`backup-empty`, `backup-list`, `backup-running`, `backup-done`,
+`backup-done-closed`, `backup-auto`, `backup-auto-failed`, `backup-settings`, `slim-list`,
+`slim-running`, `slim-recent`, `slim-analysing`, `slim-analysis` and `slim-manual`.
 
 It draws in software, so it needs no graphics driver and stays small in memory.
 

@@ -10,7 +10,8 @@ use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Model};
 
 use crate::headless::{self, settle};
-use crate::{Actions, State, app, demo};
+use crate::task::Registered;
+use crate::{Actions, Auto, State, app, demo};
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (mut light, mut size, mut scale) = (false, (1080.0f32, 720.0f32), 2.0f32);
@@ -82,12 +83,21 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let actions = window.global::<Actions>();
     match name.as_str() {
-        "backup-done" => {
+        "backup-settings" => window.global::<Auto>().invoke_open(),
+        "backup-auto-failed" => {
+            controller.follow_task(|_| Registered::Failed);
+            // It answers from another thread.
+            std::thread::sleep(Duration::from_millis(50));
+            controller.apply(engine.snapshot(), Instant::now());
+        }
+        "backup-done" | "backup-done-closed" => {
             // Started from this window, so the failed ones can be tried again.
             let done = engine.snapshot();
             actions.invoke_start_job(1);
             controller.apply(done, Instant::now());
-            actions.invoke_toggle_failures(1);
+            if name == "backup-done" {
+                actions.invoke_toggle_failures(1);
+            }
         }
         "slim-list" | "slim-recent" => {
             actions.invoke_tick_manga(2, demo::manga("Frieren: Beyond Journey's End").id.into());

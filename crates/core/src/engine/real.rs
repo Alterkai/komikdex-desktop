@@ -2,7 +2,7 @@
 //! slow runs beside it and reports back as a message.
 
 use std::fs::{File, TryLockError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use url::Url;
 use crate::api::{Api, Timing};
 use crate::auth::{self, TokenStore};
 use crate::awake;
+use crate::background;
 use crate::engine::actor::{Actor, Msg};
 use crate::engine::publish::Publisher;
 use crate::engine::{Command, Engine, OnChange, Snapshot};
@@ -92,16 +93,26 @@ pub struct RealEngine {
 }
 
 /// Held for as long as the engine owns the queue.
-fn lock_instance(data_dir: &std::path::Path) -> Result<File> {
+pub(crate) const INSTANCE_LOCK: &str = "instance.lock";
+
+fn lock_instance(data_dir: &Path) -> Result<File> {
     std::fs::create_dir_all(data_dir)?;
+    if let Some(file) = lock(&data_dir.join(INSTANCE_LOCK))? {
+        return Ok(file);
+    }
+    background::take_over(data_dir)?.ok_or(Error::AlreadyRunning)
+}
+
+/// `None` while someone else holds it.
+pub(crate) fn lock(path: &Path) -> Result<Option<File>> {
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(data_dir.join("instance.lock"))?;
+        .open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::AlreadyRunning),
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }

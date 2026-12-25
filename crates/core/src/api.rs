@@ -3,9 +3,9 @@
 
 use std::path::Path;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, DATE, RETRY_AFTER};
 use reqwest::{Method, StatusCode, redirect};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use url::{Host, Url};
 
 use crate::engine::Outdated;
 use crate::error::{Error, Result};
+use crate::library::time::http_date;
 use crate::rules::ImageRules;
 use crate::secret::Secret;
 
@@ -274,6 +275,8 @@ pub struct Api {
     /// Set once the server refused this version; nothing is sent while it is.
     outdated: RwLock<Option<Outdated>>,
     on_outdated: Option<Hook>,
+    /// The time in its last answer, and when that came.
+    clock: RwLock<Option<(i64, Instant)>>,
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -332,6 +335,7 @@ impl Api {
             timing: Timing::default(),
             outdated: RwLock::default(),
             on_outdated: None,
+            clock: RwLock::default(),
             base,
         })
     }
@@ -354,6 +358,12 @@ impl Api {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// What time it is by the website's clock (Unix seconds), once it answered.
+    pub fn server_now(&self) -> Option<i64> {
+        let (then, at) = (*self.clock.read().unwrap_or_else(|e| e.into_inner()))?;
+        Some(then + at.elapsed().as_secs() as i64)
     }
 
     /// Lets requests through again: the server's limit may have been lowered.
@@ -615,6 +625,10 @@ impl Api {
             request = request.json(body);
         }
         let response = request.send().await.map_err(network)?;
+        let date = response.headers().get(DATE).and_then(|v| v.to_str().ok());
+        if let Some(date) = date.and_then(http_date) {
+            *self.clock.write().unwrap_or_else(|e| e.into_inner()) = Some((date, Instant::now()));
+        }
         let status = response.status();
         if status.is_success() {
             let bytes = response.bytes().await.map_err(network)?;

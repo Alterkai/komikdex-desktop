@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 use crate::schedule::{Plan, Publish};
 
+pub use crate::library::auto::{
+    AutoBackup, BackupPlan, BackupTrouble, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS,
+};
 pub(crate) use queue::is_offline;
 pub use real::{Config, Delays, KeepAwake, OpenBrowser, RealEngine};
 
@@ -45,6 +48,8 @@ pub enum Command {
     /// Fetches [`Snapshot::library`]; also refreshes one that is there.
     LoadLibrary,
     SetBackupFolder(PathBuf),
+    /// When backups start by themselves, and how long old versions stay.
+    SetBackupPlan(BackupPlan),
     /// Manga ids. Copies what the backup folder does not have yet.
     StartBackup(Vec<String>),
     /// Manga ids. Replaces heavy pages on the website with smaller ones.
@@ -287,6 +292,8 @@ pub struct Library {
     pub job: Option<LibraryJob>,
     /// Chapters optimised from this computer, newest first.
     pub optimized: Vec<OptimizedChapter>,
+    /// Backups that start by themselves.
+    pub auto: AutoBackup,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -454,13 +461,14 @@ pub trait Engine: Send + Sync {
 }
 
 mod actor;
+mod auto;
 mod db;
 mod library;
 mod model;
 mod names;
 mod publish;
 mod queue;
-mod real;
+pub(crate) mod real;
 mod scan;
 mod timing;
 mod updates;

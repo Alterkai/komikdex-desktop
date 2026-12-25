@@ -27,6 +27,8 @@ use crate::{
 /// Files of one drop arrive as separate events within this time.
 const DROP_SETTLES: Duration = Duration::from_millis(100);
 
+#[path = "app/auto.rs"]
+mod auto_actions;
 #[path = "app/library.rs"]
 mod library_actions;
 #[path = "app/update.rs"]
@@ -93,6 +95,7 @@ struct Local {
     dropped: Vec<PathBuf>,
     geometry: Option<Geometry>,
     choices: Choices,
+    auto: auto_actions::Settings,
     /// Manga ids being analysed, and which page of them is shown.
     preview_from: Vec<String>,
     preview_nth: usize,
@@ -125,6 +128,7 @@ pub struct Controller {
     queue: Rc<VecModel<QueueItem>>,
     backup_rows: Rc<VecModel<MangaRow>>,
     slim_rows: Rc<VecModel<MangaRow>>,
+    auto_rows: Rc<VecModel<MangaRow>>,
     recent: Rc<VecModel<RecentRow>>,
     presets: Rc<VecModel<PresetRow>>,
     drop_timer: Timer,
@@ -170,6 +174,7 @@ impl Controller {
             queue: Rc::default(),
             backup_rows: Rc::default(),
             slim_rows: Rc::default(),
+            auto_rows: Rc::default(),
             recent: Rc::default(),
             presets: Rc::default(),
             drop_timer: Timer::default(),
@@ -188,6 +193,7 @@ impl Controller {
             state.set_font("Segoe UI".into());
         }
         controller.bind();
+        controller.bind_auto();
         match (&controller.engine, failure) {
             (Some(engine), _) => controller.apply(engine.snapshot(), Instant::now()),
             (None, failure) => {
@@ -346,6 +352,7 @@ impl Controller {
         );
         state.set_has_finished(snapshot.queue.iter().any(|c| c.state == QueuedState::Done));
         self.refresh_library(local);
+        self.refresh_auto(local);
         let snapshot = &local.snapshot;
 
         if let Some(picking) = &mut local.picking {

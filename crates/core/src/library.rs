@@ -1,6 +1,7 @@
 //! Local backups and smaller pages. The jobs here run beside the engine's actor
 //! and tell it what happened through a [`Reporter`].
 
+pub(crate) mod auto;
 pub(crate) mod backup;
 pub(crate) mod estimate;
 pub(crate) mod index;
@@ -11,11 +12,13 @@ pub(crate) mod preview;
 pub(crate) mod restore;
 pub(crate) mod store;
 pub(crate) mod time;
+pub(crate) mod versions;
 
 use std::io::ErrorKind;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::Api;
@@ -45,6 +48,9 @@ pub(crate) struct Job {
     /// The waits after a lost connection, as for the upload queue.
     delays: (Duration, Duration),
     delay: Mutex<Duration>,
+    /// How long a lost connection is waited for; without it, for as long as it takes.
+    patience: Option<Duration>,
+    lost: Mutex<Option<Instant>>,
 }
 
 impl Job {
@@ -60,7 +66,15 @@ impl Job {
             report,
             delays,
             delay: Mutex::new(delays.0),
+            patience: None,
+            lost: Mutex::default(),
         }
+    }
+
+    /// Fails instead of waiting longer than this for a connection.
+    pub fn with_patience(mut self, patience: Duration) -> Self {
+        self.patience = Some(patience);
+        self
     }
 
     pub fn report(&self, report: Report) {
@@ -86,7 +100,22 @@ impl Job {
         self.delay.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether the connection was waited for in vain.
+    pub fn gave_up(&self) -> bool {
+        let since = *self.lost();
+        let waited = since.zip(self.patience);
+        waited.is_some_and(|(since, patience)| since.elapsed() >= patience)
+    }
+
+    fn lost(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.lost.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub async fn wait_for_connection(&self) -> Result<()> {
+        self.lost().get_or_insert_with(Instant::now);
+        if self.gave_up() {
+            return Err(Error::Network("no connection for too long".into()));
+        }
         self.report(Report::Waiting(
             "Menunggu koneksi internet. Dicoba lagi otomatis.".into(),
         ));
@@ -105,6 +134,19 @@ impl Job {
     /// not enough: transfers may keep failing while small requests succeed.
     pub fn connected(&self) {
         *self.delay() = self.delays.0;
+        *self.lost() = None;
+    }
+
+    pub async fn wait_for_uploads(&self, uploading: &mut watch::Receiver<bool>) -> Result<()> {
+        self.check()?;
+        if !*uploading.borrow() {
+            return Ok(());
+        }
+        self.report(Report::Waiting("Menunggu unggahan selesai".into()));
+        // An error means the engine is gone, which cancels the job anyway.
+        let _ = self.guard(uploading.wait_for(|busy| !*busy)).await?;
+        self.report(Report::Running);
+        Ok(())
     }
 
     /// Repeats `step` for as long as the server cannot be reached.
@@ -170,6 +212,20 @@ pub(crate) fn message(error: &Error) -> String {
         _ => return error.message(),
     };
     text.to_string()
+}
+
+pub(crate) const UNSUPPORTED: &str = "Situsnya belum mendukung fitur ini. Coba lagi nanti.";
+
+/// Why a whole job ended.
+pub(crate) fn job_message(error: &Error) -> String {
+    match error {
+        // Only the first request of a job can find no such route.
+        Error::Server { status: 404, .. } => UNSUPPORTED.into(),
+        Error::Folder(_) => {
+            "Folder cadangan tidak ditemukan. Sambungkan drivenya atau pilih foldernya lagi.".into()
+        }
+        _ => message(error),
+    }
 }
 
 /// Such as "Judul Manga chapter 12".

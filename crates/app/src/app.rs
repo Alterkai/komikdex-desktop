@@ -19,14 +19,17 @@ use crate::eta::Estimator;
 use crate::geometry::{self, Geometry, Placed};
 use crate::library::{self, Choices};
 use crate::news;
+use crate::tour;
 use crate::view::{self, Memory, parse_chapter_key};
 use crate::{
     Actions, AppWindow, DraftItem, MangaRow, PresetRow, QueueItem, RecentRow, Screen, SearchItem,
-    SiteItem, State, sync,
+    SiteItem, State, Tour, sync,
 };
 
 /// Files of one drop arrive as separate events within this time.
 const DROP_SETTLES: Duration = Duration::from_millis(100);
+/// Before the tour opens by itself.
+const TOUR_WAITS: Duration = Duration::from_millis(200);
 
 #[path = "app/auto.rs"]
 mod auto_actions;
@@ -117,6 +120,8 @@ struct Local {
     /// The library was asked for since signing in, so the tabs can be right.
     asked_library: bool,
     modifiers: winit::keyboard::ModifiersState,
+    /// The tour was never seen and starts once someone is signed in.
+    tour_due: bool,
     /// Another window has the keyboard.
     away: bool,
     /// Tests look here for what was told outside the window.
@@ -144,6 +149,7 @@ pub struct Controller {
     recent: Rc<VecModel<RecentRow>>,
     presets: Rc<VecModel<PresetRow>>,
     drop_timer: Timer,
+    tour_timer: Timer,
     /// The newest snapshot the engine pushed and the window has not drawn.
     inbox: Arc<Mutex<Option<Snapshot>>>,
 }
@@ -191,6 +197,7 @@ impl Controller {
             recent: Rc::default(),
             presets: Rc::default(),
             drop_timer: Timer::default(),
+            tour_timer: Timer::default(),
             inbox,
         });
 
@@ -293,6 +300,26 @@ impl Controller {
             self.load_library();
         }
         self.follow_update(was_ready);
+        self.offer_tour();
+    }
+
+    fn offer_tour(&self) {
+        if !self.local.borrow().tour_due || self.tour_timer.running() {
+            return;
+        }
+        let window = self.window.as_weak();
+        // A page that just came up takes the keyboard first.
+        self.tour_timer
+            .start(TimerMode::SingleShot, TOUR_WAITS, move || {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                let state = window.global::<State>();
+                let ready = state.get_screen() == Screen::Main && !state.get_blocked();
+                if ready && !window.global::<Tour>().get_running() {
+                    window.invoke_open_tour();
+                }
+            });
     }
 
     /// Outside the window, as nobody looks at it now.
@@ -526,7 +553,8 @@ impl Controller {
         match (menu, index) {
             (Some(Menu::Account), Some(index)) => match index {
                 0 => self.open_sites(),
-                1 => self.window.invoke_open_about(),
+                1 => self.window.invoke_open_tour(),
+                2 => self.window.invoke_open_about(),
                 _ => self.sign_out(&KOMIKDEX.to_string(), false),
             },
             (Some(Menu::Group(ids)), Some(index)) => {
@@ -548,11 +576,16 @@ impl Controller {
         let items = match alone {
             true => vec![
                 "Tambah situs WordPress…".into(),
+                "Tur singkat".into(),
                 "Tentang".into(),
                 // Not first: that is what Enter chooses.
                 "Keluar".into(),
             ],
-            false => vec!["Situs dan akun…".into(), "Tentang".into()],
+            false => vec![
+                "Situs dan akun…".into(),
+                "Tur singkat".into(),
+                "Tentang".into(),
+            ],
         };
         self.open_menu(Menu::Account, items, -1, x, y);
     }
@@ -793,6 +826,12 @@ impl Controller {
         on!(on_open_download, |this| this.open_download());
         on!(on_open_account_menu, |this, x, y| this
             .open_account_menu(x, y));
+        on!(on_tour_ended, |this| {
+            this.tour_timer.stop();
+            if std::mem::take(&mut this.local.borrow_mut().tour_due) {
+                tour::remember();
+            }
+        });
         on!(on_menu_chosen, |this, index| this.menu_chosen(index));
         on!(on_confirmed, |this| this.confirmed());
         on!(on_confirm_closed, |this, declined| this
@@ -896,6 +935,10 @@ impl Controller {
                 window.with_winit_window(keep_on_screen);
                 if let Some(size) = window.with_winit_window(fit_on_screen).flatten() {
                     window.set_size(size);
+                }
+                if !tour::seen() {
+                    this.local.borrow_mut().tour_due = true;
+                    this.offer_tour();
                 }
             }
             match event {

@@ -14,8 +14,9 @@ import { ConfirmDialog, SearchDialog, AboutDialog, Menu } from "dialogs.slint";
 import { WhenDialog } from "when.slint";
 import { Auto, AutoDialog } from "auto.slint";
 import { SitesDialog } from "sites.slint";
+import { Tour, TourSpot, TourCard, Spot } from "tour.slint";
 
-export { Auto, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -56,6 +57,7 @@ component PageTab inherits Rectangle {
     in property <string> badge;
     // Something there went wrong.
     in property <string> trouble;
+    in property <Spot> spot;
     out property <bool> current: State.page == page;
 
     horizontal-stretch: 0;
@@ -76,6 +78,12 @@ component PageTab inherits Rectangle {
                 + (root.trouble == "" ? "" : ", " + root.trouble);
             clicked => { Actions.open-page(root.page); }
         }
+    }
+    TourSpot {
+        y: 11px;
+        width: 100%;
+        height: 34px;
+        spot: root.spot;
     }
     Tooltip { text: @markdown("Ctrl+\{root.page + 1}"); }
     if root.current: Rectangle {
@@ -220,6 +228,15 @@ export component AppWindow inherits Window {
     public function open-confirm() { confirm.show(); }
     public function open-analysis() { analysis.show(); }
     public function open-about() { about.show(); }
+    public function open-tour() {
+        Tour.running = true;
+        Tour.go(0);
+        tour.show();
+    }
+    function close-tour() {
+        Tour.running = false;
+        tour.close();
+    }
     public function open-sites() { sites.show(); }
     // `confirming` when the question that is open is about the library.
     public function close-library(confirming: bool) {
@@ -235,6 +252,7 @@ export component AppWindow inherits Window {
         about.close();
         analysis.close();
         sites.close();
+        self.close-tour();
     }
 
     VerticalLayout {
@@ -271,6 +289,7 @@ export component AppWindow inherits Window {
                             PageTab {
                                 page: 0;
                                 name: "Unggah";
+                                spot: Spot.upload;
                                 badge: State.upload-badge;
                                 trouble: State.failed-count > 0 && !self.current
                                     ? State.failed-count + " gagal" : "";
@@ -278,11 +297,13 @@ export component AppWindow inherits Window {
                             if State.has-library: PageTab {
                                 page: 1;
                                 name: "Cadangan";
+                                spot: Spot.backup;
                                 badge: State.backup-badge;
                             }
                             if State.has-library && State.can-optimize: PageTab {
                                 page: 2;
                                 name: "Optimasi";
+                                spot: Spot.slim;
                                 badge: State.slim-badge;
                             }
                         }
@@ -298,6 +319,11 @@ export component AppWindow inherits Window {
                                 Actions.open-account-menu(
                                     self.absolute-position.x + self.width - 240px,
                                     self.absolute-position.y + self.height + 4px);
+                            }
+                            TourSpot {
+                                width: 100%;
+                                height: 100%;
+                                spot: Spot.account;
                             }
                         }
                     }
@@ -480,6 +506,23 @@ export component AppWindow inherits Window {
             dismissed => {
                 analysis.close();
                 Actions.close-analysis();
+            }
+        }
+    }
+
+    tour := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        TourCard {
+            width: 100%;
+            height: 100%;
+            ended => {
+                root.close-tour();
+                Actions.open-page(0);
+                Actions.tour-ended();
             }
         }
     }

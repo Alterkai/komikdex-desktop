@@ -85,7 +85,8 @@ impl Placed {
     }
 }
 
-fn file() -> Option<PathBuf> {
+/// Where the window keeps what it remembers.
+pub fn folder() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -93,7 +94,11 @@ fn file() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
     };
-    Some(base?.join("KomikDex Desktop").join("window.json"))
+    Some(base?.join("KomikDex Desktop"))
+}
+
+fn file() -> Option<PathBuf> {
+    Some(folder()?.join("window.json"))
 }
 
 pub fn load() -> Option<Geometry> {

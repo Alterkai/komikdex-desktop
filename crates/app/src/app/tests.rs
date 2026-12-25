@@ -616,6 +616,7 @@ fn signing_out_is_the_last_thing_in_the_menu() {
     harness.draw();
     let items = window.global::<State>().get_menu_items();
     assert_eq!(items.row_data(items.row_count() - 1).unwrap(), "Keluar");
+    assert_eq!(items.row_data(1).unwrap(), "Tur singkat");
     // Return on what is chosen first does no harm.
     harness.key(Key::Return);
     assert!(!harness.take().contains(&Command::SignOut(KOMIKDEX)));
@@ -637,4 +638,88 @@ fn the_end_is_told_only_to_someone_who_is_elsewhere() {
     harness.apply(at(QueuedState::Done));
     harness.apply(at(QueuedState::Done));
     assert_eq!(told(), 1);
+}
+
+/// Signed in to KomikDex, whose library is there.
+fn with_library(can_optimize: bool) -> Snapshot {
+    let mut snapshot = signed_in(Vec::new());
+    snapshot.library.loaded = true;
+    snapshot.library.can_optimize = can_optimize;
+    snapshot
+}
+
+#[test]
+fn the_tour_starts_once_someone_is_signed_in_and_can_be_skipped() {
+    let harness = Harness::new(Snapshot {
+        sites: komikdex(Account::SignedOut { reason: None }),
+        ..Default::default()
+    });
+    let tour = harness.controller.window().global::<Tour>();
+    let wait = || {
+        std::thread::sleep(TOUR_WAITS * 2);
+        harness.draw();
+    };
+    harness.controller.offer_tour();
+    wait();
+    assert!(!tour.get_running(), "only when it was never seen");
+    harness.controller.local.borrow_mut().tour_due = true;
+    harness.controller.offer_tour();
+    wait();
+    assert!(!tour.get_running(), "nothing to show before signing in");
+    harness.apply(with_library(true));
+    wait();
+    assert!(tour.get_running());
+    // It is still wanted when it was cut short by signing out.
+    harness.apply(Snapshot {
+        sites: komikdex(Account::SignedOut { reason: None }),
+        ..Default::default()
+    });
+    assert!(!tour.get_running());
+    harness.apply(with_library(true));
+    wait();
+    assert!(tour.get_running());
+
+    harness.key(Key::Return);
+    assert_eq!(tour.get_step(), 1);
+    // From "Lanjut" round to "Lewati tur".
+    harness.key(Key::Tab);
+    harness.key(Key::Return);
+    assert!(!tour.get_running());
+    assert!(!harness.controller.local.borrow().tour_due);
+    harness.apply(with_library(true));
+    wait();
+    assert!(!tour.get_running());
+}
+
+#[test]
+fn the_tour_shows_every_page_that_is_there() {
+    let harness = Harness::new(with_library(true));
+    let window = harness.controller.window();
+    let (tour, state) = (window.global::<Tour>(), window.global::<State>());
+    let walk = || {
+        let mut seen = Vec::new();
+        window.invoke_open_tour();
+        harness.draw();
+        while tour.get_running() {
+            assert_eq!(tour.get_number() as usize, seen.len() + 1);
+            seen.push((tour.get_step(), state.get_page()));
+            assert!(tour.get_at_width() > 0.0);
+            harness.key(Key::Return);
+        }
+        assert_eq!(tour.get_total() as usize, seen.len());
+        assert_eq!(state.get_page(), 0);
+        seen
+    };
+    assert_eq!(walk(), [(0, 0), (1, 0), (2, 1), (3, 2), (4, 0)]);
+    harness.apply(with_library(false));
+    assert_eq!(walk(), [(0, 0), (1, 0), (2, 1), (4, 0)]);
+
+    // Back leaves out the same page, and Esc ends it anywhere.
+    window.invoke_open_tour();
+    tour.invoke_go(4);
+    tour.invoke_back();
+    harness.draw();
+    assert_eq!(tour.get_step(), 2);
+    harness.key(Key::Escape);
+    assert!(!tour.get_running());
 }

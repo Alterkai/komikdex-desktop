@@ -359,6 +359,8 @@ export global Actions {
     callback open-publish-menu(key: string, x: length, y: length);
     callback open-account-menu(x: length, y: length);
     callback menu-chosen(index: int);
+    // To the end or skipped.
+    callback tour-ended();
 
     callback open-page(page: int);
     callback reload-library();

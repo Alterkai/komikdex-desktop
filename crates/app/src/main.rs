@@ -18,6 +18,7 @@ mod shots;
 mod startup;
 mod sync;
 mod task;
+mod tour;
 mod view;
 mod when;
 

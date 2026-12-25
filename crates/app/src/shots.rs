@@ -11,7 +11,7 @@ use slint::{ComponentHandle, Model};
 
 use crate::headless::{self, settle};
 use crate::task::Registered;
-use crate::{Actions, Auto, State, app, demo};
+use crate::{Actions, Auto, State, Tour, app, demo};
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (mut light, mut size, mut scale) = (false, (1080.0f32, 720.0f32), 2.0f32);
@@ -39,6 +39,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "undo-queue" => "sites-queue",
         "slim-large" => "slim-analysis",
         "about" | "menu" | "signout" => "both",
+        "tour" | "tour-backup" | "tour-slim" | "tour-end" => "empty",
+        "tour-drafts" => "drafts",
         "sites-menu" => "sites",
         "sites-remove" => "sites-queue",
         "sites-search" => "sites",
@@ -218,7 +220,18 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "menu" => actions.invoke_open_account_menu(820.0, 50.0),
         "signout" => {
             actions.invoke_open_account_menu(820.0, 50.0);
-            actions.invoke_menu_chosen(2);
+            actions.invoke_menu_chosen(3);
+        }
+        "tour" | "tour-drafts" | "tour-backup" | "tour-slim" | "tour-end" => {
+            window.invoke_open_tour();
+            let step = match name.as_str() {
+                "tour" => 0,
+                "tour-drafts" => 1,
+                "tour-backup" => 2,
+                "tour-slim" => 3,
+                _ => 4,
+            };
+            window.global::<Tour>().invoke_go(step);
         }
         _ => {}
     }

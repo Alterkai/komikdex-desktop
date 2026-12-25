@@ -585,6 +585,11 @@ impl Writer<'_> {
                             job.report(Report::Bytes(bytes));
                         }
                     }
+                    // Its addresses never expire, and hosts that are gone for good often
+                    // answer with a page of advertisements.
+                    Err(Error::Storage(403) | Error::BadResponse(_)) if job.api.is_wordpress() => {
+                        absent.insert(index);
+                    }
                     Err(Error::Storage(403)) => expired = true,
                     Err(Error::Storage(404)) => {
                         absent.insert(index);
@@ -628,7 +633,11 @@ impl Writer<'_> {
             }
             Source::Download(url) => (self.job.api.get_page(&url, &part).await?, false),
         };
-        let file = format!("{stem}.{}", extension(&part)?);
+        let extension = extension(&part).inspect_err(|_| {
+            // The chapter may be kept without this page.
+            let _ = std::fs::remove_file(&part);
+        })?;
+        let file = format!("{stem}.{extension}");
         std::fs::rename(&part, temp.join(&file))?;
         Ok((file, bytes, copied))
     }

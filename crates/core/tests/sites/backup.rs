@@ -315,6 +315,18 @@ fn pages_that_stay_gone_are_said_once_and_do_not_pile_up() {
 }
 
 #[test]
+fn an_advertisement_in_place_of_a_page_counts_as_a_page_that_is_gone() {
+    let mut bench = bench();
+    let html = b"<html>domain ini dijual</html>".to_vec();
+    bench.set_wp(|w| drop(w.objects.insert("uploads/c1/b.png".into(), html)));
+    bench.close_with(&midnight());
+    assert!(matches!(bench.without_window(), Ran::Partly));
+    assert_eq!(names(&bench.path(WP_FIRST)), ["001.png", "chapter.json"]);
+    bench.an_hour_later();
+    assert!(matches!(bench.without_window(), Ran::Done));
+}
+
+#[test]
 fn a_backup_goes_back_to_the_site_it_was_made_of() {
     let bench = bench();
     bench.backup(&[KOMIKDEX, WP]);

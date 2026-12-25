@@ -2,7 +2,7 @@
 /**
  * Plugin Name: KomikDex Uploader
  * Description: Unggah chapter ke situs ini dari aplikasi KomikDex Desktop. Untuk tema manga Themesia (MangaReader, MangaStream).
- * Version: 0.1.0
+ * Version: 1.0.0
  * Requires at least: 5.6
  * Requires PHP: 7.4
  * Author: KomikDex
@@ -11,7 +11,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'KDX_VERSION', '0.1.0' );
+define( 'KDX_VERSION', '1.0.0' );
 define( 'KDX_FILE', __FILE__ );
 
 require __DIR__ . '/includes/auth.php';

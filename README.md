@@ -80,7 +80,8 @@ private file in the data directory, meant for development only.
 `wordpress/komikdex-uploader` is a plugin that answers the same requests as the KomikDex
 website, for sites with a Themesia manga theme (MangaReader, MangaStream). It goes through
 `wp-admin/admin-ajax.php`, so neither the REST API nor a password for the app is needed.
-Zip that folder and add it under Plugins > Add New > Upload Plugin. Then add the site in the
+Each release has it as `komikdex-uploader.zip`, to be added under Plugins > Add New > Upload
+Plugin; the site list of the window links to the newest one. Then add the site in the
 window, from the menu of the account: any address of it will do. A chapter can go to several
 sites at once, and each has its own account, titles and queue items. `kdx` takes one site at
 a time:
@@ -94,7 +95,8 @@ kdx --api https://situs.example/wp-admin/admin-ajax.php masuk
 ## Releasing
 
 1. Set the version in `[workspace.package]` of `Cargo.toml`, and run `cargo check` so
-   `Cargo.lock` follows.
+   `Cargo.lock` follows. If the plugin changed, raise its version too, in both places of
+   `komikdex-uploader.php`.
 2. Write `docs/releases/X.Y.Z.md`, for the people who use the app.
 3. Once that is on `main`, tag the commit `vX.Y.Z` and push the tag.
 

@@ -2,6 +2,7 @@
 //! a folder of their own inside the backup, and are removed once they were
 //! replaced long enough ago. The newest copy of a chapter never is.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -109,9 +110,10 @@ pub(crate) fn keep(
 }
 
 /// Removes old versions of one site that were replaced more than `days` ago, as
-/// long as the chapter has a complete copy outside of them. `now` has to be a time that can
-/// be trusted: by a clock that runs years ahead, everything is old.
-pub(crate) fn purge(root: &Path, home: &str, days: u32, now: i64) {
+/// long as the chapter has a complete copy outside of them and is not among those
+/// that `failed`. `now` has to be a time that can be trusted: by a clock that runs
+/// years ahead, everything is old.
+pub(crate) fn purge(root: &Path, home: &str, failed: &HashSet<String>, days: u32, now: i64) {
     let index = index::scan(root).take(home);
     let current = index.versions();
     let expired = |m: &Manifest| {
@@ -119,6 +121,7 @@ pub(crate) fn purge(root: &Path, home: &str, days: u32, now: i64) {
             .is_some_and(|at| now.saturating_sub(at) > i64::from(days) * DAY)
             && site::home(&m.site) == home
             && current.contains_key(&m.chapter_id)
+            && !failed.contains(&m.chapter_id)
     };
     let own = index.folder.as_deref().filter(|folder| *folder != root);
     for store in [Some(root), own].into_iter().flatten().filter_map(find) {

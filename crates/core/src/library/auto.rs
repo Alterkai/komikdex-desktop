@@ -1,7 +1,7 @@
 //! Backups that start by themselves: when, and what became of the last ones.
 //! Kept as two small JSON texts among the library's settings.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -210,8 +210,8 @@ pub(crate) struct Log {
     tries: u8,
     pub last_ok: Option<i64>,
     pub trouble: Option<BackupTrouble>,
-    /// See [`crate::library::backup::Miss::lacks_pages`].
-    pub lacking: HashSet<String>,
+    /// See [`crate::library::backup::Miss::lacks_page`].
+    pub lacking: HashMap<String, String>,
     /// The person signed out, which is no trouble.
     pub left: bool,
 }
@@ -270,8 +270,8 @@ impl Log {
             self.lacking.clear();
         }
         let id = |lacks: &str| lacks.rsplit_once('@').map_or("", |(id, _)| id).to_string();
-        self.lacking.retain(|l| !missed.tried.contains(&id(l)));
-        let lacks = missed.chapters.iter().filter_map(|m| m.lacks_pages.clone());
+        self.lacking.retain(|l, _| !missed.tried.contains(&id(l)));
+        let lacks = missed.chapters.iter().filter_map(|m| m.lacks_page.clone());
         self.lacking.extend(lacks);
     }
 

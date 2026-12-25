@@ -270,9 +270,10 @@ fn one_site_that_fails_does_not_repeat_the_others() {
 fn pages_that_stay_gone_are_a_failure_only_once() {
     let missed = |known, chapter: &str| Missed {
         chapters: vec![Miss {
+            chapter: chapter.into(),
             name: "A chapter 1".into(),
             message: "x".into(),
-            lacks_pages: Some(format!("{chapter}@v1")),
+            lacks_page: Some((format!("{chapter}@v1"), "p".into())),
             known,
         }],
         tried: [chapter.to_string()].into(),
@@ -295,7 +296,7 @@ fn pages_that_stay_gone_are_a_failure_only_once() {
         tried: ["a".to_string()].into(),
     };
     log.went_through(None, &whole);
-    assert_eq!(log.lacking, ["b@v1".to_string()].into());
+    assert!(log.lacking.keys().eq(["b@v1"]));
     log.went_through(due, &Missed::default());
     assert!(log.lacking.is_empty());
 }

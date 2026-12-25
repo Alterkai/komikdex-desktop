@@ -1,7 +1,7 @@
 //! The actor's side of backups that start by themselves (see
 //! [`crate::library::auto`]). Without a window [`crate::background`] does this.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::engine::actor::{Actor, Msg as ActorMsg};
@@ -45,7 +45,7 @@ impl Auto {
         self.plan.keep_days
     }
 
-    pub fn lacking(&self, site: SiteId) -> HashSet<String> {
+    pub fn lacking(&self, site: SiteId) -> HashMap<String, String> {
         let log = self.logs.sites.get(&site);
         log.map(|log| log.lacking.clone()).unwrap_or_default()
     }

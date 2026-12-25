@@ -60,7 +60,7 @@ impl Backup {
     }
 
     fn purge(&self, days: u32) {
-        purge(self.0.path(), "", days, NOW);
+        purge(self.0.path(), "", &HashSet::new(), days, NOW);
     }
 }
 

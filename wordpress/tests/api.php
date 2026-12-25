@@ -249,6 +249,37 @@ same( 'after all that it still works', 200, $send( $keys, 40 )[0] );
 $first = $send( stage( $token, $other, 1 ), 0, array(), null, $other );
 same( 'the first chapter of a title', 200, $first[0] );
 
+// Copies for the app.
+$html = '<p><img class="a>b" src="data:image/gif;base64,xx" data-src="https://cdn.test/1.jpg?a=1&amp;b=2"><img src=\'//cdn.test/2.jpg\'/><IMG SRC=/wp-content/3.png><img alt="x"><img src="http://cdn.test/4.jpg" /></p>';
+$own  = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Punya tema', 'post_content' => $html, 'meta_input' => array( 'ero_seri' => $other, 'ero_chapter' => 'x' ) ) );
+$hide = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'draft', 'post_title' => 'Rahasia', 'post_content' => $html, 'post_author' => 1, 'meta_input' => array( 'ero_seri' => $other, 'ero_chapter' => '9' ) ) );
+$lock = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_password' => 'x', 'post_title' => 'Terkunci', 'post_content' => $html, 'post_author' => 1, 'meta_input' => array( 'ero_seri' => $other, 'ero_chapter' => '8' ) ) );
+$library = api( 'GET', 'desktop/library', $token )[1]['data'];
+$listed  = array_column( $library['chapters'], null, 'id' );
+same( 'the library has both titles', 2, count( $library['mangas'] ) );
+same( 'and counts pages', 4, $listed[ $own ]['pages'] );
+same( 'and has the title of a chapter alone', "Hujan 'kedua' \\ akhir", $listed[ $post->ID ]['title'] );
+same( 'but no draft of someone else', false, isset( $listed[ $hide ] ) );
+same( 'nor one behind a password', false, isset( $listed[ $lock ] ) );
+same( 'an editor sees those', true, isset( array_column( api( 'GET', 'desktop/library', $editor )[1]['data']['chapters'], null, 'id' )[ $hide ] ) );
+$one = api( 'GET', "desktop/library/chapters/$own", $token )[1]['data'];
+same( 'both agree on the version', $listed[ $own ]['version'], $one['version'] );
+same(
+	'addresses the app can load',
+	array( 'https://cdn.test/1.jpg?a=1&b=2', 'http://cdn.test/2.jpg', getenv( 'SITE' ) . '/wp-content/3.png', 'https://cdn.test/4.jpg' ),
+	array_map(
+		function ( $url ) {
+			// The test site itself is on http.
+			return str_replace( 'https://cdn.test/2.jpg', 'http://cdn.test/2.jpg', $url );
+		},
+		array_column( $one['pages'], 'url' )
+	)
+);
+same( 'a draft of someone else has no pages', 404, api( 'GET', "desktop/library/chapters/$hide", $token )[0] );
+same( 'nor has a post that is no chapter', 404, api( 'GET', 'desktop/library/chapters/1', $token )[0] );
+same( 'a title has details', "Toko Buku & Senja's", api( 'GET', "manga/$manga", $token )[1]['data']['title'] );
+same( 'only with a token', 401, api( 'GET', 'desktop/library' )[0] );
+
 // Cleaning up.
 wp_trash_post( $post->ID );
 same( 'the trash keeps the pages', 2, files_in( $dir ) );

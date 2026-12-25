@@ -17,6 +17,7 @@ define( 'KDX_FILE', __FILE__ );
 require __DIR__ . '/includes/auth.php';
 require __DIR__ . '/includes/files.php';
 require __DIR__ . '/includes/chapters.php';
+require __DIR__ . '/includes/library.php';
 require __DIR__ . '/includes/api.php';
 require __DIR__ . '/includes/admin.php';
 

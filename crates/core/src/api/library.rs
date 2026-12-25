@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use reqwest::header::AUTHORIZATION;
+use reqwest::header::{AUTHORIZATION, REFERER};
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -183,7 +183,8 @@ impl Api {
     /// The public details of a manga, in whatever shape the server has them.
     pub async fn manga_details(&self, id: &str) -> Result<Value> {
         let url = self.url(&["manga", id]);
-        self.retrying(Method::GET, url, None, false).await
+        self.retrying(Method::GET, url, None, self.is_wordpress())
+            .await
     }
 
     /// Saves one presigned file, without the API token; returns its size.
@@ -200,14 +201,39 @@ impl Api {
             };
             attempt += 1;
             if attempt >= ATTEMPTS || !is_transient(&error) {
-                return Err(error);
+                return match self.is_wordpress() && self.is_gone(&url, &error).await {
+                    true => Err(Error::Storage(404)),
+                    false => Err(error),
+                };
             }
             self.back_off(attempt, None).await;
         }
     }
 
+    /// WordPress sites also show pages from other places, some of which no longer
+    /// exist. Waiting for those as for a lost connection would never end.
+    async fn is_gone(&self, url: &Url, error: &Error) -> bool {
+        if url.host() == self.base.host() {
+            return false;
+        }
+        match error {
+            Error::Storage(_) => true,
+            Error::Network(_) => {
+                let info = self.url(&["info"]);
+                let answer = self.retrying::<Value>(Method::GET, info, None, false);
+                answer.await.is_ok()
+            }
+            _ => false,
+        }
+    }
+
     async fn get_once(&self, url: Url, to: &Path) -> Result<u64> {
-        let mut response = self.storage.get(url).send().await.map_err(network)?;
+        let mut request = self.storage.get(url);
+        if self.is_wordpress() {
+            // Image hosts often answer only for the site that shows the image.
+            request = request.header(REFERER, self.base.origin().ascii_serialization() + "/");
+        }
+        let mut response = request.send().await.map_err(network)?;
         if !response.status().is_success() {
             return Err(Error::Storage(response.status().as_u16()));
         }

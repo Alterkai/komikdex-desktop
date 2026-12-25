@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView } from "state.slint";
+import { State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView } from "state.slint";
 import { Button, ButtonKind, Surface, Logo, Wordmark, Label, Muted } from "components.slint";
 import { SignInScreen } from "signin.slint";
 import { OutdatedBanner } from "outdated.slint";
@@ -12,8 +12,11 @@ import { SlimPage } from "slim.slint";
 import { AnalysisDialog } from "analysis.slint";
 import { ConfirmDialog, SearchDialog, AboutDialog, Menu } from "dialogs.slint";
 import { WhenDialog } from "when.slint";
+import { Auto, AutoDialog } from "auto.slint";
+import { SitesDialog } from "sites.slint";
+import { Tour, TourSpot, TourCard, Spot } from "tour.slint";
 
-export { State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -52,7 +55,10 @@ component PageTab inherits Rectangle {
     in property <int> page;
     in property <string> name;
     in property <string> badge;
-    property <bool> current: State.page == page;
+    // Something there went wrong.
+    in property <string> trouble;
+    in property <Spot> spot;
+    out property <bool> current: State.page == page;
 
     horizontal-stretch: 0;
     VerticalLayout {
@@ -63,14 +69,23 @@ component PageTab inherits Rectangle {
             selected: root.current;
             bare: true;
             text-color: root.current ? Theme.text : Theme.text-secondary;
-            text: root.badge == "" ? root.name
-                : root.badge == "•" ? root.name + "…" : root.name + " " + root.badge;
-            label: root.badge == "" ? root.name
+            text: (root.badge == "" ? root.name
+                : root.badge == "•" ? root.name + "…" : root.name + " " + root.badge)
+                + (root.trouble == "" ? "" : " (" + root.trouble + ")");
+            label: (root.badge == "" ? root.name
                 : root.badge == "•" ? root.name + ", sedang berjalan"
-                : root.name + ", sedang berjalan " + root.badge;
+                : root.name + ", sedang berjalan " + root.badge)
+                + (root.trouble == "" ? "" : ", " + root.trouble);
             clicked => { Actions.open-page(root.page); }
         }
     }
+    TourSpot {
+        y: 11px;
+        width: 100%;
+        height: 34px;
+        spot: root.spot;
+    }
+    Tooltip { text: @markdown("Ctrl+\{root.page + 1}"); }
     if root.current: Rectangle {
         x: 6px;
         y: parent.height - 2px;
@@ -110,7 +125,9 @@ component Home inherits Rectangle {
             clicked => { State.tab = 0; }
         }
         Button {
-            text: "Unggahan (" + State.queue-count + ")";
+            text: "Unggahan (" + State.queue-count + ")"
+                + (State.failed-count > 0 ? ", " + State.failed-count + " gagal" : "");
+            text-color: State.failed-count > 0 ? Theme.danger : Theme.text;
             selected: State.tab == 1;
             clicked => { State.tab = 1; }
         }
@@ -137,13 +154,45 @@ component Home inherits Rectangle {
         width: root.narrow ? root.inner : (root.inner - 16px) * 0.43;
         height: root.tall;
     }
+    if State.undo-text != "": Rectangle {
+        // Beside the buttons under the drafts.
+        width: min(undo.preferred-width, root.queued && !root.narrow
+            ? (root.inner - 16px) * 0.43 : root.inner - 380px);
+        height: 44px;
+        x: parent.width - root.pad - self.width;
+        y: parent.height - self.height - 10px;
+        background: Theme.surface-3;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        border-radius: Theme.radius;
+        undo := HorizontalLayout {
+            padding: 5px;
+            padding-left: 14px;
+            spacing: 8px;
+            Label {
+                text: State.undo-text;
+                overflow: elide;
+                horizontal-stretch: 1;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-live-region: polite;
+            }
+            Button {
+                kind: ButtonKind.ghost;
+                bold: true;
+                text-color: Theme.blue-text;
+                text: "Urungkan";
+                clicked => { Actions.undo-remove(); }
+            }
+        }
+    }
 }
 
 export component AppWindow inherits Window {
     title: "KomikDex Desktop";
     icon: @image-url("../assets/logo-512.png");
     min-width: 860px;
-    min-height: 560px;
+    min-height: 460px;
     preferred-width: 1080px;
     preferred-height: 720px;
     background: Theme.canvas;
@@ -174,16 +223,36 @@ export component AppWindow inherits Window {
     public function close-search() { search.close(); }
     public function open-when() { when.show(); }
     public function close-when() { when.close(); }
+    public function open-auto() { auto.show(); }
+    public function close-auto() { auto.close(); }
     public function open-confirm() { confirm.show(); }
     public function open-analysis() { analysis.show(); }
     public function open-about() { about.show(); }
+    public function open-tour() {
+        Tour.running = true;
+        Tour.go(0);
+        tour.show();
+    }
+    function close-tour() {
+        Tour.running = false;
+        tour.close();
+    }
+    public function open-sites() { sites.show(); }
+    // `confirming` when the question that is open is about the library.
+    public function close-library(confirming: bool) {
+        analysis.close();
+        if confirming { confirm.close(); }
+    }
     public function close-popups() {
         menu.close();
         search.close();
         when.close();
+        auto.close();
         confirm.close();
         about.close();
         analysis.close();
+        sites.close();
+        self.close-tour();
     }
 
     VerticalLayout {
@@ -220,16 +289,21 @@ export component AppWindow inherits Window {
                             PageTab {
                                 page: 0;
                                 name: "Unggah";
+                                spot: Spot.upload;
                                 badge: State.upload-badge;
+                                trouble: State.failed-count > 0 && !self.current
+                                    ? State.failed-count + " gagal" : "";
                             }
-                            PageTab {
+                            if State.has-library: PageTab {
                                 page: 1;
                                 name: "Cadangan";
+                                spot: Spot.backup;
                                 badge: State.backup-badge;
                             }
-                            if State.can-optimize: PageTab {
+                            if State.has-library && State.can-optimize: PageTab {
                                 page: 2;
                                 name: "Optimasi";
+                                spot: Spot.slim;
                                 badge: State.slim-badge;
                             }
                         }
@@ -238,13 +312,18 @@ export component AppWindow inherits Window {
                             y: 11px;
                             kind: ButtonKind.ghost;
                             text: State.account-name;
-                            label: "Akun " + State.account-name;
+                            label: State.one-site ? "Akun " + State.account-name : "Situs dan akun";
                             trailing-icon: @image-url("icons/chevron.svg");
                             max-width: root.width < 1000px ? 190px : 320px;
                             clicked => {
                                 Actions.open-account-menu(
                                     self.absolute-position.x + self.width - 240px,
                                     self.absolute-position.y + self.height + 4px);
+                            }
+                            TourSpot {
+                                width: 100%;
+                                height: 100%;
+                                spot: Spot.account;
                             }
                         }
                     }
@@ -261,6 +340,10 @@ export component AppWindow inherits Window {
                             color: Theme.warning;
                             wrap: word-wrap;
                             horizontal-stretch: 1;
+                        }
+                        if State.notice-sign-in: Button {
+                            text: "Masuk";
+                            clicked => { Actions.open-sites(); }
                         }
                         Button {
                             text: "Tutup";
@@ -361,6 +444,32 @@ export component AppWindow inherits Window {
         }
     }
 
+    auto := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        AutoDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => { auto.close(); }
+        }
+    }
+
+    sites := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        SitesDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => { sites.close(); }
+        }
+    }
+
     confirm := PopupWindow {
         x: 0;
         y: 0;
@@ -397,6 +506,23 @@ export component AppWindow inherits Window {
             dismissed => {
                 analysis.close();
                 Actions.close-analysis();
+            }
+        }
+    }
+
+    tour := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        TourCard {
+            width: 100%;
+            height: 100%;
+            ended => {
+                root.close-tour();
+                Actions.open-page(0);
+                Actions.tour-ended();
             }
         }
     }

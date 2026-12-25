@@ -10,7 +10,8 @@ use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Model};
 
 use crate::headless::{self, settle};
-use crate::{Actions, State, app, demo};
+use crate::task::Registered;
+use crate::{Actions, Auto, State, Tour, app, demo};
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (mut light, mut size, mut scale) = (false, (1080.0f32, 720.0f32), 2.0f32);
@@ -34,8 +35,15 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let adapter = headless::install()?;
 
     let engine_name = match name.as_str() {
-        "drop" | "problems" => "drafts",
+        "drop" | "problems" | "undo" => "drafts",
+        "undo-queue" => "sites-queue",
+        "slim-large" => "slim-analysis",
         "about" | "menu" | "signout" => "both",
+        "tour" | "tour-backup" | "tour-slim" | "tour-end" => "empty",
+        "tour-drafts" => "drafts",
+        "sites-menu" => "sites",
+        "sites-remove" => "sites-queue",
+        "sites-search" => "sites",
         "schedule-menu" | "schedule-dialog" | "schedule-one" => "schedule",
         other => other,
     };
@@ -82,23 +90,39 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let actions = window.global::<Actions>();
     match name.as_str() {
-        "backup-done" => {
+        "backup-settings" | "backup-sites-settings" => window.global::<Auto>().invoke_open(),
+        "backup-auto-failed" => {
+            controller.follow_task(|_| Registered::Failed);
+            // It answers from another thread.
+            std::thread::sleep(Duration::from_millis(50));
+            controller.apply(engine.snapshot(), Instant::now());
+        }
+        "backup-done" | "backup-done-closed" => {
             // Started from this window, so the failed ones can be tried again.
             let done = engine.snapshot();
             actions.invoke_start_job(1);
             controller.apply(done, Instant::now());
-            actions.invoke_toggle_failures(1);
+            if name == "backup-done" {
+                actions.invoke_toggle_failures(1);
+            }
         }
         "slim-list" | "slim-recent" => {
-            actions.invoke_tick_manga(2, demo::manga("Frieren: Beyond Journey's End").id.into());
+            actions.invoke_tick_manga(
+                2,
+                format!("0/{}", demo::manga("Frieren: Beyond Journey's End").id).into(),
+            );
         }
-        "slim-analysing" | "slim-analysis" | "slim-manual" => {
-            actions.invoke_tick_manga(2, demo::manga("Frieren: Beyond Journey's End").id.into());
+        "slim-analysing" | "slim-analysis" | "slim-large" | "slim-manual" => {
+            actions.invoke_tick_manga(
+                2,
+                format!("0/{}", demo::manga("Frieren: Beyond Journey's End").id).into(),
+            );
             actions.invoke_start_job(2);
             if name != "slim-analysing" {
                 controller.apply(engine.snapshot(), Instant::now());
                 controller.apply(engine.snapshot(), Instant::now());
             }
+            state.set_preview_large(name == "slim-large");
             if name == "slim-manual" {
                 actions.invoke_set_auto(false);
                 state.set_opt_quality(70);
@@ -156,13 +180,58 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             let row = own.ok_or("no time of its own")?;
             actions.invoke_edit_time(row.key);
         }
+        "sites-list" | "sites-add" => {
+            actions.invoke_open_sites();
+            settle();
+            // Typed before the answer came.
+            if name == "sites-add" {
+                for letter in "bacamalam.com".chars() {
+                    window.window().dispatch_event(WindowEvent::KeyPressed {
+                        text: letter.into(),
+                    });
+                }
+                controller.apply(demo::scene(name), Instant::now());
+            }
+        }
+        "sites-menu" => actions.invoke_open_account_menu(820.0, 50.0),
+        "sites-remove" => {
+            actions.invoke_open_sites();
+            settle();
+            actions.invoke_remove_site("1".into());
+        }
+        "sites-search" => {
+            let rows = state.get_drafts();
+            let row = rows.iter().find(|row| row.site && row.key.ends_with('1'));
+            actions.invoke_pick_manga(row.ok_or("no site to search")?.key);
+        }
+        "undo" | "undo-queue" => {
+            let mut snapshot = engine.snapshot();
+            let one = name == "undo-queue";
+            snapshot.removed = Some(komikdex_core::engine::Removed {
+                chapters: if one { 1 } else { 24 },
+                name: "Frieren: Beyond Journey's End chapter 118".into(),
+                site: one.then_some(1),
+            });
+            controller.apply(snapshot, Instant::now());
+        }
         "problems" => actions.invoke_jump_to_problem(),
         "drop" => state.set_drop_hover(true),
         "about" => window.invoke_open_about(),
         "menu" => actions.invoke_open_account_menu(820.0, 50.0),
         "signout" => {
             actions.invoke_open_account_menu(820.0, 50.0);
-            actions.invoke_menu_chosen(0);
+            actions.invoke_menu_chosen(3);
+        }
+        "tour" | "tour-drafts" | "tour-backup" | "tour-slim" | "tour-end" => {
+            window.invoke_open_tour();
+            let step = match name.as_str() {
+                "tour" => 0,
+                "tour-drafts" => 1,
+                "tour-backup" => 2,
+                "tour-slim" => 3,
+                _ => 4,
+            };
+            window.global::<Tour>().invoke_go(step);
         }
         _ => {}
     }

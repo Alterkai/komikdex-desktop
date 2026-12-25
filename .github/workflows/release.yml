@@ -79,6 +79,9 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item "target/installer/KomikDex-Setup-$env:VERSION.exe" dist
           Compress-Archive -Path target/release/kdx.exe -DestinationPath "dist/kdx-$env:VERSION-windows-x64.zip"
+          # Always the same name, so that the app can link to the newest one.
+          git archive --format=zip --prefix=komikdex-uploader/ -o dist/komikdex-uploader.zip HEAD:wordpress/komikdex-uploader
+          if ($LASTEXITCODE -ne 0) { throw 'The plugin could not be packed.' }
           $sums = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n"
           }

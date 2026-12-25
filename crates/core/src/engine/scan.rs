@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::engine::Problem;
 use crate::error::Error;
 use crate::library::manifest::{Manifest, read_chapter};
+use crate::library::versions;
 use crate::pages::{list_pages, natural_cmp};
 
 /// Levels below a dropped folder: series, volume, chapter.
@@ -80,7 +81,7 @@ fn subfolders(folder: &Path) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_dir() && !is_hidden(p))
+        .filter(|p| p.is_dir() && !is_hidden(p) && !versions::is_store(p))
         .collect();
     folders.sort_by(|a, b| natural_cmp(&name_of(a), &name_of(b)));
     folders

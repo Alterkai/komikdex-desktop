@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use serde_json::{Value, json};
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn ok(data: Value) -> ResponseTemplate {
@@ -292,4 +292,127 @@ async fn a_refused_replacement_says_the_version_is_too_old() {
         let error = api.replace_pages("c1", &[]).await.unwrap_err();
         assert!(matches!(error, Error::Outdated { .. }), "{error:?}");
     }
+}
+
+#[tokio::test]
+async fn a_wordpress_site_gets_the_route_in_the_query() {
+    let server = MockServer::start().await;
+    let ajax = "/wp-admin/admin-ajax.php";
+    let route = |name: &str| {
+        Mock::given(path(ajax))
+            .and(query_param("action", "komikdex"))
+            .and(query_param("route", name))
+            .and(header("x-komikdex-token", "kdxwp_secret"))
+    };
+    route("chapters/by-manga/12")
+        .respond_with(ok(json!([{"number": 1.5, "groupId": 1}])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // The website lists titles for everyone; here that takes the token too.
+    route("manga")
+        .and(query_param("search", "toko & buku"))
+        .respond_with(ok(json!({"data": [
+            {"id": "12", "title": "Toko", "alternativeTitles": []}
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let site = format!("{}{ajax}", server.uri());
+    let api = Api::new(&site, Some(Secret::new("kdxwp_secret"))).unwrap();
+    assert!(api.is_wordpress());
+    assert_eq!(api.chapters("12").await.unwrap()[0].number, 1.5);
+    assert_eq!(
+        api.search_manga("toko & buku", 5).await.unwrap()[0].id,
+        "12"
+    );
+}
+
+#[tokio::test]
+async fn the_website_gets_neither_the_extra_header_nor_the_token_for_public_lists() {
+    let server = MockServer::start().await;
+    Mock::given(path("/groups/mine"))
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    Mock::given(path("/chapters/by-manga/12"))
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    let api = client(&server);
+    assert!(!api.is_wordpress());
+    api.groups().await.unwrap();
+    api.chapters("12").await.unwrap();
+    let seen = server.received_requests().await.unwrap();
+    assert!(
+        seen.iter()
+            .all(|r| !r.headers.contains_key("x-komikdex-token"))
+    );
+    assert!(!seen[1].headers.contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn a_page_from_a_place_that_is_gone_is_missing_not_offline() {
+    let server = MockServer::start().await;
+    let ajax = "/wp-admin/admin-ajax.php";
+    Mock::given(path(ajax))
+        .and(query_param("route", "info"))
+        .respond_with(ok(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let api = Api::new(&format!("{}{ajax}", server.uri()), None)
+        .unwrap()
+        .with_timing(Timing::fast());
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing listens there, and the name is not that of the site.
+    let gone = Secret::new("http://localhost:1/1.jpg");
+    let error = api.get_page(&gone, &dir.path().join("1")).await;
+    assert!(matches!(error, Err(Error::Storage(404))), "{error:?}");
+    // The site itself may come back.
+    let away = Secret::new("http://127.0.0.1:1/1.jpg");
+    let error = api.get_page(&away, &dir.path().join("1")).await;
+    assert!(matches!(error, Err(Error::Network(_))), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_host_that_is_gone_is_not_asked_four_times_for_every_page() {
+    let server = MockServer::start().await;
+    // The same server under another name than that of the site.
+    let images = format!("http://localhost:{}", server.address().port());
+    let ajax = "/wp-admin/admin-ajax.php";
+    let api = Api::new(&format!("{}{ajax}", server.uri()), None)
+        .unwrap()
+        .with_timing(Timing::fast());
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("1");
+    let page = Secret::new(format!("{images}/1.webp"));
+    let asked = async || server.received_requests().await.unwrap().len();
+
+    // What Cloudflare says about a name that leads nowhere.
+    let down = Mock::given(path("/1.webp"))
+        .respond_with(ResponseTemplate::new(530))
+        .mount_as_scoped(&server)
+        .await;
+    for requests in [4, 8, 12, 13, 14] {
+        let error = api.get_page(&page, &to).await;
+        assert!(matches!(error, Err(Error::Storage(404))), "{error:?}");
+        assert_eq!(asked().await, requests);
+    }
+    drop(down);
+
+    // One page that comes makes it a host like any other again.
+    let up = Mock::given(path("/1.webp"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"page"))
+        .mount_as_scoped(&server)
+        .await;
+    assert_eq!(api.get_page(&page, &to).await.unwrap(), 4);
+    drop(up);
+    let before = asked().await;
+    Mock::given(path("/1.webp"))
+        .respond_with(ResponseTemplate::new(530))
+        .mount(&server)
+        .await;
+    assert!(api.get_page(&page, &to).await.is_err());
+    assert_eq!(asked().await, before + 4);
 }

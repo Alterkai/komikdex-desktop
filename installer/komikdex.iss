@@ -11,6 +11,10 @@
 #endif
 ; Created by the app in crates/app/src/startup.rs.
 #define RunningMutex "KomikDexDesktop.Running"
+; These two are in crates/app/src/background.rs: a backup without a window holds
+; the first, and stops as soon as the second exists.
+#define BackgroundMutex "KomikDexDesktop.Background"
+#define SetupMutexName "KomikDexDesktop.Setup"
 #define AppExe "komikdex-desktop.exe"
 
 [Setup]
@@ -163,6 +167,10 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,KomikDex}"; Flags: 
 ; An update from inside the app.
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: Relaunching
 
+[UninstallRun]
+; The task of the Windows Task Scheduler, if there is one.
+Filename: "{app}\{#AppExe}"; Parameters: "--hapus-tugas"; Flags: runhidden; RunOnceId: "RemoveTask"
+
 [Code]
 var
   Installed: Boolean;
@@ -170,6 +178,27 @@ var
 function Relaunching: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+{ A backup without a window has to leave before its program can be replaced, and
+  none may start until this process ends. }
+procedure StopBackground;
+var
+  Tries: Integer;
+begin
+  CreateMutex('{#SetupMutexName}');
+  Tries := 0;
+  while CheckForMutexes('{#BackgroundMutex}') and (Tries < 120) do
+  begin
+    Sleep(500);
+    Tries := Tries + 1;
+  end;
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  StopBackground;
+  Result := True;
 end;
 
 { A silent update starts while the app is still closing, so give it a minute.
@@ -184,6 +213,7 @@ begin
     Sleep(500);
     Tries := Tries + 1;
   end;
+  StopBackground;
   Result := True;
 end;
 

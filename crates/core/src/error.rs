@@ -7,6 +7,50 @@ pub struct PageFailure {
     pub reason: String,
 }
 
+/// Why a site cannot be added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SiteProblem {
+    BadAddress,
+    Unreachable,
+    /// Not WordPress, or without our plugin: from outside both look alike.
+    NoPlugin,
+    /// The plugin is there, but the theme has no list of titles.
+    Theme,
+    /// Something on the site turns the app away.
+    Refused,
+    Broken,
+    /// It leads to this other host.
+    Elsewhere(String),
+    Known,
+}
+
+impl SiteProblem {
+    fn message(&self, host: &str) -> String {
+        match self {
+            Self::BadAddress => {
+                "Alamatnya tidak bisa dibaca. Ketik alamat situsmu, contohnya situsku.com.".into()
+            }
+            Self::Unreachable => format!(
+                "{host} tidak bisa dihubungi. Cek lagi alamatnya dan internet kamu. Situsnya juga harus bisa dibuka dengan https."
+            ),
+            Self::NoPlugin => format!(
+                "Plugin KomikDex Uploader belum ada di {host}. Pasang dan aktifkan pluginnya di WordPress, lalu coba lagi."
+            ),
+            Self::Theme => format!(
+                "Tema {host} belum didukung. Pluginnya butuh tema manga Themesia, seperti MangaReader atau MangaStream."
+            ),
+            Self::Refused => format!(
+                "{host} menolak aplikasi ini. Biasanya karena plugin keamanan atau Cloudflare. Izinkan wp-admin/admin-ajax.php, lalu coba lagi."
+            ),
+            Self::Broken => format!("{host} sedang bermasalah. Tunggu sebentar, lalu coba lagi."),
+            Self::Elsewhere(other) => {
+                format!("{host} mengarah ke {other}. Kalau itu memang situsmu, ketik alamat itu.")
+            }
+            Self::Known => format!("{host} sudah ada di daftar."),
+        }
+    }
+}
+
 type Source = Box<dyn std::error::Error + Send + Sync>;
 
 /// `Display`/`source` are for logs; [`Error::message`] is what the user reads.
@@ -61,6 +105,8 @@ pub enum Error {
     AlreadyRunning,
     #[error("API address not allowed")]
     BadApiUrl,
+    #[error("{host} cannot be added: {problem:?}")]
+    Site { host: String, problem: SiteProblem },
     #[error("login denied")]
     LoginDenied,
     #[error("login expired")]
@@ -158,6 +204,7 @@ impl Error {
                 "KomikDex sudah terbuka. Pakai jendela yang sudah ada, atau tutup dulu."
             }
             Self::BadApiUrl => "Alamat situs tidak diizinkan. Pakai alamat https.",
+            Self::Site { host, problem } => return problem.message(host),
             Self::LoginDenied => {
                 "Permintaan masuk ditolak di browser. Ulangi kalau itu tidak sengaja."
             }

@@ -71,10 +71,14 @@ pub(crate) fn unique(name: &str, taken: &HashSet<String>) -> String {
         if !taken.contains(&candidate.to_lowercase()) {
             break;
         }
-        let suffix = format!(" ({n})");
-        candidate = format!("{}{suffix}", trim(cut(name, MAX - length(&suffix))));
+        candidate = with_suffix(name, &format!(" ({n})"));
     }
     candidate
+}
+
+/// `name` with `suffix`, which stays whole when that gets too long.
+pub(crate) fn with_suffix(name: &str, suffix: &str) -> String {
+    format!("{}{suffix}", trim(cut(name, MAX - length(suffix))))
 }
 
 /// The lowercase names already in a folder, whoever made them.

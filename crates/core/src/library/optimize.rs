@@ -3,21 +3,22 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::{StreamExt, stream};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{ChapterPages, LibraryChapter, ReplaceOutcome, Replacement};
 use crate::engine::{OptimizeFormat, OptimizeSettings, is_offline};
 use crate::error::{Error, Result};
 use crate::library::store::{LibraryStore, Skip, now, tried_under};
-use crate::library::{Failed, Job, Report, label, time};
-use crate::process::{self, Budget, Layout, ProcessOptions};
+use crate::library::{At, Failed, Job, Report, Step, label, time};
+use crate::process::{self, Budget, Layout};
 use crate::rules::{ImageRules, SliceRect, WEBP, compute_slice_rects};
 use crate::secret::Secret;
 
@@ -25,6 +26,10 @@ const BATCH: usize = 50;
 /// Files the website takes in one replacement.
 const MAX_FILES: usize = 200;
 const PARALLEL: usize = 4;
+/// Downloads at once, enough to keep the processor busy on a usual connection.
+const DOWNLOADS: usize = 8;
+/// Chapters at once: while one is sent, others are downloaded and converted.
+const CHAPTERS: usize = 3;
 /// Times a chapter is redone because someone else changed its pages.
 const CONFLICTS: usize = 2;
 const REFRESHES: usize = 3;
@@ -35,10 +40,55 @@ pub(crate) struct Optimize<'a> {
     pub job: &'a Job,
     pub store: LibraryStore,
     pub data_dir: PathBuf,
-    pub options: ProcessOptions,
+    pub memory_budget: u64,
+    pub pace: Arc<Pace>,
     pub settings: OptimizeSettings,
     /// True while chapters are being uploaded; they come first.
     pub uploading: watch::Receiver<bool>,
+}
+
+/// How many pages are converted at once, which can change while it goes on.
+pub(crate) struct Pace {
+    few: usize,
+    all: usize,
+    converting: Arc<Semaphore>,
+    uses_all: AtomicBool,
+}
+
+impl Pace {
+    pub fn new(few: usize, uses_all: bool) -> Self {
+        Self::with(few, num_cpus::get(), uses_all)
+    }
+
+    fn with(few: usize, all: usize, uses_all: bool) -> Self {
+        let few = few.max(1);
+        let all = all.max(few);
+        Self {
+            few,
+            all,
+            converting: Arc::new(Semaphore::new(if uses_all { all } else { few })),
+            uses_all: AtomicBool::new(uses_all),
+        }
+    }
+
+    /// Needs the runtime. Pages that are being converted are finished first.
+    pub fn set_all(&self, uses_all: bool) {
+        let more = self.all - self.few;
+        if self.uses_all.swap(uses_all, Ordering::Relaxed) == uses_all || more == 0 {
+            return;
+        }
+        if uses_all {
+            self.converting.add_permits(more);
+            return;
+        }
+        let converting = self.converting.clone();
+        tokio::spawn(async move {
+            // Never closed.
+            if let Ok(permits) = converting.acquire_many_owned(more as u32).await {
+                permits.forget();
+            }
+        });
+    }
 }
 
 pub(super) fn is_heavy(entry: &str) -> bool {
@@ -336,10 +386,20 @@ struct Unconfirmed {
     pages: Vec<(String, u64)>,
 }
 
+/// What all chapters share.
+struct Shared {
+    /// Where converted pages wait.
+    work: PathBuf,
+    budget: Arc<Budget>,
+    download: Semaphore,
+    /// The website checks every new page, so it gets one chapter at a time.
+    replace: Semaphore,
+}
+
 struct Chapter<'c> {
     summary: &'c LibraryChapter,
     manga: String,
-    ready: HashMap<String, Ready>,
+    ready: HashMap<String, (Ready, At)>,
     /// Entries not to take up again, whatever the next answer lists.
     handled: HashSet<String>,
     failures: Vec<String>,
@@ -347,7 +407,7 @@ struct Chapter<'c> {
 }
 
 impl Optimize<'_> {
-    pub async fn run(mut self, mangas: &[String]) -> Result<()> {
+    pub async fn run(self, mangas: &[String]) -> Result<()> {
         let job = self.job;
         let library = job.online(|| job.api.library()).await?;
         if !library.can_optimize {
@@ -381,63 +441,72 @@ impl Optimize<'_> {
         // Converted pages of an earlier run are of no use.
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)?;
-        let budget = Arc::new(Budget::new(self.options.memory_budget));
+        let shared = Shared {
+            work: work.clone(),
+            budget: Arc::new(Budget::new(self.memory_budget)),
+            download: Semaphore::new(DOWNLOADS),
+            replace: Semaphore::new(1),
+        };
+        let chapters: Vec<_> = todo
+            .into_iter()
+            .map(|(summary, _)| {
+                let manga = library.mangas.iter().find(|m| m.id == summary.manga_id);
+                let manga = manga.map_or(&summary.manga_id, |m| &m.title).clone();
+                self.whole_chapter(summary, manga, &shared)
+            })
+            .collect();
+        let mut chapters = stream::iter(chapters).buffer_unordered(CHAPTERS);
         let mut result = Ok(());
-        for (summary, _) in todo {
-            if let Err(error) = self.wait_for_uploads().await {
-                result = Err(error);
+        while let Some(done) = chapters.next().await {
+            if done.is_err() {
+                result = done;
                 break;
             }
-            let manga = library.mangas.iter().find(|m| m.id == summary.manga_id);
-            let manga = manga.map_or(&summary.manga_id, |m| &m.title).clone();
-            let name = label(&manga, summary.number);
-            job.report(Report::Current(name.clone()));
-            let mut chapter = Chapter {
-                summary,
-                manga,
-                ready: HashMap::new(),
-                handled: HashSet::new(),
-                failures: Vec::new(),
-                unconfirmed: None,
-            };
-            let done = self.chapter(&mut chapter, &work, &budget).await;
-            let done = match done {
-                Err(Failed::Chapter(message)) => {
-                    chapter.failures.push(message);
-                    Ok(())
-                }
-                Err(Failed::Job(error)) => Err(error),
-                Ok(()) => Ok(()),
-            };
-            // One failure per chapter, whatever went wrong in it.
-            if !chapter.failures.is_empty() {
-                job.report(Report::Failure {
-                    chapter: name,
-                    message: chapter.failures.join("\n"),
-                });
-            }
-            if let Err(error) = done {
-                result = Err(error);
-                break;
-            }
-            job.connected();
-            job.report(Report::ChapterDone);
         }
+        // What the others were at ends here.
+        drop(chapters);
         let _ = std::fs::remove_dir_all(&work);
         result
     }
 
-    async fn wait_for_uploads(&mut self) -> Result<()> {
-        self.job.check()?;
-        if !*self.uploading.borrow() {
-            return Ok(());
+    async fn whole_chapter(
+        &self,
+        summary: &LibraryChapter,
+        manga: String,
+        shared: &Shared,
+    ) -> Result<()> {
+        let job = self.job;
+        job.wait_for_uploads(&mut self.uploading.clone()).await?;
+        let name = label(&manga, summary.number);
+        job.report(Report::Current(name.clone()));
+        let mut chapter = Chapter {
+            summary,
+            manga,
+            ready: HashMap::new(),
+            handled: HashSet::new(),
+            failures: Vec::new(),
+            unconfirmed: None,
+        };
+        let done = self.chapter(&mut chapter, shared).await;
+        let done = match done {
+            Err(Failed::Chapter(message)) => {
+                chapter.failures.push(message);
+                Ok(())
+            }
+            Err(Failed::Job(error)) => Err(error),
+            Ok(()) => Ok(()),
+        };
+        // One failure per chapter, whatever went wrong in it.
+        if !chapter.failures.is_empty() {
+            job.report(Report::Failure {
+                chapter: name,
+                message: chapter.failures.join("\n"),
+                known: false,
+            });
         }
-        self.job
-            .report(Report::Waiting("Menunggu unggahan selesai".into()));
-        // An error means the engine is gone, which cancels the job anyway.
-        let idle = self.uploading.wait_for(|busy| !*busy);
-        let _ = self.job.guard(idle).await?;
-        self.job.report(Report::Running);
+        done?;
+        job.connected();
+        job.report(Report::ChapterDone);
         Ok(())
     }
 
@@ -460,10 +529,11 @@ impl Optimize<'_> {
 
     fn accepted(&self, chapter: &mut Chapter<'_>, pages: &[(String, u64)]) {
         for (entry, saved) in pages {
+            // Counted as done before it leaves its step, so that nothing goes back.
+            self.job.report(Report::Page);
             chapter.ready.remove(entry);
             chapter.handled.insert(entry.clone());
             self.job.connected();
-            self.job.report(Report::Page);
             self.job.report(Report::Bytes(*saved));
         }
     }
@@ -471,8 +541,7 @@ impl Optimize<'_> {
     async fn chapter(
         &self,
         chapter: &mut Chapter<'_>,
-        work: &Path,
-        budget: &Arc<Budget>,
+        shared: &Shared,
     ) -> std::result::Result<(), Failed> {
         let job = self.job;
         let id = chapter.summary.id.clone();
@@ -501,7 +570,7 @@ impl Optimize<'_> {
             }
 
             let (expired, offline) = self
-                .prepare(chapter, &detail, &batch, &rules, work, budget)
+                .prepare(chapter, &detail, &batch, &rules, shared)
                 .await?;
             if offline {
                 job.wait_for_connection().await?;
@@ -519,7 +588,7 @@ impl Optimize<'_> {
             let mut files = 0;
             let send: Vec<(usize, String, Ready)> = batch
                 .iter()
-                .filter_map(|&(index, entry, _)| Some((index, entry, chapter.ready.get(entry)?)))
+                .filter_map(|&(index, entry, _)| Some((index, entry, &chapter.ready.get(entry)?.0)))
                 .take_while(|(_, _, ready)| {
                     files += ready.files.len();
                     files <= MAX_FILES
@@ -529,6 +598,7 @@ impl Optimize<'_> {
             if send.is_empty() {
                 continue;
             }
+            let sending = job.at(Step::Sending, send.len());
             let replacements = match self.upload(&id, &send).await {
                 Ok(replacements) => replacements,
                 Err(error) if is_offline(&error) => {
@@ -547,6 +617,8 @@ impl Optimize<'_> {
                 .map(|(_, entry, ready)| (entry.clone(), ready.saved))
                 .collect();
             job.check()?;
+            // Never closed.
+            let _turn = job.guard(shared.replace.acquire()).await?;
             // Recorded first: the answer may be lost although the pages changed.
             let record = |until| {
                 let number = chapter.summary.number.to_string();
@@ -554,7 +626,9 @@ impl Optimize<'_> {
                     .replaced(&id, &chapter.manga, &number, &pages, until)
             };
             record(now() + KEPT_SECS)?;
-            match job.guard(job.api.replace_pages(&id, &replacements)).await? {
+            let answer = job.guard(job.api.replace_pages(&id, &replacements)).await?;
+            drop(sending);
+            match answer {
                 Ok(ReplaceOutcome::Replaced(replaced)) => {
                     if let Some(until) = time::unix_seconds(&replaced.restorable_until) {
                         record(until)?;
@@ -584,8 +658,8 @@ impl Optimize<'_> {
                             error.message
                         ));
                         chapter.handled.insert(entry.clone());
-                        chapter.ready.remove(entry);
                         job.report(Report::Page);
+                        chapter.ready.remove(entry);
                     }
                     if !any {
                         return Err(Failed::Chapter(
@@ -615,8 +689,7 @@ impl Optimize<'_> {
         detail: &ChapterPages,
         batch: &[(usize, &str, &Secret)],
         rules: &ImageRules,
-        work: &Path,
-        budget: &Arc<Budget>,
+        shared: &Shared,
     ) -> std::result::Result<(bool, bool), Failed> {
         let job = self.job;
         let todo: Vec<_> = batch
@@ -624,18 +697,19 @@ impl Optimize<'_> {
             .filter(|(_, entry, _)| !chapter.ready.contains_key(*entry))
             .map(|&(index, entry, url)| {
                 let name = crate::hash_hex(&[&detail.id, entry]);
-                let file = work.join(format!("{name}.webp"));
-                let prepare = self.page(url.clone(), file, rules.clone(), budget.clone());
+                let file = shared.work.join(format!("{name}.webp"));
+                let prepare = self.page(url.clone(), file, rules.clone(), shared);
                 async move { (index, entry, prepare.await) }
             })
             .collect();
-        let parallel = self.options.threads.max(PARALLEL);
-        let mut pages = stream::iter(todo).buffer_unordered(parallel);
+        // Each step has its own limit.
+        let mut pages = stream::iter(todo).buffer_unordered(BATCH);
         let (mut expired, mut offline) = (false, false);
         while let Some((index, entry, prepared)) = job.guard(pages.next()).await? {
             match prepared? {
                 Prepared::Ready(ready) => {
                     job.connected();
+                    let ready = (ready, job.at(Step::Ready, 1));
                     chapter.ready.insert(entry.to_string(), ready);
                 }
                 Prepared::NotWorth => {
@@ -667,9 +741,12 @@ impl Optimize<'_> {
         url: Secret,
         file: PathBuf,
         rules: ImageRules,
-        budget: Arc<Budget>,
+        shared: &Shared,
     ) -> Result<Prepared> {
         let source = file.with_extension("src");
+        // The semaphores are never closed.
+        let turn = shared.download.acquire().await;
+        let fetching = self.job.at(Step::Fetching, 1);
         match self.job.api.get_page(&url, &source).await {
             Ok(_) => {}
             Err(Error::Storage(403)) => return Ok(Prepared::Expired),
@@ -679,9 +756,15 @@ impl Optimize<'_> {
             Err(error) if is_offline(&error) => return Ok(Prepared::Offline),
             Err(error) => return Err(error),
         }
+        drop((fetching, turn));
+        let turn = self.pace.converting.clone().acquire_owned().await;
+        let converting = self.job.at(Step::Converting, 1);
+        let budget = shared.budget.clone();
         let cancel = self.job.cancel.clone();
         let settings = self.settings;
         tokio::task::spawn_blocking(move || {
+            // Kept until the thread is through, even if nobody waits for it.
+            let _busy = (turn, converting);
             let data = std::fs::read(&source)?;
             std::fs::remove_file(&source)?;
             let _priority = process::LowPriority::new();

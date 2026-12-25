@@ -3,6 +3,7 @@
 pub mod api;
 pub mod auth;
 mod awake;
+pub mod background;
 mod database;
 pub mod engine;
 mod error;
@@ -13,12 +14,13 @@ pub mod process;
 pub mod rules;
 pub mod schedule;
 mod secret;
+pub mod site;
 #[cfg(test)]
 mod test_images;
 pub mod update;
 pub mod upload;
 
-pub use error::{Error, PageFailure, Result};
+pub use error::{Error, PageFailure, Result, SiteProblem};
 pub use events::{Event, Events, no_events};
 pub use secret::Secret;
 pub use tokio_util::sync::CancellationToken;

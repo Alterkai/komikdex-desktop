@@ -270,6 +270,7 @@ async fn run(cli: Cli, cancel: CancellationToken) -> Result<(), Failure> {
                     number: nomor,
                     title: judul,
                     publish: Publish::Now,
+                    shared: false,
                 })
                 .await?;
             // An upload the app had begun may have been asked for differently.

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use komikdex_core::engine::{Draft, GroupRef, Problem};
+use komikdex_core::engine::{Draft, DraftTarget, GroupRef, Problem, Queued, Site};
 use komikdex_core::schedule::{Gap, Plan, Publish, Schedule, WallTime, Zone};
 use slint::platform::{Key, WindowEvent};
 use slint::{Model, SharedString};
@@ -10,8 +10,12 @@ use slint::{Model, SharedString};
 use super::*;
 use crate::headless;
 
+#[path = "auto_tests.rs"]
+mod auto;
 #[path = "library_tests.rs"]
 mod library;
+#[path = "sites_tests.rs"]
+mod sites;
 #[path = "update_tests.rs"]
 mod update;
 
@@ -30,18 +34,38 @@ impl Engine for Recorder {
     }
 }
 
+fn target(site: SiteId) -> DraftTarget {
+    DraftTarget {
+        site,
+        manga: MangaMatch::Found(MangaRef {
+            id: "a".into(),
+            title: "A".into(),
+        }),
+        group: Some(1),
+        problems: Vec::new(),
+    }
+}
+
+/// Only KomikDex, with one group.
+fn komikdex(account: Account) -> Vec<Site> {
+    vec![Site {
+        account,
+        groups: vec![GroupRef {
+            id: 1,
+            name: "Tim".into(),
+        }],
+        ..Site::komikdex()
+    }]
+}
+
 fn draft(id: ChapterId) -> Draft {
     Draft {
         id,
         folder: PathBuf::from(format!("/a/{id:03}")),
         guessed_series: "A".into(),
-        manga: MangaMatch::Found(MangaRef {
-            id: "a".into(),
-            title: "A".into(),
-        }),
+        targets: vec![target(KOMIKDEX)],
         number: id.to_string(),
         title: String::new(),
-        group: Some(1),
         pages: 10,
         bytes: 1000,
         plan: Plan::Now,
@@ -52,13 +76,30 @@ fn draft(id: ChapterId) -> Draft {
     }
 }
 
+fn queued(id: ChapterId, chapter: ChapterId, site: SiteId, state: QueuedState) -> Queued {
+    Queued {
+        id,
+        chapter,
+        site,
+        folder: "/q".into(),
+        manga: MangaRef {
+            id: "a".into(),
+            title: "A".into(),
+        },
+        number: "1".into(),
+        title: String::new(),
+        group: "Tim".into(),
+        pages: 10,
+        state,
+        publish: Publish::Now,
+        late: false,
+        exists: false,
+    }
+}
+
 fn signed_in(drafts: Vec<Draft>) -> Snapshot {
     Snapshot {
-        account: Account::SignedIn { name: "a".into() },
-        groups: vec![GroupRef {
-            id: 1,
-            name: "Tim".into(),
-        }],
+        sites: komikdex(Account::SignedIn { name: "a".into() }),
         drafts,
         ..Default::default()
     }
@@ -179,7 +220,7 @@ fn a_manga_is_chosen_with_the_keyboard() {
     let key = header.row_data(0).unwrap().key;
     harness.controller.pick_manga(&key);
     harness.draw();
-    assert_eq!(harness.take(), [Command::SearchManga("A".into())]);
+    assert_eq!(harness.take(), [Command::SearchManga(KOMIKDEX, "A".into())]);
 
     let found = |id: &str| MangaRef {
         id: id.into(),
@@ -191,7 +232,10 @@ fn a_manga_is_chosen_with_the_keyboard() {
     harness.apply(snapshot);
     harness.key(Key::DownArrow);
     harness.key(Key::Return);
-    assert_eq!(harness.take(), [Command::SetManga(vec![1, 2], found("y"))]);
+    assert_eq!(
+        harness.take(),
+        [Command::SetManga(vec![1, 2], KOMIKDEX, found("y"))]
+    );
 }
 
 #[test]
@@ -238,26 +282,8 @@ fn one_drop_of_several_folders_is_one_command() {
 
 #[test]
 fn closing_asks_first_only_while_something_uploads() {
-    let waiting = |snapshot: &mut Snapshot| {
-        snapshot.queue = vec![komikdex_core::engine::Queued {
-            id: 9,
-            folder: "/q".into(),
-            manga: MangaRef {
-                id: "a".into(),
-                title: "A".into(),
-            },
-            number: "1".into(),
-            title: String::new(),
-            group: "Tim".into(),
-            pages: 10,
-            state: QueuedState::Waiting,
-            publish: Publish::Now,
-            late: false,
-            exists: false,
-        }];
-    };
     let mut snapshot = signed_in(Vec::new());
-    waiting(&mut snapshot);
+    snapshot.queue = vec![queued(9, 9, KOMIKDEX, QueuedState::Waiting)];
     let harness = Harness::new(snapshot);
     harness.controller.attach_desktop();
     let window = harness.controller.window();
@@ -277,7 +303,8 @@ fn suggested_titles_can_be_chosen_right_away() {
         id: "b".into(),
         title: "B".into(),
     };
-    unsure.manga = MangaMatch::Unsure(vec![suggestion.clone()]);
+    unsure.targets[0].problems = vec![Problem::NoManga];
+    unsure.targets[0].manga = MangaMatch::Unsure(vec![suggestion.clone()]);
     unsure.problems = vec![Problem::NoManga];
     let harness = Harness::new(signed_in(vec![unsure]));
     harness.controller.jump_to_problem();
@@ -285,7 +312,10 @@ fn suggested_titles_can_be_chosen_right_away() {
     // The header's "Pilih manga" has the keyboard.
     harness.key(Key::Return);
     harness.key(Key::Return);
-    assert_eq!(harness.take(), [Command::SetManga(vec![1], suggestion)]);
+    assert_eq!(
+        harness.take(),
+        [Command::SetManga(vec![1], KOMIKDEX, suggestion)]
+    );
 }
 
 #[test]
@@ -340,14 +370,14 @@ fn the_folder_tooltip_does_not_swallow_clicks() {
 #[test]
 fn signing_in_by_keyboard_never_lands_on_cancel() {
     let signing_in = |code: &str, url: &str| Snapshot {
-        account: Account::SigningIn {
+        sites: komikdex(Account::SigningIn {
             code: code.into(),
             url: url.into(),
-        },
+        }),
         ..Default::default()
     };
     let harness = Harness::new(Snapshot {
-        account: Account::SignedOut { reason: None },
+        sites: komikdex(Account::SignedOut { reason: None }),
         ..Default::default()
     });
     let opened = Rc::new(std::cell::Cell::new(0));
@@ -355,10 +385,10 @@ fn signing_in_by_keyboard_never_lands_on_cancel() {
     let window = harness.controller.window();
     window
         .global::<Actions>()
-        .on_open_browser(move || count.set(count.get() + 1));
+        .on_open_browser(move |_| count.set(count.get() + 1));
 
     harness.key(Key::Return);
-    assert_eq!(harness.take(), [Command::SignIn]);
+    assert_eq!(harness.take(), [Command::SignIn(KOMIKDEX)]);
 
     harness.apply(signing_in("", ""));
     harness.key(Key::Return);
@@ -494,4 +524,202 @@ fn data_of_a_newer_version_leads_to_the_download() {
         .invoke_open_download();
     let browsed = controller.local.borrow().browsed.clone();
     assert!(browsed[0].ends_with("/releases/latest"), "{browsed:?}");
+}
+
+fn failed_state(can_retry: bool) -> QueuedState {
+    QueuedState::Failed {
+        message: "x".into(),
+        pages: Vec::new(),
+        can_retry,
+    }
+}
+
+#[test]
+fn every_failed_chapter_is_tried_again_at_once() {
+    let mut snapshot = signed_in(Vec::new());
+    snapshot.queue = vec![
+        queued(1, 1, KOMIKDEX, failed_state(true)),
+        queued(2, 2, KOMIKDEX, failed_state(false)),
+        queued(3, 3, KOMIKDEX, QueuedState::Done),
+        queued(4, 4, KOMIKDEX, failed_state(true)),
+    ];
+    let harness = Harness::new(snapshot);
+    let state = harness.controller.window().global::<State>();
+    assert_eq!((state.get_failed_count(), state.get_retry_count()), (3, 2));
+    let actions = harness.controller.window().global::<Actions>();
+    actions.invoke_retry_all();
+    assert_eq!(harness.take(), [Command::Retry(vec![1, 4])]);
+}
+
+#[test]
+fn what_was_removed_can_be_put_back_with_the_keyboard() {
+    let harness = Harness::new(signed_in(Vec::new()));
+    let window = harness.controller.window();
+    // The folder dialog must not open.
+    window.global::<Actions>().on_add_folder(|| {});
+    assert_eq!(window.global::<State>().get_undo_text(), "");
+    let mut snapshot = signed_in(Vec::new());
+    snapshot.removed = Some(komikdex_core::engine::Removed {
+        chapters: 1,
+        name: "A chapter 1".into(),
+        site: None,
+    });
+    harness.apply(snapshot);
+    assert_eq!(
+        window.global::<State>().get_undo_text(),
+        "Dibuang: A chapter 1"
+    );
+    for _ in 0..15 {
+        harness.key(Key::Tab);
+        // Not on what opens something of its own.
+        harness.key(Key::Return);
+        harness.key(Key::Escape);
+        if harness.take().contains(&Command::UndoRemove) {
+            return;
+        }
+    }
+    panic!("Tab never reached it");
+}
+
+#[test]
+fn a_whole_series_is_ticked_and_removed() {
+    let mut bad = draft(3);
+    bad.problems = vec![Problem::NoNumber];
+    let harness = Harness::new(signed_in(vec![draft(1), draft(2), bad]));
+    let state = harness.controller.window().global::<State>();
+    let actions = harness.controller.window().global::<Actions>();
+    let header = || state.get_drafts().row_data(0).unwrap();
+    let key = header().key;
+    assert!(header().several && header().can_tick && header().ticked);
+    actions.invoke_toggle(key.clone());
+    assert!(!header().ticked);
+    let unticked = harness.controller.local.borrow().memory.unticked.clone();
+    assert!(unticked.contains(&1) && unticked.contains(&2) && !unticked.contains(&3));
+    // With some of them ticked, the box ticks the others.
+    let first = state.get_drafts().row_data(2).unwrap().key;
+    actions.invoke_toggle(first);
+    assert!(!header().ticked);
+    actions.invoke_toggle(key.clone());
+    assert!(header().ticked);
+    actions.invoke_remove_draft(key);
+    // In the order of the list, where problems come first.
+    assert_eq!(harness.take(), [Command::Remove(vec![3, 1, 2])]);
+}
+
+#[test]
+fn signing_out_is_the_last_thing_in_the_menu() {
+    let harness = Harness::new(signed_in(Vec::new()));
+    let window = harness.controller.window();
+    window
+        .global::<Actions>()
+        .invoke_open_account_menu(0.0, 0.0);
+    harness.draw();
+    let items = window.global::<State>().get_menu_items();
+    assert_eq!(items.row_data(items.row_count() - 1).unwrap(), "Keluar");
+    assert_eq!(items.row_data(1).unwrap(), "Tur singkat");
+    // Return on what is chosen first does no harm.
+    harness.key(Key::Return);
+    assert!(!harness.take().contains(&Command::SignOut(KOMIKDEX)));
+}
+
+#[test]
+fn the_end_is_told_only_to_someone_who_is_elsewhere() {
+    let at = |state| {
+        let mut snapshot = signed_in(Vec::new());
+        snapshot.queue = vec![queued(1, 1, KOMIKDEX, state)];
+        snapshot
+    };
+    let harness = Harness::new(at(QueuedState::Finishing));
+    let told = || harness.controller.local.borrow().told.len();
+    harness.apply(at(QueuedState::Done));
+    assert_eq!(told(), 0);
+    harness.apply(at(QueuedState::Finishing));
+    harness.controller.local.borrow_mut().away = true;
+    harness.apply(at(QueuedState::Done));
+    harness.apply(at(QueuedState::Done));
+    assert_eq!(told(), 1);
+}
+
+/// Signed in to KomikDex, whose library is there.
+fn with_library(can_optimize: bool) -> Snapshot {
+    let mut snapshot = signed_in(Vec::new());
+    snapshot.library.loaded = true;
+    snapshot.library.can_optimize = can_optimize;
+    snapshot
+}
+
+#[test]
+fn the_tour_starts_once_someone_is_signed_in_and_can_be_skipped() {
+    let harness = Harness::new(Snapshot {
+        sites: komikdex(Account::SignedOut { reason: None }),
+        ..Default::default()
+    });
+    let tour = harness.controller.window().global::<Tour>();
+    let wait = || {
+        std::thread::sleep(TOUR_WAITS * 2);
+        harness.draw();
+    };
+    harness.controller.offer_tour();
+    wait();
+    assert!(!tour.get_running(), "only when it was never seen");
+    harness.controller.local.borrow_mut().tour_due = true;
+    harness.controller.offer_tour();
+    wait();
+    assert!(!tour.get_running(), "nothing to show before signing in");
+    harness.apply(with_library(true));
+    wait();
+    assert!(tour.get_running());
+    // It is still wanted when it was cut short by signing out.
+    harness.apply(Snapshot {
+        sites: komikdex(Account::SignedOut { reason: None }),
+        ..Default::default()
+    });
+    assert!(!tour.get_running());
+    harness.apply(with_library(true));
+    wait();
+    assert!(tour.get_running());
+
+    harness.key(Key::Return);
+    assert_eq!(tour.get_step(), 1);
+    // From "Lanjut" round to "Lewati tur".
+    harness.key(Key::Tab);
+    harness.key(Key::Return);
+    assert!(!tour.get_running());
+    assert!(!harness.controller.local.borrow().tour_due);
+    harness.apply(with_library(true));
+    wait();
+    assert!(!tour.get_running());
+}
+
+#[test]
+fn the_tour_shows_every_page_that_is_there() {
+    let harness = Harness::new(with_library(true));
+    let window = harness.controller.window();
+    let (tour, state) = (window.global::<Tour>(), window.global::<State>());
+    let walk = || {
+        let mut seen = Vec::new();
+        window.invoke_open_tour();
+        harness.draw();
+        while tour.get_running() {
+            assert_eq!(tour.get_number() as usize, seen.len() + 1);
+            seen.push((tour.get_step(), state.get_page()));
+            assert!(tour.get_at_width() > 0.0);
+            harness.key(Key::Return);
+        }
+        assert_eq!(tour.get_total() as usize, seen.len());
+        assert_eq!(state.get_page(), 0);
+        seen
+    };
+    assert_eq!(walk(), [(0, 0), (1, 0), (2, 1), (3, 2), (4, 0)]);
+    harness.apply(with_library(false));
+    assert_eq!(walk(), [(0, 0), (1, 0), (2, 1), (4, 0)]);
+
+    // Back leaves out the same page, and Esc ends it anywhere.
+    window.invoke_open_tour();
+    tour.invoke_go(4);
+    tour.invoke_back();
+    harness.draw();
+    assert_eq!(tour.get_step(), 2);
+    harness.key(Key::Escape);
+    assert!(!tour.get_running());
 }

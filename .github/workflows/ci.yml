@@ -34,3 +34,35 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked -p komikdex-desktop --all-targets --features demo -- -D warnings
       - run: cargo test --locked --workspace
+
+  wordpress:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest and the newest that the plugin says it works with.
+        include:
+          - { php: '7.4', wordpress: '5.6' }
+          - { php: '8.3', wordpress: '7.2' }
+    runs-on: ubuntu-latest
+    # Alpine, as it keeps the packages of its old versions.
+    container: php:${{ matrix.php }}-cli-alpine
+    services:
+      db:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: test
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - name: Install what PHP needs
+        run: |
+          apk add bash git libjpeg-turbo-dev libpng-dev libwebp-dev
+          docker-php-ext-configure gd --with-jpeg --with-webp
+          docker-php-ext-install gd mysqli
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: wordpress/tests/run.sh
+        env:
+          DB_HOST: db:3306
+          DB_PASSWORD: test
+          WP_VERSION: ${{ matrix.wordpress }}

@@ -1,0 +1,191 @@
+import { Theme } from "theme.slint";
+import { State, Actions } from "state.slint";
+import { Button, ButtonKind, Label, Muted } from "components.slint";
+
+// What a step of the tour points at.
+export enum Spot { none, upload, backup, slim, account }
+
+struct Step {
+    spot: Spot,
+    page: int,
+    title: string,
+    text: string,
+}
+
+export global Tour {
+    in-out property <bool> running;
+    in-out property <int> step;
+    // Where the pointed at element is in the window; it says so itself.
+    in-out property <length> at-x;
+    in-out property <length> at-y;
+    in-out property <length> at-width;
+    in-out property <length> at-height;
+
+    out property <[Step]> steps: [
+        {
+            spot: Spot.upload,
+            page: 0,
+            title: "Tambah chapter",
+            text: "Seret folder chapter atau folder manga ke jendela ini. Judul manga dan nomor chapter dibaca dari nama foldernya.",
+        },
+        {
+            spot: Spot.upload,
+            page: 0,
+            title: "Cek, lalu unggah",
+            text: "Lengkapi yang diberi tanda kuning dan pilih kapan terbitnya, lalu klik Unggah. Kalau koneksi terputus, unggahan lanjut sendiri setelah tersambung.",
+        },
+        {
+            spot: Spot.backup,
+            page: 1,
+            title: "Cadangan",
+            text: "Simpan salinan chapter di komputer ini, sekali klik atau otomatis tiap hari atau minggu. Chapter yang hilang di situs bisa dipulihkan dari sini.",
+        },
+        {
+            spot: Spot.slim,
+            page: 2,
+            title: "Optimasi",
+            text: "Perkecil gambar lama supaya chapter lebih cepat dibuka. Kamu bisa membandingkan hasilnya dulu, dan gambar lama disimpan 30 hari.",
+        },
+        {
+            spot: Spot.account,
+            page: 0,
+            title: "Situs dan akun",
+            text: "Tambah situs WordPress di sini supaya satu chapter bisa diunggah ke beberapa situs sekaligus. Tur ini juga bisa dibuka lagi dari sini.",
+        },
+    ];
+    out property <Spot> spot: running ? steps[step].spot : Spot.none;
+
+    public pure function offered(step: int) -> bool {
+        return step >= 0 && step < 5
+            && (steps[step].spot != Spot.backup || State.has-library)
+            && (steps[step].spot != Spot.slim || (State.has-library && State.can-optimize));
+    }
+    out property <int> total: (offered(0) ? 1 : 0) + (offered(1) ? 1 : 0) + (offered(2) ? 1 : 0)
+        + (offered(3) ? 1 : 0) + (offered(4) ? 1 : 0);
+    out property <int> number: 1 + (step > 0 && offered(0) ? 1 : 0) + (step > 1 && offered(1) ? 1 : 0)
+        + (step > 2 && offered(2) ? 1 : 0) + (step > 3 && offered(3) ? 1 : 0);
+
+    public function go(to: int) {
+        step = to;
+        Actions.open-page(steps[to].page);
+    }
+    // Never more than two steps in a row are left out.
+    public function next() {
+        go(offered(step + 1) ? step + 1 : offered(step + 2) ? step + 2 : step + 3);
+    }
+    public function back() {
+        go(offered(step - 1) ? step - 1 : offered(step - 2) ? step - 2 : step - 3);
+    }
+}
+
+// Put inside an element that the tour points at.
+export component TourSpot inherits Rectangle {
+    in property <Spot> spot;
+    property <bool> on: Tour.spot == root.spot;
+    property <length> at-x: root.absolute-position.x;
+    property <length> at-y: root.absolute-position.y;
+    function tell() {
+        if root.on {
+            Tour.at-x = root.at-x;
+            Tour.at-y = root.at-y;
+            Tour.at-width = root.width;
+            Tour.at-height = root.height;
+        }
+    }
+    init => { root.tell(); }
+    changed on => { root.tell(); }
+    changed at-x => { root.tell(); }
+    changed at-y => { root.tell(); }
+    changed width => { root.tell(); }
+}
+
+export component TourCard inherits Rectangle {
+    callback ended;
+
+    property <length> left: Tour.at-x - 4px;
+    property <length> top: Tour.at-y - 4px;
+    property <length> right: Tour.at-x + Tour.at-width + 4px;
+    property <length> bottom: Tour.at-y + Tour.at-height + 4px;
+    property <brush> dim: #00000099;
+    property <bool> last: Tour.number == Tour.total;
+
+    TouchArea { }
+    // Everything but the element that is pointed at.
+    Rectangle { x: 0; y: 0; width: 100%; height: max(0px, root.top); background: root.dim; }
+    Rectangle { x: 0; y: root.bottom; width: 100%; height: max(0px, root.height - root.bottom); background: root.dim; }
+    Rectangle { x: 0; y: root.top; width: max(0px, root.left); height: root.bottom - root.top; background: root.dim; }
+    Rectangle { x: root.right; y: root.top; width: max(0px, root.width - root.right); height: root.bottom - root.top; background: root.dim; }
+    Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.right - root.left;
+        height: root.bottom - root.top;
+        border-width: 2px;
+        border-color: Theme.blue-text;
+        border-radius: Theme.radius + 2px;
+    }
+
+    FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.ended();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            x: clamp((root.left + root.right - self.width) / 2, 16px, root.width - self.width - 16px);
+            y: root.bottom + 10px;
+            width: 380px;
+            height: body.preferred-height;
+            background: Theme.surface-1;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            border-radius: Theme.radius-surface;
+            accessible-role: groupbox;
+            accessible-label: "Tur singkat";
+            body := VerticalLayout {
+                width: 100%;
+                padding: 18px;
+                spacing: 8px;
+                Muted { text: Tour.number + " dari " + Tour.total; }
+                Label {
+                    text: Tour.steps[Tour.step].title;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                Label {
+                    text: Tour.steps[Tour.step].text;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: Tour.steps[Tour.step].title + ". " + self.text;
+                    accessible-live-region: polite;
+                }
+                HorizontalLayout {
+                    padding-top: 6px;
+                    spacing: 8px;
+                    if !root.last: Button {
+                        kind: ButtonKind.ghost;
+                        text: "Lewati tur";
+                        clicked => { root.ended(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if Tour.number > 1: Button {
+                        text: "Kembali";
+                        clicked => { Tour.back(); }
+                    }
+                    Button {
+                        kind: ButtonKind.primary;
+                        text: root.last ? "Selesai" : "Lanjut";
+                        clicked => {
+                            if root.last { root.ended(); } else { Tour.next(); }
+                        }
+                        init => { self.take-focus(); }
+                    }
+                }
+            }
+        }
+    }
+}

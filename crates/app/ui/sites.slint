@@ -1,0 +1,191 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { State, Actions, SiteItem } from "state.slint";
+import { Button, ButtonKind, TextField, Muted, Label } from "components.slint";
+import { Dialog } from "dialogs.slint";
+
+component SiteCard inherits Rectangle {
+    in property <SiteItem> item;
+
+    background: Theme.surface-2;
+    border-radius: Theme.radius;
+    accessible-role: groupbox;
+    accessible-label: item.name;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Label {
+                        text: root.item.name;
+                        font-weight: 700;
+                        max-width: 200px;
+                        overflow: elide;
+                    }
+                    Muted {
+                        text: root.item.address;
+                        max-width: 150px;
+                        overflow: elide;
+                    }
+                }
+                if root.item.note != "": Label {
+                    text: root.item.note;
+                    color: root.item.warning ? Theme.warning : Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+            if root.item.can-sign-in: VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Masuk";
+                    label: "Masuk ke " + root.item.name;
+                    kind: ButtonKind.primary;
+                    clicked => { Actions.sign-in(root.item.key); }
+                }
+            }
+            if root.item.signed-in: VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Keluar";
+                    label: "Keluar dari " + root.item.name;
+                    clicked => { Actions.sign-out(root.item.key); }
+                }
+            }
+            if root.item.removable: VerticalLayout {
+                alignment: center;
+                Button {
+                    kind: ButtonKind.ghost;
+                    text: "Hapus";
+                    label: "Hapus " + root.item.name + " dari daftar";
+                    text-color: Theme.danger;
+                    clicked => { Actions.remove-site(root.item.key); }
+                }
+            }
+        }
+        if root.item.signing-in && root.item.code == "": Muted { text: "Menyiapkan kode…"; }
+        if root.item.signing-in && root.item.code != "": Text {
+            text: root.item.code;
+            color: Theme.text;
+            font-size: 30px;
+            font-weight: 700;
+            letter-spacing: 3px;
+            horizontal-alignment: center;
+        }
+        if root.item.signing-in && root.item.code != "": Label {
+            text: "Pastikan kode yang sama tampil di browser, lalu klik Izinkan. Browser tidak terbuka? Salin alamat ini:";
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        if root.item.signing-in && root.item.url != "": HorizontalLayout {
+            spacing: 8px;
+            address := TextField {
+                value: root.item.url;
+                label: "Alamat untuk masuk ke " + root.item.name;
+                read-only: true;
+            }
+            Button {
+                text: "Salin";
+                label: "Salin alamat";
+                clicked => { address.copy-all(); }
+            }
+        }
+        if root.item.signing-in: HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: "Batal";
+                label: "Batal masuk ke " + root.item.name;
+                clicked => { Actions.cancel-sign-in(root.item.key); }
+            }
+            Button {
+                text: "Buka browser lagi";
+                enabled: root.item.url != "";
+                clicked => { Actions.open-browser(root.item.key); }
+            }
+        }
+    }
+}
+
+// Every site with its own account, and the way to add one.
+export component SitesDialog inherits Dialog {
+    // What is typed stays when the keyboard leaves the field.
+    property <string> typed;
+    property <bool> added: State.added;
+    changed added => { if self.added { self.typed = ""; } }
+
+    card-width: 540px;
+    name: "Situs kamu";
+    Label {
+        text: "Situs kamu";
+        font-size: 18px;
+        font-weight: 700;
+    }
+    list := ScrollView {
+        height: min(cards.preferred-height, max(120px, root.height - 240px));
+        cards := VerticalLayout {
+            width: list.visible-width;
+            alignment: start;
+            spacing: 8px;
+            for item in State.sites: SiteCard { item: item; }
+        }
+    }
+    Label {
+        text: "Tambah situs WordPress";
+        font-weight: 700;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        field := TextField {
+            value: root.typed;
+            placeholder: "Alamat situsnya, misalnya situs.com";
+            label: "Alamat situs WordPress";
+            invalid: State.add-error != "";
+            edited(t) => { root.typed = t; }
+            accepted => { Actions.add-site(root.typed); }
+            init => { self.take-focus(); }
+        }
+        Button {
+            text: "Tambah";
+            label: "Tambah situs WordPress";
+            enabled: root.typed != "" && !State.adding;
+            clicked => { Actions.add-site(root.typed); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Label {
+            horizontal-stretch: 1;
+            text: State.adding ? "Mencari plugin di situs itu…"
+                : State.add-error != "" ? State.add-error
+                : "Plugin KomikDex Uploader harus sudah terpasang di situsnya.";
+            color: State.add-error != "" ? Theme.warning : Theme.text-secondary;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Unduh plugin";
+                label: "Unduh plugin KomikDex Uploader";
+                kind: ButtonKind.ghost;
+                clicked => { Actions.download-plugin(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Tutup";
+                clicked => { root.dismissed(); }
+            }
+        }
+    }
+}

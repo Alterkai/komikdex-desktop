@@ -16,7 +16,7 @@ component QueueRow inherits VerticalLayout {
     padding-top: 4px;
     spacing: 4px;
 
-    HorizontalLayout {
+    if !root.item.part: HorizontalLayout {
         spacing: 8px;
         VerticalLayout {
             horizontal-stretch: 1;
@@ -40,8 +40,14 @@ component QueueRow inherits VerticalLayout {
             focused => { root.focused(); }
         }
     }
-    HorizontalLayout {
+    if !root.item.head: HorizontalLayout {
         spacing: 8px;
+        if root.item.part: Label {
+            width: min(self.preferred-width, root.width * 0.38);
+            text: root.item.site;
+            font-size: 13px;
+            overflow: elide;
+        }
         Label {
             text: root.item.state;
             color: root.tone;
@@ -58,6 +64,26 @@ component QueueRow inherits VerticalLayout {
             label: self.text + ", " + root.item.heading;
             text-color: Theme.blue-text;
             clicked => { Actions.open-uploads(); }
+            focused => { root.focused(); }
+        }
+        if root.item.signed-out: Button {
+            height: 26px;
+            kind: ButtonKind.ghost;
+            font-size: 13px;
+            text: "Masuk";
+            label: "Masuk dulu untuk " + root.item.heading;
+            text-color: Theme.blue-text;
+            clicked => { Actions.open-sites(); }
+            focused => { root.focused(); }
+        }
+        // In words, as the cross above is for the chapter on every site.
+        if root.item.part && !root.item.finished: Button {
+            height: 26px;
+            kind: ButtonKind.ghost;
+            font-size: 13px;
+            text: "Lewati";
+            label: "Jangan unggah " + root.item.heading;
+            clicked => { Actions.remove-queued(root.item.key); }
             focused => { root.focused(); }
         }
     }
@@ -78,7 +104,6 @@ component QueueRow inherits VerticalLayout {
         if root.item.can-retry: Button {
             text: "Coba lagi";
             label: "Coba lagi " + root.item.heading;
-            enabled: !State.outdated;
             clicked => { Actions.retry(root.item.key); }
             focused => { root.focused(); }
         }
@@ -104,7 +129,7 @@ component QueueRow inherits VerticalLayout {
             }
         }
     }
-    VerticalLayout {
+    if root.item.last: VerticalLayout {
         padding-top: 6px;
         Rectangle {
             height: 1px;
@@ -136,10 +161,19 @@ export component QueuePane inherits VerticalLayout {
             clicked => { Actions.pause-resume(); }
         }
     }
-    if State.overall != "": Label {
-        text: State.overall;
-        color: Theme.text-secondary;
-        wrap: word-wrap;
+    if State.overall != "" || State.retry-count > 1: HorizontalLayout {
+        spacing: 8px;
+        Label {
+            text: State.overall;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        if State.retry-count > 1: Button {
+            text: "Coba lagi semua";
+            label: "Coba lagi semua yang gagal";
+            clicked => { Actions.retry-all(); }
+        }
     }
     Surface {
         vertical-stretch: 1;

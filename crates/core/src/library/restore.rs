@@ -1,18 +1,11 @@
 //! Which chapters of a backup the website no longer has.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::api::Api;
 use crate::error::{Error, Result};
 use crate::library::index::{self, Found};
-
-pub(crate) enum Plan {
-    /// The folder holds no backup.
-    NoBackup,
-    /// Folders of the missing chapters, by manga and number; may be empty.
-    Missing(Vec<PathBuf>),
-}
 
 fn gone<T: Default>(result: Result<T>) -> Result<T> {
     match result {
@@ -21,26 +14,31 @@ fn gone<T: Default>(result: Result<T>) -> Result<T> {
     }
 }
 
-pub(crate) async fn plan(api: &Api, folder: &Path) -> Result<Plan> {
-    let folder = folder.to_path_buf();
-    let index = tokio::task::spawn_blocking(move || index::scan(&folder))
-        .await
-        .map_err(|e| Error::Io(std::io::Error::other(e)))?;
-    let mut backed: Vec<&Found> = index
-        .chapters
-        .keys()
-        .filter_map(|id| index.chapter(id))
-        .collect();
-    if backed.is_empty() {
-        return Ok(Plan::NoBackup);
+/// The chapters a folder has a copy of, per site (see [`crate::site::home`]) by
+/// manga and number.
+pub(crate) async fn read(folder: PathBuf) -> Vec<(String, Vec<Found>)> {
+    let scan = tokio::task::spawn_blocking(move || index::scan_chosen(&folder));
+    let sites = scan.await.unwrap_or_default().sites;
+    let mut all = Vec::new();
+    for (home, index) in sites {
+        let ids = index.chapters.keys();
+        let mut backed: Vec<Found> = ids.filter_map(|id| index.chapter(id)).cloned().collect();
+        backed.sort_by(|a, b| {
+            let (a, b) = (&a.manifest, &b.manifest);
+            (&a.manga_title, &a.manga_id)
+                .cmp(&(&b.manga_title, &b.manga_id))
+                .then(a.number.total_cmp(&b.number))
+        });
+        if !backed.is_empty() {
+            all.push((home, backed));
+        }
     }
-    backed.sort_by(|a, b| {
-        let (a, b) = (&a.manifest, &b.manifest);
-        (&a.manga_title, &a.manga_id)
-            .cmp(&(&b.manga_title, &b.manga_id))
-            .then(a.number.total_cmp(&b.number))
-    });
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all
+}
 
+/// The folders of those that the website does not have.
+pub(crate) async fn missing(api: &Api, backed: &[Found]) -> Result<Vec<PathBuf>> {
     let library = match api.library().await {
         Ok(library) => Some(library),
         // The chapter lists below are enough on their own.
@@ -70,5 +68,5 @@ pub(crate) async fn plan(api: &Api, folder: &Path) -> Result<Plan> {
             missing.push(found.dir.clone());
         }
     }
-    Ok(Plan::Missing(missing))
+    Ok(missing)
 }

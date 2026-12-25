@@ -2,9 +2,35 @@ export enum Screen { loading, signed-out, signing-in, main, broken }
 
 export enum MangaState { found, choose, searching }
 
+// A site in the list of sites.
+export struct SiteItem {
+    key: string,
+    name: string,
+    address: string,
+    note: string,
+    // The note is something to act on.
+    warning: bool,
+    signed-in: bool,
+    can-sign-in: bool,
+    signing-in: bool,
+    code: string,
+    url: string,
+    removable: bool,
+}
+
 export struct DraftItem {
     key: string,
     header: bool,
+    // Below a header, when there are several sites: one of them. `series` is its
+    // name, and it is ticked when the series goes there.
+    site: bool,
+    signed-out: bool,
+    // Header rows: such rows follow.
+    many: bool,
+    // Header rows: more than one chapter.
+    several: bool,
+    // There are groups to choose from.
+    grouped: bool,
     series: string,
     count: string,
     manga: string,
@@ -19,7 +45,7 @@ export struct DraftItem {
     bad-number: bool,
     warning: string,
     folder: string,
-    // Header rows: the series' group, and whether a chapter still lacks one.
+    // Header and site rows: the series' group, and whether a chapter still lacks one.
     group: string,
     group-unset: bool,
     // Header rows: what happens after uploading. Chapters with a schedule: their time.
@@ -49,6 +75,13 @@ export struct QueueItem {
     // Something to look after on the website: a draft, a schedule, or a chapter
     // that is there already.
     on-site: bool,
+    // A chapter that goes to several sites: its heading, and then one row a site.
+    head: bool,
+    part: bool,
+    site: string,
+    last: bool,
+    // It waits until someone signs in there.
+    signed-out: bool,
 }
 
 export struct SearchItem {
@@ -92,6 +125,8 @@ export struct JobView {
     title: string,
     current: string,
     waiting: string,
+    // What happens to how many pages right now.
+    steps: string,
     amount: string,
     progress: float,
     failed: string,
@@ -105,17 +140,28 @@ export global State {
     in property <string> font;
     in property <Screen> screen: Screen.loading;
     in property <string> account-name;
+    in property <bool> one-site: true;
+    // Signed in to KomikDex, where the library is.
+    in property <bool> has-library;
+    in property <[SiteItem]> sites;
+    in property <bool> adding;
+    in property <bool> added;
+    in property <string> add-error;
     in property <string> reason;
     // A newer version can open what this one cannot.
     in property <bool> needs-newer;
     in property <string> code;
     in property <string> url;
     in property <string> notice;
+    // It says that a session ended.
+    in property <bool> notice-sign-in;
     // A chapter waits for a group and the account is in none.
     in property <bool> no-group;
     in property <string> version;
     // The website no longer accepts this version.
     in property <bool> outdated;
+    // And there is no other one to go on with.
+    in property <bool> blocked;
     in property <string> outdated-detail;
 
     // A newer version: the bar over the pages, and the button of the banner above.
@@ -135,10 +181,14 @@ export global State {
     in property <int> start-count;
     in property <int> check-count;
     in property <bool> scanning;
-    in property <bool> has-groups;
 
     in property <[QueueItem]> queue;
     in property <int> queue-count;
+    // Chapters that failed, and how many rows of them can be tried again.
+    in property <int> failed-count;
+    in property <int> retry-count;
+    // What was just removed; empty once it cannot be put back.
+    in property <string> undo-text;
     in property <string> overall;
     in property <bool> paused;
     in property <bool> can-pause;
@@ -154,6 +204,7 @@ export global State {
     in property <[string]> menu-items;
     in property <int> menu-current: -1;
 
+    in property <string> search-title;
     in property <string> search-series;
     in property <string> search-initial;
     in property <[SearchItem]> search-results;
@@ -211,6 +262,7 @@ export global State {
     in property <string> slim-button;
     in property <bool> slim-ready;
     in property <string> slim-hint;
+    in property <bool> all-threads;
     in property <JobView> slim-job;
     in property <[RecentRow]> recent;
     in property <int> recent-count;
@@ -244,6 +296,10 @@ export global State {
     // The page shown was made with the settings chosen now.
     in property <bool> preview-current;
     in property <string> preview-page;
+    // The place in the pictures that is in the middle.
+    in-out property <length> preview-x;
+    in-out property <length> preview-y;
+    in-out property <bool> preview-large;
     in property <string> preview-note;
     in property <image> preview-before;
     in property <string> preview-before-size;
@@ -255,16 +311,24 @@ export global State {
     in property <string> confirm-body;
     in property <string> confirm-yes;
     in property <string> confirm-no;
+    in property <bool> confirm-danger;
 }
 
 export global Actions {
-    callback sign-in();
-    callback cancel-sign-in();
-    callback open-browser();
+    // `site` is the key of one in the list; KomikDex is "0".
+    callback sign-in(site: string);
+    callback cancel-sign-in(site: string);
+    callback open-browser(site: string);
+    callback sign-out(site: string);
+    callback open-sites();
+    callback add-site(address: string);
+    callback remove-site(site: string);
+    callback toggle-site(key: string);
     callback add-folder();
     callback dismiss-notice();
     callback check-version();
 
+    // Header rows: every chapter of the series.
     callback toggle(key: string);
     callback set-number(key: string, text: string);
     callback set-title(key: string, text: string);
@@ -288,6 +352,8 @@ export global Actions {
     callback pause-resume();
     callback clear-finished();
     callback retry(key: string);
+    callback retry-all();
+    callback undo-remove();
     callback remove-queued(key: string);
     callback toggle-pages(key: string);
 
@@ -296,7 +362,11 @@ export global Actions {
     callback open-publish-menu(key: string, x: length, y: length);
     callback open-account-menu(x: length, y: length);
     callback menu-chosen(index: int);
+    // To the end or skipped.
+    callback tour-ended();
 
+    callback download-plugin();
+    callback use-all-threads(all: bool);
     callback open-page(page: int);
     callback reload-library();
     callback choose-backup-folder();

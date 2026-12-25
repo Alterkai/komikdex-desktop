@@ -14,9 +14,10 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{any, get, post, put};
 use komikdex_core::schedule;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 /// How the next finalize request behaves; `Normal` once the queue is empty.
 #[allow(dead_code)] // Each test binary uses some of these.
@@ -50,6 +51,15 @@ struct Job {
 #[derive(Default)]
 pub struct World {
     pub rules_version: u32,
+    /// `webpQuality`, when not the usual one.
+    pub quality: Option<f64>,
+    /// The only token it knows.
+    pub token: String,
+    /// Requests that came with the token of somewhere else.
+    pub strange_tokens: usize,
+    /// Answers as our WordPress plugin does; its theme may be another one.
+    pub wordpress: bool,
+    pub unsupported: bool,
     /// (group, number, page keys)
     pub chapters: Vec<(i64, f64, Vec<String>)>,
     /// Drafts and scheduled chapters, which the website does not list: also
@@ -168,7 +178,7 @@ fn authorized(world: &World, headers: &HeaderMap) -> bool {
     !world.revoked
         && headers
             .get("authorization")
-            .is_some_and(|v| v == "Bearer kdxd_test")
+            .is_some_and(|v| *v == format!("Bearer {}", world.token))
 }
 
 async fn rules(State(world): State<Shared>, headers: HeaderMap) -> Response {
@@ -179,11 +189,21 @@ async fn rules(State(world): State<Shared>, headers: HeaderMap) -> Response {
     let version = world.rules_version;
     let mut rules = json!(komikdex_core::rules::ImageRules::default());
     rules["version"] = json!(format!("v{version}"));
+    if let Some(quality) = world.quality {
+        rules["webpQuality"] = json!(quality);
+    }
     ok(200, rules)
 }
 
-async fn chapters(State(world): State<Shared>, Path(manga): Path<String>) -> Response {
+async fn chapters(
+    State(world): State<Shared>,
+    Path(manga): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     let world = world.lock().unwrap();
+    if world.wordpress && !authorized(&world, &headers) {
+        return fail(401, "Unauthorized");
+    }
     let uploaded = world.chapters.iter().map(|c| (c.0, c.1));
     let listed = world
         .library
@@ -376,8 +396,12 @@ async fn job(State(world): State<Shared>, Path(id): Path<String>) -> Response {
 async fn search(
     State(world): State<Shared>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
     let mut world = world.lock().unwrap();
+    if world.wordpress && !authorized(&world, &headers) {
+        return fail(401, "Unauthorized");
+    }
     let text = query["search"].to_lowercase();
     world.searches.push(query["search"].clone());
     // Loose, like the real search: any word is enough.
@@ -448,7 +472,7 @@ async fn login_poll(State(world): State<Shared>) -> Response {
     world.revoked = false;
     ok(
         200,
-        json!({"status": "approved", "token": "kdxd_test", "user": user()}),
+        json!({"status": "approved", "token": world.token, "user": user()}),
     )
 }
 
@@ -461,6 +485,10 @@ async fn outage(State(world): State<Shared>, request: Request, next: Next) -> Re
 
 async fn version_gate(State(world): State<Shared>, request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
+    if let Some(token) = request.headers().get("authorization") {
+        let mut world = world.lock().unwrap();
+        world.strange_tokens += usize::from(*token != format!("Bearer {}", world.token));
+    }
     if !path.starts_with("/storage/") && path != "/desktop/logout" {
         let mut world = world.lock().unwrap();
         world.requests.push(path.clone());
@@ -490,6 +518,44 @@ async fn version_gate(State(world): State<Shared>, request: Request, next: Next)
     next.run(request).await
 }
 
+async fn info(State(world): State<Shared>) -> Response {
+    let world = world.lock().unwrap();
+    if !world.wordpress {
+        return (StatusCode::BAD_REQUEST, "0").into_response();
+    }
+    ok(
+        200,
+        json!({
+            "plugin": "1.0.0", "name": world.groups[0].1, "supported": !world.unsupported,
+            "api": format!("{}/wp-admin/admin-ajax.php", world.base),
+        }),
+    )
+}
+
+/// The route is in the query there.
+async fn through_wordpress(app: Router, mut request: Request) -> Response {
+    let query: Query<HashMap<String, String>> = Query::try_from_uri(request.uri()).unwrap();
+    assert_eq!(query["action"], "komikdex");
+    let rest = request.uri().query().unwrap_or_default();
+    let uri = format!("/{}?{rest}", query["route"]);
+    *request.uri_mut() = uri.parse().unwrap();
+    app.oneshot(request).await.unwrap()
+}
+
+/// A WordPress site with the plugin and its own account; its address.
+#[allow(dead_code)]
+pub async fn serve_wordpress() -> (Shared, String) {
+    let (world, base) = serve().await;
+    {
+        let mut world = world.lock().unwrap();
+        world.wordpress = true;
+        world.token = "kdxd_situs".into();
+        world.groups = vec![(1, "Situs Dua".into())];
+        world.manga = vec![("77".into(), "Judul Manga".into(), Value::Null)];
+    }
+    (world, base)
+}
+
 pub async fn serve() -> (Shared, String) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -497,6 +563,7 @@ pub async fn serve() -> (Shared, String) {
     {
         let mut world = world.lock().unwrap();
         world.base = base.clone();
+        world.token = "kdxd_test".into();
         world.min_version = Some("1.2.0");
         world.manga = vec![("m1".into(), "Judul Manga".into(), Value::Null)];
         world.groups = vec![(5, "Grup Lima".into())];
@@ -507,7 +574,11 @@ pub async fn serve() -> (Shared, String) {
         .route("/chapters/presigned-urls", post(presign))
         .route("/chapters/finalize", post(finalize))
         .route("/chapters/finalize-jobs/{id}", get(job))
-        .route("/storage/{*key}", put(store).get(library::download))
+        .route(
+            "/storage/{*key}",
+            put(store).post(store).get(library::download),
+        )
+        .route("/info", get(info))
         .route("/manga", get(search))
         .route("/groups/mine", get(my_groups))
         .route("/desktop/me", get(me))
@@ -518,6 +589,11 @@ pub async fn serve() -> (Shared, String) {
         .layer(middleware::from_fn_with_state(world.clone(), version_gate))
         .layer(middleware::from_fn_with_state(world.clone(), outage))
         .with_state(world.clone());
+    let inner = app.clone();
+    let app = app.route(
+        "/wp-admin/admin-ajax.php",
+        any(move |request| through_wordpress(inner, request)),
+    );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (world, base)
 }

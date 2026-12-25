@@ -2,21 +2,24 @@
 
 use std::collections::HashMap;
 
-use crate::engine::ChapterId;
 use crate::engine::actor::Actor;
 use crate::engine::model::{DraftItem, parse_number};
+use crate::engine::{ChapterId, SiteId};
 use crate::schedule::{Plan, Publish};
 
+type SeriesKey = (String, Vec<(SiteId, Option<String>)>);
+
 /// Chapters that share a plan: those the window lists under one heading.
-fn series_key(draft: &DraftItem) -> (String, Option<String>) {
-    let manga = draft.manga.as_ref().map(|m| m.id.clone());
-    (draft.series.trim().to_string(), manga)
+fn series_key(draft: &DraftItem) -> SeriesKey {
+    let to = draft.targets.iter();
+    let mangas = to.map(|to| (to.site, to.manga.as_ref().map(|m| m.id.clone())));
+    (draft.series.trim().to_string(), mangas.collect())
 }
 
 impl Actor {
     /// Whether the computer has to stay awake.
     pub fn working(&self) -> bool {
-        let uploading = self.running.is_some() || self.reconnect.is_some();
+        let uploading = self.running.is_some() || self.sites.iter().any(|s| s.reconnect.is_some());
         !self.stopping && (uploading || self.library_busy())
     }
 
@@ -41,9 +44,10 @@ impl Actor {
     fn in_order(&self) -> Vec<Vec<usize>> {
         let mut series: HashMap<_, Vec<(f64, usize)>> = HashMap::new();
         for (index, draft) in self.drafts.iter().enumerate() {
-            let known = draft
-                .target()
-                .is_some_and(|target| self.already_exists(&target));
+            let known = draft.targets.iter().all(|to| {
+                let target = draft.target(to);
+                target.is_some_and(|target| self.already_exists(&target))
+            });
             if !matches!(draft.plan, Plan::Schedule(_))
                 || draft.no_pages
                 || draft.unreadable

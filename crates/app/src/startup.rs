@@ -220,13 +220,32 @@ fn is_secret(run: &str) -> bool {
 /// app is open and wait for it. Its name is `AppMutex` in `installer/komikdex.iss`.
 pub fn hold_app_mutex() {
     #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::CreateMutexW;
+    hold_mutex("KomikDexDesktop.Running");
+}
 
-        let name: Vec<u16> = "KomikDexDesktop.Running\0".encode_utf16().collect();
-        // SAFETY: `name` ends in a zero and outlives the call. The handle is never
-        // closed on purpose: Windows releases it when the process ends.
-        unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+/// Until the process ends.
+#[cfg(windows)]
+pub fn hold_mutex(name: &str) {
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: `name` ends in a zero and outlives the call. The handle is never
+    // closed on purpose: Windows releases it when the process ends.
+    unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+}
+
+/// Whether another process holds a mutex of this name.
+#[cfg(windows)]
+pub fn mutex_exists(name: &str) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: `name` ends in a zero and outlives the call; a handle that was
+    // opened is closed at once.
+    unsafe {
+        let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        !mutex.is_null() && CloseHandle(mutex) != 0
     }
 }
 

@@ -1,8 +1,10 @@
 //! The routes for backups and smaller pages; see `docs/library-api.md`.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::MutexGuard;
 
-use reqwest::header::AUTHORIZATION;
+use reqwest::header::{AUTHORIZATION, REFERER};
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,6 +17,10 @@ use crate::secret::Secret;
 
 /// Far above any page.
 const MAX_PAGE_BYTES: u64 = 200 * 1024 * 1024;
+
+/// After so many pages in a row that could not be had, a host gets one try per page.
+/// An old site may have thousands of them on a host that no longer exists.
+const UNREACHABLE_AFTER: u32 = 3;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,7 +189,8 @@ impl Api {
     /// The public details of a manga, in whatever shape the server has them.
     pub async fn manga_details(&self, id: &str) -> Result<Value> {
         let url = self.url(&["manga", id]);
-        self.retrying(Method::GET, url, None, false).await
+        self.retrying(Method::GET, url, None, self.is_wordpress())
+            .await
     }
 
     /// Saves one presigned file, without the API token; returns its size.
@@ -192,22 +199,73 @@ impl Api {
             .ok()
             .filter(is_safe_url)
             .ok_or_else(|| Error::BadResponse("unusable download address".into()))?;
+        let host = url.host_str().unwrap_or_default().to_owned();
         let mut attempt = 0;
         loop {
             let error = match self.get_once(url.clone(), to).await {
-                Ok(size) => return Ok(size),
+                Ok(size) => {
+                    self.reached(&host);
+                    return Ok(size);
+                }
                 Err(error) => error,
             };
             attempt += 1;
-            if attempt >= ATTEMPTS || !is_transient(&error) {
-                return Err(error);
+            // A host that asks to slow down is there.
+            let down = is_transient(&error) && !matches!(error, Error::Storage(429));
+            if !down {
+                self.reached(&host);
+            }
+            if attempt >= ATTEMPTS || !is_transient(&error) || down && self.is_unreachable(&host) {
+                if !self.is_wordpress() || !self.is_gone(&url, &error).await {
+                    return Err(error);
+                }
+                if down {
+                    *self.unreachable().entry(host).or_default() += 1;
+                }
+                return Err(Error::Storage(404));
             }
             self.back_off(attempt, None).await;
         }
     }
 
+    fn unreachable(&self) -> MutexGuard<'_, HashMap<String, u32>> {
+        self.unreachable.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_unreachable(&self, host: &str) -> bool {
+        self.unreachable()
+            .get(host)
+            .is_some_and(|pages| *pages >= UNREACHABLE_AFTER)
+    }
+
+    fn reached(&self, host: &str) {
+        self.unreachable().remove(host);
+    }
+
+    /// WordPress sites also show pages from other places, some of which no longer
+    /// exist. Waiting for those as for a lost connection would never end.
+    async fn is_gone(&self, url: &Url, error: &Error) -> bool {
+        if url.host() == self.base.host() {
+            return false;
+        }
+        match error {
+            Error::Storage(_) => true,
+            Error::Network(_) => {
+                let info = self.url(&["info"]);
+                let answer = self.retrying::<Value>(Method::GET, info, None, false);
+                answer.await.is_ok()
+            }
+            _ => false,
+        }
+    }
+
     async fn get_once(&self, url: Url, to: &Path) -> Result<u64> {
-        let mut response = self.storage.get(url).send().await.map_err(network)?;
+        let mut request = self.storage.get(url);
+        if self.is_wordpress() {
+            // Image hosts often answer only for the site that shows the image.
+            request = request.header(REFERER, self.base.origin().ascii_serialization() + "/");
+        }
+        let mut response = request.send().await.map_err(network)?;
         if !response.status().is_success() {
             return Err(Error::Storage(response.status().as_u16()));
         }

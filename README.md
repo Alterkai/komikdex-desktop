@@ -41,11 +41,14 @@ cargo run -p komikdex-desktop --features demo -- --shot drafts out.png [--light]
 
 Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `both`, `many`,
 `schedule`, `outdated`, `signin-outdated`, `backup-outdated`, `slim-outdated`, `update`,
-`update-downloading`, `update-failed`, `update-busy`;
+`update-downloading`, `update-failed`, `update-busy`, and with a WordPress site too: `sites`,
+`sites-queue`, `sites-signedout`, `sites-list`, `sites-add`;
 `--shot` also has `search`, `drop`, `menu`, `problems`, `about`, `signout`, `schedule-menu`,
-`schedule-dialog`, `schedule-one` and `newer`. The library pages:
-`backup-empty`, `backup-list`, `backup-running`, `backup-done`, `slim-list`, `slim-running`,
-`slim-recent`, `slim-analysing`, `slim-analysis` and `slim-manual`.
+`schedule-dialog`, `schedule-one`, `sites-menu`, `sites-search`, `sites-remove` and `newer`. The library pages:
+`backup-empty`, `backup-list`, `backup-running`, `backup-done`,
+`backup-done-closed`, `backup-auto`, `backup-auto-failed`, `backup-settings`, `backup-sites`,
+`backup-sites-settings`, `slim-list`, `slim-running`, `slim-recent`, `slim-analysing`,
+`slim-analysis` and `slim-manual`.
 
 It draws in software, so it needs no graphics driver and stays small in memory.
 
@@ -72,10 +75,28 @@ A folder is one chapter: its jpg, png and webp files in name order (2 before 10)
 The sign-in token is kept in the Windows Credential Manager. On other systems it is a
 private file in the data directory, meant for development only.
 
+## WordPress
+
+`wordpress/komikdex-uploader` is a plugin that answers the same requests as the KomikDex
+website, for sites with a Themesia manga theme (MangaReader, MangaStream). It goes through
+`wp-admin/admin-ajax.php`, so neither the REST API nor a password for the app is needed.
+Each release has it as `komikdex-uploader.zip`, to be added under Plugins > Add New > Upload
+Plugin; the site list of the window links to the newest one. Then add the site in the
+window, from the menu of the account: any address of it will do. A chapter can go to several
+sites at once, and each has its own account, titles and queue items. `kdx` takes one site at
+a time:
+
+```sh
+kdx --api https://situs.example/wp-admin/admin-ajax.php masuk
+```
+
+`wordpress/tests/run.sh` tests the plugin on a real WordPress; it says what it needs.
+
 ## Releasing
 
 1. Set the version in `[workspace.package]` of `Cargo.toml`, and run `cargo check` so
-   `Cargo.lock` follows.
+   `Cargo.lock` follows. If the plugin changed, raise its version too, in both places of
+   `komikdex-uploader.php`.
 2. Write `docs/releases/X.Y.Z.md`, for the people who use the app.
 3. Once that is on `main`, tag the commit `vX.Y.Z` and push the tag.
 

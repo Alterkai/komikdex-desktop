@@ -42,7 +42,7 @@ export component WaitingForList inherits Surface {
             Button {
                 text: "Coba lagi";
                 kind: ButtonKind.primary;
-                enabled: !State.outdated;
+                enabled: !State.blocked;
                 clicked => { Actions.reload-library(); }
             }
         }
@@ -66,7 +66,7 @@ export component StaleWarning inherits Rectangle {
         Button {
             text: "Coba lagi";
             label: "Coba muat daftar lagi";
-            enabled: !State.outdated;
+            enabled: !State.blocked;
             clicked => { Actions.reload-library(); }
         }
     }
@@ -112,6 +112,11 @@ export component JobPanel inherits Surface {
         if root.job.amount != "": Label {
             text: root.job.amount;
             color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        if root.job.steps != "": Muted {
+            text: root.job.steps;
+            wrap: word-wrap;
         }
         if root.job.failed != "": HorizontalLayout {
             spacing: 8px;
@@ -206,7 +211,7 @@ export component PickList inherits Surface {
     in property <string> empty;
 
     vertical-stretch: 1;
-    min-height: 130px;
+    min-height: 96px;
     VerticalLayout {
         padding-top: 2px;
         padding-bottom: 2px;

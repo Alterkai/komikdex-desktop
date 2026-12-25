@@ -1,3 +1,6 @@
+#[path = "library/scheduled.rs"]
+mod scheduled;
+
 mod common;
 
 use std::io::Cursor;
@@ -10,8 +13,9 @@ use image::{ImageFormat, ImageReader, RgbImage};
 use komikdex_core::api::Timing;
 use komikdex_core::auth::TokenStore;
 use komikdex_core::engine::{
-    Account, Command, Config, Delays, Engine, LibraryJob, LibraryJobKind, LibraryJobState,
-    MangaMatch, OptimizeSettings, Preview, Problem, QueuedState, RealEngine, Snapshot,
+    Account, Command, Config, Delays, Engine, JobSteps, KOMIKDEX, LibraryJob, LibraryJobKind,
+    LibraryJobState, MangaKey, MangaMatch, OptimizeSettings, Preview, Problem, QueuedState,
+    RealEngine, Snapshot,
 };
 use komikdex_core::process::ProcessOptions;
 use komikdex_core::{Result, Secret};
@@ -102,8 +106,15 @@ struct Bench {
     engine: Option<RealEngine>,
 }
 
+fn komikdex(id: &str) -> MangaKey {
+    MangaKey {
+        site: KOMIKDEX,
+        id: id.into(),
+    }
+}
+
 fn settled(s: &Snapshot) -> bool {
-    matches!(s.account, Account::SignedIn { .. }) && s.library.loaded && !s.library.busy
+    matches!(s.komikdex().account, Account::SignedIn { .. }) && s.library.loaded && !s.library.busy
 }
 
 fn job(s: &Snapshot) -> &LibraryJob {
@@ -161,11 +172,12 @@ impl Bench {
         bench
     }
 
-    fn start(&mut self) {
-        let config = Config {
+    fn config(&self) -> Config {
+        Config {
             api_base: self.base.clone(),
             data_dir: self.data.path().to_path_buf(),
             token_store: Box::new(self.token.clone()),
+            site_tokens: Arc::new(|_| Box::new(MemoryStore::default())),
             process: ProcessOptions::default(),
             open_browser: Arc::new(|_| {}),
             keep_awake: Arc::new({
@@ -180,11 +192,15 @@ impl Bench {
                 reconnect_min: Duration::from_millis(20),
                 reconnect_max: Duration::from_millis(80),
                 notify: Duration::from_millis(2),
+                undo: Duration::from_millis(20),
             },
-        };
+        }
+    }
+
+    fn start(&mut self) {
         let seen = self.seen.clone();
         let engine = RealEngine::start(
-            config,
+            self.config(),
             Arc::new(move |snapshot| {
                 seen.0.lock().unwrap().push(snapshot);
                 seen.1.notify_all();
@@ -224,6 +240,8 @@ impl Bench {
     /// Sends a command and waits for something it leads to.
     #[track_caller]
     fn after(&self, command: Command, wanted: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        // What was already on its way is not an answer to it.
+        std::thread::sleep(Duration::from_millis(40));
         let next = self.seen.0.lock().unwrap().len();
         self.send(command);
         self.wait_from(next, wanted)
@@ -237,7 +255,7 @@ impl Bench {
 
     #[track_caller]
     fn backup(&self) -> LibraryJob {
-        self.run(Command::StartBackup(vec!["m1".into()]))
+        self.run(Command::StartBackup(vec![komikdex("m1")]))
     }
 
     #[track_caller]
@@ -307,13 +325,13 @@ fn the_library_counts_what_there_is_and_is_forgotten_on_sign_out() {
         Some(bench.backup.path())
     );
 
-    let s = bench.after(Command::SignOut, |s| !s.library.loaded);
+    let s = bench.after(Command::SignOut(KOMIKDEX), |s| !s.library.loaded);
     assert!(s.library.mangas.is_empty() && s.library.job.is_none());
     assert!(s.library.backup_folder.is_some());
 
     // The next sign-in loads it again without being asked.
     bench.set(|w| w.approved = true);
-    bench.after(Command::SignIn, settled);
+    bench.after(Command::SignIn(KOMIKDEX), settled);
 }
 
 #[test]
@@ -521,7 +539,7 @@ fn a_broken_download_and_an_expired_address_are_tried_again() {
 fn a_lost_connection_is_waited_out() {
     let bench = Bench::new(two_chapters);
     bench.set(|w| w.offline = true);
-    bench.after(Command::StartBackup(vec!["m1".into()]), |s| {
+    bench.after(Command::StartBackup(vec![komikdex("m1")]), |s| {
         waiting(s).is_some_and(|w| w.contains("internet"))
     });
     bench.set(|w| w.offline = false);
@@ -565,7 +583,7 @@ fn unreadable_pages_leave_an_incomplete_backup_that_is_tried_again() {
 #[test]
 fn stopping_signing_out_and_closing_end_a_job_cleanly() {
     let mut bench = Bench::new(two_chapters);
-    let start = || Command::StartBackup(vec!["m1".into()]);
+    let start = || Command::StartBackup(vec![komikdex("m1")]);
     bench.set(|w| w.library.download_delay = Duration::from_millis(200));
     bench.after(start(), under_way);
     // A second job is ignored while one runs.
@@ -578,10 +596,10 @@ fn stopping_signing_out_and_closing_end_a_job_cleanly() {
     bench.wait(settled);
 
     bench.after(start(), under_way);
-    let s = bench.after(Command::SignOut, |s| !s.library.loaded);
+    let s = bench.after(Command::SignOut(KOMIKDEX), |s| !s.library.loaded);
     assert!(s.library.job.is_none());
     bench.set(|w| w.approved = true);
-    bench.after(Command::SignIn, settled);
+    bench.after(Command::SignIn(KOMIKDEX), settled);
 
     bench.after(start(), under_way);
     let closing = Instant::now();
@@ -650,8 +668,8 @@ fn a_restored_chapter_is_uploaded_exactly_as_it_was() {
     for (draft, number) in s.drafts.iter().zip(["1", "2.5", "3"]) {
         assert_eq!(draft.number, number);
         assert_eq!(draft.title, format!("Ch. {number}"));
-        assert_eq!(draft.group, Some(5));
-        assert!(matches!(&draft.manga, MangaMatch::Found(m) if m.id == "m1"));
+        assert_eq!(draft.targets[0].group, Some(5));
+        assert!(matches!(&draft.targets[0].manga, MangaMatch::Found(m) if m.id == "m1"));
         assert!(draft.warnings.is_empty(), "{:?}", draft.warnings);
     }
     let ids = s.drafts.iter().map(|d| d.id).collect();
@@ -686,7 +704,7 @@ fn one_chapter_folder_brings_its_own_description() {
     let s = bench.after(Command::AddPaths(vec![folder]), |s| {
         s.drafts
             .first()
-            .is_some_and(|d| matches!(&d.manga, MangaMatch::Found(m) if m.id == "m9"))
+            .is_some_and(|d| matches!(&d.targets[0].manga, MangaMatch::Found(m) if m.id == "m9"))
     });
     let draft = &s.drafts[0];
     assert_eq!(
@@ -845,6 +863,25 @@ fn pages_are_replaced_fifty_at_a_time() {
     assert_eq!((done.pages_done, done.pages_total), (60, 60), "{done:?}");
     assert_eq!(bench.set(|w| w.library.batches.clone()), [50, 10]);
     assert_eq!(bench.wait(settled).library.optimized[0].pages, 60);
+}
+
+#[test]
+fn several_chapters_at_once_lose_nothing() {
+    let bench = Bench::new(|w| {
+        for chapter in 0..7u64 {
+            let page = |i| png(300, 80, chapter * 10 + i);
+            let pages = vec![("0.png", page(0)), ("1.png", page(1)), ("2.png", page(2))];
+            let id: &'static str = Box::leak(format!("m1-{chapter}").into_boxed_str());
+            w.add_chapter(id, chapter as f64, pages);
+        }
+    });
+    bench.after(Command::SetAllThreads(true), |s| s.library.all_threads);
+    let done = bench.optimize();
+    assert!(done.failures.is_empty(), "{done:?}");
+    assert_eq!((done.chapters_done, done.pages_done), (7, 21));
+    assert_eq!(done.steps, JobSteps::default());
+    let optimized = bench.wait(settled).library.optimized;
+    assert_eq!(optimized.iter().map(|c| c.pages).sum::<usize>(), 21);
 }
 
 #[test]
@@ -1021,22 +1058,22 @@ fn an_estimate_covers_every_heavy_page_and_changes_nothing() {
 }
 
 fn refused(s: &Snapshot) -> bool {
-    s.outdated.is_some()
+    s.komikdex().outdated.is_some()
 }
 
 #[test]
 fn an_old_version_stops_a_library_job_without_failures() {
     let bench = Bench::new(two_chapters);
     bench.set(|w| w.outdated_from = Some(("/desktop/library/chapters", 2)));
-    let s = bench.after(Command::StartBackup(vec!["m1".into()]), |s| {
+    let s = bench.after(Command::StartBackup(vec![komikdex("m1")]), |s| {
         refused(s) && over(s)
     });
     assert_eq!(job(&s).state, LibraryJobState::Stopped);
     assert_eq!(job(&s).failures, []);
-    assert!(matches!(s.account, Account::SignedIn { .. }));
+    assert!(matches!(s.komikdex().account, Account::SignedIn { .. }));
     let asked = bench.set(|w| w.requests.len());
     // Nothing starts and nothing is asked.
-    bench.send(Command::StartBackup(vec!["m1".into()]));
+    bench.send(Command::StartBackup(vec![komikdex("m1")]));
     bench.send(Command::StartOptimize(vec!["m1".into()]));
     bench.send(Command::LoadLibrary);
     bench.send(Command::RestoreImages("m1-1".into()));
@@ -1045,10 +1082,10 @@ fn an_old_version_stops_a_library_job_without_failures() {
 
     bench.set(|w| w.outdated = false);
     bench.after(Command::CheckVersion, |s| {
-        s.outdated.is_none() && settled(s)
+        s.komikdex().outdated.is_none() && settled(s)
     });
     // The stopped job may still be shown at first, so wait for the new one's end.
-    bench.after(Command::StartBackup(vec!["m1".into()]), |s| {
+    bench.after(Command::StartBackup(vec![komikdex("m1")]), |s| {
         settled(s)
             && s.library.mangas[0].backed_up == 2
             && job(s).state == LibraryJobState::Finished
@@ -1065,7 +1102,9 @@ fn a_refused_replacement_leaves_the_page_as_it_was() {
         refused(s) && over(s)
     });
     assert_eq!(job(&s).failures, []);
-    assert!(s.library.optimized.is_empty(), "{:?}", s.library.optimized);
+    // The other chapter may have been through already.
+    let optimized = &s.library.optimized;
+    assert!(optimized.iter().all(|c| c.id != "m1-1"), "{optimized:?}");
     assert_eq!(bench.set(|w| w.page_bytes("m1-1")), pages);
 }
 
@@ -1076,7 +1115,7 @@ fn a_library_that_cannot_be_loaded_says_why() {
     bench.seen = Seen::default();
     bench.set(|w| w.outdated = true);
     bench.start();
-    bench.wait(|s| refused(s) && matches!(s.account, Account::SignedIn { .. }));
+    bench.wait(|s| refused(s) && matches!(s.komikdex().account, Account::SignedIn { .. }));
     let s = bench.after(Command::LoadLibrary, |s| s.library.error.is_some());
     assert!(!s.library.loaded && !s.library.busy);
 

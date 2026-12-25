@@ -2,7 +2,7 @@
 //! slow runs beside it and reports back as a message.
 
 use std::fs::{File, TryLockError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use url::Url;
 use crate::api::{Api, Timing};
 use crate::auth::{self, TokenStore};
 use crate::awake;
+use crate::background;
 use crate::engine::actor::{Actor, Msg};
 use crate::engine::publish::Publisher;
 use crate::engine::{Command, Engine, OnChange, Snapshot};
@@ -25,6 +26,8 @@ pub use crate::awake::KeepAwake;
 
 pub type OpenBrowser = Arc<dyn Fn(&Url) + Send + Sync>;
 
+pub type SiteTokens = Arc<dyn Fn(&Url) -> Box<dyn TokenStore> + Send + Sync>;
+
 /// Waits, shortened by tests.
 #[derive(Debug, Clone, Copy)]
 pub struct Delays {
@@ -36,6 +39,8 @@ pub struct Delays {
     pub reconnect_max: Duration,
     /// Shortest time between two change notifications.
     pub notify: Duration,
+    /// How long something removed can be put back.
+    pub undo: Duration,
 }
 
 impl Default for Delays {
@@ -46,6 +51,7 @@ impl Default for Delays {
             reconnect_min: Duration::from_secs(30),
             reconnect_max: Duration::from_secs(5 * 60),
             notify: Duration::from_millis(50),
+            undo: Duration::from_secs(10),
         }
     }
 }
@@ -54,7 +60,10 @@ pub struct Config {
     pub api_base: String,
     /// Holds the database, processed pages and locks.
     pub data_dir: PathBuf,
+    /// Of KomikDex.
     pub token_store: Box<dyn TokenStore>,
+    /// Of every other site, by the address of its API.
+    pub site_tokens: SiteTokens,
     pub process: ProcessOptions,
     pub open_browser: OpenBrowser,
     /// Told when the computer must not go to sleep by itself.
@@ -73,6 +82,10 @@ impl Config {
         Ok(Self {
             api_base: api_base.to_string(),
             token_store: auth::default_token_store(&data_dir, api.base()),
+            site_tokens: {
+                let data_dir = data_dir.clone();
+                Arc::new(move |api| auth::default_token_store(&data_dir, api))
+            },
             data_dir,
             process: ProcessOptions::default(),
             open_browser: Arc::new(auth::open_browser),
@@ -92,16 +105,26 @@ pub struct RealEngine {
 }
 
 /// Held for as long as the engine owns the queue.
-fn lock_instance(data_dir: &std::path::Path) -> Result<File> {
+pub(crate) const INSTANCE_LOCK: &str = "instance.lock";
+
+fn lock_instance(data_dir: &Path) -> Result<File> {
     std::fs::create_dir_all(data_dir)?;
+    if let Some(file) = lock(&data_dir.join(INSTANCE_LOCK))? {
+        return Ok(file);
+    }
+    background::take_over(data_dir)?.ok_or(Error::AlreadyRunning)
+}
+
+/// `None` while someone else holds it.
+pub(crate) fn lock(path: &Path) -> Result<Option<File>> {
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(data_dir.join("instance.lock"))?;
+        .open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::AlreadyRunning),
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }

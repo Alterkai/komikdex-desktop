@@ -2,12 +2,14 @@
 //! to rows and words. Pure, like [`crate::view`].
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use komikdex_core::engine::{
-    Estimate, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizeFormat,
-    OptimizeSettings, OptimizedChapter, SampleSide,
+    Estimate, KOMIKDEX, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
+    MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, SampleSide, Site, SiteId,
 };
 
+use crate::eta;
 use crate::view::size_words;
 use crate::{JobView, LibraryState, MangaRow, PresetRow, RecentRow};
 
@@ -28,7 +30,26 @@ pub struct Choices {
     pub search: [String; 2],
     pub failures_open: [bool; 2],
     /// The mangas of the last job of each page, for trying again.
-    pub last: [Vec<String>; 2],
+    pub last: [Vec<MangaKey>; 2],
+}
+
+/// Names a manga of any site in a list.
+pub fn row_key(manga: &LibraryManga) -> String {
+    format!("{}/{}", manga.site, manga.id)
+}
+
+pub fn manga_key(row: &str) -> Option<MangaKey> {
+    let (site, id) = row.split_once('/')?;
+    Some(MangaKey {
+        site: site.parse().ok()?,
+        id: id.into(),
+    })
+}
+
+/// The site of a manga, where there is more than one.
+pub fn site_of<'a>(manga: &LibraryManga, sites: &'a [Site]) -> Option<&'a str> {
+    let site = sites.iter().find(|site| site.id == manga.site)?;
+    (sites.len() > 1).then_some(&site.name)
 }
 
 pub fn index(page: i32) -> usize {
@@ -70,9 +91,12 @@ impl Choices {
         }
     }
 
-    fn shown(&self, page: i32, manga: &LibraryManga) -> bool {
+    fn shown(&self, page: i32, manga: &LibraryManga, sites: &[Site]) -> bool {
         let typed = self.search[index(page)].trim().to_lowercase();
-        manga.title.to_lowercase().contains(&typed)
+        let site = site_of(manga, sites).unwrap_or_default();
+        [&*manga.title, site]
+            .iter()
+            .any(|t| t.to_lowercase().contains(&typed))
     }
 }
 
@@ -92,7 +116,7 @@ pub struct PageView {
     /// Smaller images: "56 manga lain tidak punya …".
     pub light: String,
     /// What the main button starts.
-    pub start: Vec<String>,
+    pub start: Vec<MangaKey>,
     /// Images behind the main button.
     pub images: usize,
     /// Smaller images: nothing is listed, but the strongest method was not tried.
@@ -108,18 +132,22 @@ fn fill_rows(
     page: i32,
     mangas: &[&LibraryManga],
     choices: &Choices,
+    sites: &[Site],
     note: impl Fn(&LibraryManga) -> String,
 ) {
     view.searchable = mangas.len() > SEARCHABLE;
     view.rows = mangas
         .iter()
-        .filter(|manga| !view.searchable || choices.shown(page, manga))
-        .map(|manga| MangaRow {
-            key: manga.id.as_str().into(),
-            title: manga.title.as_str().into(),
-            note: note(manga).into(),
-            done: page == BACKUP && missing(manga) == 0,
-            ticked: choices.is_ticked(page, &manga.id),
+        .filter(|manga| !view.searchable || choices.shown(page, manga, sites))
+        .map(|manga| {
+            let key = row_key(manga);
+            MangaRow {
+                ticked: choices.is_ticked(page, &key),
+                key: key.into(),
+                title: manga.title.as_str().into(),
+                note: note(manga).into(),
+                done: page == BACKUP && missing(manga) == 0,
+            }
         })
         .collect();
     view.all = !view.rows.is_empty() && view.rows.iter().all(|row| row.ticked);
@@ -128,16 +156,20 @@ fn fill_rows(
     }
 }
 
-pub fn backup(library: &Library, choices: &Choices) -> PageView {
+pub fn backup(library: &Library, choices: &Choices, sites: &[Site]) -> PageView {
     let mut view = PageView::default();
     // Incomplete ones first; the titles are already in order.
     let mut mangas: Vec<&LibraryManga> = library.mangas.iter().collect();
     mangas.sort_by_key(|manga| missing(manga) == 0);
-    fill_rows(&mut view, BACKUP, &mangas, choices, |manga| {
-        match missing(manga) {
+    fill_rows(&mut view, BACKUP, &mangas, choices, sites, |manga| {
+        let state = match missing(manga) {
             0 => "Lengkap".to_string(),
             n if n == manga.chapters => "Belum tersimpan".to_string(),
             n => format!("{n} chapter belum tersimpan"),
+        };
+        match site_of(manga, sites) {
+            Some(site) => format!("{site} · {state}"),
+            None => state,
         }
     });
 
@@ -151,10 +183,15 @@ pub fn backup(library: &Library, choices: &Choices) -> PageView {
     view.summary = format!("{} dari {total} chapter sudah tersimpan", total - left);
     let wanted: Vec<&&LibraryManga> = mangas
         .iter()
-        .filter(|m| missing(m) > 0 && choices.is_ticked(BACKUP, &m.id))
+        .filter(|m| missing(m) > 0 && choices.is_ticked(BACKUP, &row_key(m)))
+        .filter(|m| {
+            // Such a site is left out until the app is updated.
+            let site = sites.iter().find(|site| site.id == m.site);
+            site.is_none_or(|site| site.outdated.is_none())
+        })
         .collect();
     let count: usize = wanted.iter().map(|manga| missing(manga)).sum();
-    view.start = wanted.iter().map(|manga| manga.id.clone()).collect();
+    view.start = wanted.iter().map(|manga| manga.key()).collect();
     view.button = if left == 0 {
         "Semua sudah tersimpan".into()
     } else if count == 0 {
@@ -168,35 +205,33 @@ pub fn backup(library: &Library, choices: &Choices) -> PageView {
 
 pub fn slim(library: &Library, choices: &Choices) -> PageView {
     let mut view = PageView::default();
-    let mut mangas: Vec<&LibraryManga> = library
-        .mangas
-        .iter()
-        .filter(|manga| manga.heavy_pages > 0)
-        .collect();
+    let listed = || library.mangas.iter().filter(|m| m.site == KOMIKDEX);
+    let count = listed().count();
+    let mut mangas: Vec<&LibraryManga> = listed().filter(|m| m.heavy_pages > 0).collect();
     mangas.sort_by_key(|manga| std::cmp::Reverse(manga.heavy_pages));
-    fill_rows(&mut view, SLIM, &mangas, choices, |manga| {
+    fill_rows(&mut view, SLIM, &mangas, choices, &[], |manga| {
         format!("{} gambar JPG/PNG", manga.heavy_pages)
     });
 
     view.button = "Analisis gambar".into();
     if mangas.is_empty() {
-        view.empty = if library.mangas.is_empty() {
+        view.empty = if count == 0 {
             "Belum ada chapter di situs."
         } else {
             "Semua gambar sudah WebP atau sudah pernah dicoba."
         };
         // Pages the last method left alone may still do with a stronger one.
-        view.stronger = !library.mangas.is_empty() && library.settings != PRESETS[0].1;
+        view.stronger = count > 0 && library.settings != PRESETS[0].1;
         return view;
     }
-    let light = library.mangas.len() - mangas.len();
+    let light = count - mangas.len();
     if light > 0 {
         view.light = format!("{light} manga lain tidak punya gambar yang perlu dioptimalkan");
     }
     for manga in &mangas {
-        if choices.is_ticked(SLIM, &manga.id) {
+        if choices.is_ticked(SLIM, &row_key(manga)) {
             view.images += manga.heavy_pages;
-            view.start.push(manga.id.clone());
+            view.start.push(manga.key());
         }
     }
     if view.images > 0 {
@@ -376,7 +411,7 @@ pub fn subject(library: &Library, mangas: &[String]) -> String {
     let of: Vec<_> = library
         .mangas
         .iter()
-        .filter(|m| mangas.contains(&m.id))
+        .filter(|m| m.site == KOMIKDEX && mangas.contains(&m.id))
         .collect();
     let pages: usize = of.iter().map(|m| m.heavy_pages).sum();
     match &of[..] {
@@ -425,23 +460,62 @@ pub fn progress(job: &LibraryJob) -> f32 {
     if job.state == LibraryJobState::Finished {
         return 1.0;
     }
-    let (done, total) = match job.pages_total {
-        0 => (job.chapters_done, job.chapters_total),
-        total => (job.pages_done, total),
-    };
-    (done as f32 / total.max(1) as f32).min(1.0)
+    let (done, left) = work(job);
+    done as f32 / (done + left).max(1) as f32
 }
 
-pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
+/// Work done and left. A page that only has to be sent counts for most of its
+/// work, or a chapter would seem to do nothing until all its pages are there.
+pub fn work(job: &LibraryJob) -> (u64, u64) {
+    const PAGE: usize = 5;
+    const READY: usize = 4;
+    let (done, total) = match job.pages_total {
+        0 => (job.chapters_done * PAGE, job.chapters_total * PAGE),
+        pages => (
+            job.pages_done * PAGE + job.steps.ready * READY,
+            pages * PAGE,
+        ),
+    };
+    let done = done.min(total);
+    (done as u64, (total - done) as u64)
+}
+
+/// Such as "Sekarang mengunduh 4, memperkecil 7, mengirim 12 halaman".
+fn steps_words(job: &LibraryJob) -> String {
+    let steps = &job.steps;
+    let parts: Vec<String> = [
+        (steps.fetching, "mengunduh"),
+        (steps.converting, "memperkecil"),
+        (steps.sending, "mengirim"),
+    ]
+    .iter()
+    .filter(|(pages, _)| *pages > 0)
+    .map(|(pages, doing)| format!("{doing} {pages}"))
+    .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("Sekarang {} halaman", parts.join(", "))
+}
+
+/// `remaining` is how much longer it takes, once that can be told.
+pub fn job_view(
+    job: &LibraryJob,
+    expanded: bool,
+    can_retry: bool,
+    remaining: Option<Duration>,
+) -> JobView {
     let (doing, done_word) = match job.kind {
         LibraryJobKind::Backup => ("Menyimpan", "tersimpan"),
         LibraryJobKind::Optimize => ("Mengoptimalkan", "dioptimalkan"),
     };
     let running = running(job);
+    let failed_sites = job.failures.iter().filter(|f| f.site).count();
+    let failed_chapters = job.failures.len() - failed_sites;
     // Right whether or not the engine counts failed chapters as done.
     let succeeded = job
         .chapters_done
-        .min(job.chapters_total.saturating_sub(job.failures.len()));
+        .min(job.chapters_total.saturating_sub(failed_chapters));
     let title = match job.state {
         LibraryJobState::Running | LibraryJobState::Waiting(_) => format!(
             "{doing} {} dari {} chapter",
@@ -460,8 +534,10 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
     let mut amount = Vec::new();
     if running && job.pages_total > 0 {
         amount.push(format!(
-            "{} dari {} halaman",
-            job.pages_done, job.pages_total
+            "{} dari {} halaman ({}%)",
+            job.pages_done,
+            job.pages_total,
+            (progress(job) * 100.0) as u32
         ));
     }
     if job.bytes > 0 {
@@ -472,9 +548,21 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
             LibraryJobKind::Optimize => format!("hemat {size}"),
         });
     }
-    let failed = match job.failures.len() {
-        0 => String::new(),
-        n => format!("{n} chapter gagal"),
+    if job.state == LibraryJobState::Running {
+        amount.push(match remaining {
+            Some(left) => format!("sisa {}", eta::in_words(left)),
+            None => "menghitung sisa waktu…".into(),
+        });
+    }
+    let steps = match job.state {
+        LibraryJobState::Running => steps_words(job),
+        _ => String::new(),
+    };
+    let failed = match (failed_chapters, failed_sites) {
+        (0, 0) => String::new(),
+        (n, 0) => format!("{n} chapter gagal"),
+        (0, n) => format!("{n} situs gagal"),
+        (chapters, sites) => format!("{chapters} chapter dan {sites} situs gagal"),
     };
     let failures = if expanded {
         let lines: Vec<String> = job
@@ -492,6 +580,7 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
         title: title.into(),
         current: current.into(),
         waiting: waiting.into(),
+        steps: steps.into(),
         amount: amount.join(", ").into(),
         progress: progress(job),
         can_retry: can_retry && !running && !job.failures.is_empty(),
@@ -582,6 +671,15 @@ pub fn middle(text: &str, max: usize) -> String {
     let head: String = chars[..kept.div_ceil(2)].iter().collect();
     let tail: String = chars[chars.len() - kept / 2..].iter().collect();
     format!("{head}…{tail}")
+}
+
+/// The library work that signing out of this site would interrupt.
+pub fn at_work_on(library: &Library, site: SiteId) -> Option<&'static str> {
+    let on = match &library.job {
+        Some(job) if running(job) => job.sites.contains(&site),
+        _ => site == KOMIKDEX,
+    };
+    at_work(library).filter(|_| on)
 }
 
 /// The library work that leaving would interrupt, in words.

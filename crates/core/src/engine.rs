@@ -8,26 +8,48 @@ use std::sync::Arc;
 
 use crate::schedule::{Plan, Publish};
 
+pub use crate::library::auto::{
+    AutoBackup, BackupPlan, BackupTrouble, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS, MangaKey,
+    SiteBackup,
+};
 pub(crate) use queue::is_offline;
-pub use real::{Config, Delays, KeepAwake, OpenBrowser, RealEngine};
+pub use real::{Config, Delays, KeepAwake, OpenBrowser, RealEngine, SiteTokens};
 
 /// Identifies one chapter from the moment its folder is added until it is removed.
+/// In the queue every site a chapter goes to has its own.
 pub type ChapterId = u64;
+
+/// Identifies a site for as long as it is listed; never used again after that.
+pub type SiteId = u32;
+
+/// The site that is always there.
+pub const KOMIKDEX: SiteId = 0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    SignIn,
-    CancelSignIn,
-    SignOut,
+    SignIn(SiteId),
+    CancelSignIn(SiteId),
+    /// What waits for the site stays, until someone signs in again.
+    SignOut(SiteId),
+    /// Looks for our plugin at an address as typed, see [`Snapshot::adding`]. The
+    /// sign-in begins at once when it is there.
+    AddSite(String),
+    /// Forgets [`Snapshot::adding`], and the answer if there is none yet.
+    CloseAddSite,
+    /// Signs out, and drops what is not on that site yet. Not for KomikDex.
+    RemoveSite(SiteId),
     /// Folders (or files) dropped on the window or chosen in a dialog.
     AddPaths(Vec<PathBuf>),
-    /// Search titles for `chapter`; the answer arrives in [`Snapshot::search`].
-    SearchManga(String),
+    /// Whether these chapters go to a site as well. The last one stays.
+    SetSite(Vec<ChapterId>, SiteId, bool),
+    /// Search the titles of a site; the answer arrives in [`Snapshot::search`].
+    SearchManga(SiteId, String),
     /// Applies to every listed chapter, so a whole series is corrected at once.
-    SetManga(Vec<ChapterId>, MangaRef),
+    SetManga(Vec<ChapterId>, SiteId, MangaRef),
     /// The text as typed; an unusable one is kept and reported in `problems`.
     SetNumber(ChapterId, String),
     SetTitle(ChapterId, String),
+    /// Only on KomikDex, as no other site has groups.
     SetGroup(Vec<ChapterId>, i64),
     /// When these chapters appear on the website; forgets their own times.
     SetPlan(Vec<ChapterId>, Plan),
@@ -38,6 +60,8 @@ pub enum Command {
     Start(Vec<ChapterId>),
     /// Drops a draft, a waiting, failed or finished chapter. A running one is cancelled first.
     Remove(Vec<ChapterId>),
+    /// Puts back what [`Snapshot::removed`] tells of.
+    UndoRemove,
     Retry(Vec<ChapterId>),
     Pause,
     Resume,
@@ -45,12 +69,16 @@ pub enum Command {
     /// Fetches [`Snapshot::library`]; also refreshes one that is there.
     LoadLibrary,
     SetBackupFolder(PathBuf),
-    /// Manga ids. Copies what the backup folder does not have yet.
-    StartBackup(Vec<String>),
-    /// Manga ids. Replaces heavy pages on the website with smaller ones.
+    /// When backups start by themselves, and how long old versions stay.
+    SetBackupPlan(BackupPlan),
+    /// Copies what the backup folder does not have yet.
+    StartBackup(Vec<MangaKey>),
+    /// Manga ids, as below of KomikDex. Replaces heavy pages on the website with smaller ones.
     StartOptimize(Vec<String>),
     /// How later optimising converts pages; ignored while one runs.
     SetOptimizeSettings(OptimizeSettings),
+    /// Whether optimising uses the whole processor; also changes a job that runs.
+    SetAllThreads(bool),
     /// Tries settings on one heavy page of these manga ids, changing nothing.
     /// Another number shows another page.
     PreviewOptimize {
@@ -66,11 +94,11 @@ pub enum Command {
     },
     /// Stops after the current page; what is done stays done.
     StopLibraryJob,
-    /// Lists chapters of a backup that the website no longer has as drafts.
+    /// Lists chapters of a backup that their websites no longer have as drafts.
     RestoreBackup(PathBuf),
     /// Chapter id. Puts back the pages that an optimisation replaced.
     RestoreImages(String),
-    /// Leaves [`Snapshot::outdated`] and asks the server once more.
+    /// Leaves [`Site::outdated`] and asks those servers once more.
     CheckVersion,
     /// Fetches the installer of [`Snapshot::update`].
     DownloadUpdate,
@@ -79,28 +107,118 @@ pub enum Command {
     InstallUpdate,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
-    pub account: Account,
-    pub groups: Vec<GroupRef>,
-    /// Whether `groups` is what the website or the cache said, so that an empty
-    /// list means the account has no group.
-    pub groups_known: bool,
+    /// KomikDex first, then the others in the order they were added.
+    pub sites: Vec<Site>,
+    pub adding: Adding,
     pub drafts: Vec<Draft>,
-    /// In the order they are uploaded.
+    /// In the order they are uploaded; the sites of one chapter together.
     pub queue: Vec<Queued>,
+    /// What was removed a moment ago.
+    pub removed: Option<Removed>,
     pub paused: bool,
     pub search: Search,
     /// True while dropped folders are being read.
     pub scanning: bool,
     /// Something the person should know that belongs to no single chapter.
     pub notice: Option<String>,
+    /// Of all sites together. Only KomikDex can have smaller pages.
     pub library: Library,
+    /// A newer version that was published.
+    pub update: Option<Update>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            sites: vec![Site::komikdex()],
+            adding: Adding::default(),
+            drafts: Vec::new(),
+            queue: Vec::new(),
+            removed: None,
+            paused: false,
+            search: Search::default(),
+            scanning: false,
+            notice: None,
+            library: Library::default(),
+            update: None,
+        }
+    }
+}
+
+impl Snapshot {
+    pub fn site(&self, id: SiteId) -> Option<&Site> {
+        self.sites.iter().find(|site| site.id == id)
+    }
+
+    pub fn komikdex(&self) -> &Site {
+        &self.sites[0]
+    }
+}
+
+/// Somewhere chapters go, with everything that is separate from other sites.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Site {
+    pub id: SiteId,
+    /// Such as "KomikDex", or how a WordPress site calls itself.
+    pub name: String,
+    /// Such as "situs.com".
+    pub address: String,
+    /// It has no groups, and chapters are looked after elsewhere.
+    pub wordpress: bool,
+    pub account: Account,
+    pub groups: Vec<GroupRef>,
+    /// Whether `groups` is what the website or the cache said, so that an empty
+    /// list means the account has no group.
+    pub groups_known: bool,
+    /// The connection is lost; it is tried again without being asked.
+    pub offline: bool,
     /// The server no longer accepts this version: nothing is sent to it, and
     /// what was running waits.
     pub outdated: Option<Outdated>,
-    /// A newer version that was published.
-    pub update: Option<Update>,
+}
+
+impl Site {
+    /// Before anything is known about it.
+    pub fn komikdex() -> Self {
+        Self {
+            id: KOMIKDEX,
+            name: "KomikDex".into(),
+            address: "komikdex.net".into(),
+            wordpress: false,
+            account: Account::Loading,
+            groups: Vec::new(),
+            groups_known: false,
+            offline: false,
+            outdated: None,
+        }
+    }
+
+    pub fn signed_in(&self) -> bool {
+        matches!(self.account, Account::SignedIn { .. })
+    }
+}
+
+/// The latest [`Command::AddSite`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Adding {
+    /// As typed.
+    pub address: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// It is in [`Snapshot::sites`] now.
+    pub added: Option<SiteId>,
+}
+
+/// Can still be put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub chapters: usize,
+    /// Of the first one, such as "Judul Manga chapter 12".
+    pub name: String,
+    /// Only this site of a chapter that still goes to others.
+    pub site: Option<SiteId>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -167,6 +285,7 @@ pub struct GroupRef {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Search {
+    pub site: SiteId,
     pub query: String,
     pub busy: bool,
     pub results: Vec<MangaRef>,
@@ -180,11 +299,11 @@ pub struct Draft {
     pub folder: PathBuf,
     /// The series name read from the folders, also when no title matched.
     pub guessed_series: String,
-    pub manga: MangaMatch,
+    /// The sites it goes to, in the order of [`Snapshot::sites`]; never empty.
+    pub targets: Vec<DraftTarget>,
     /// As typed or guessed, e.g. "12.5"; empty when nothing was found.
     pub number: String,
     pub title: String,
-    pub group: Option<i64>,
     pub pages: usize,
     pub bytes: u64,
     /// The same for the whole series.
@@ -194,10 +313,27 @@ pub struct Draft {
     pub publish: Option<Publish>,
     /// The time was chosen for this chapter alone.
     pub own_time: bool,
-    /// Must be fixed before the chapter can start.
+    /// Must be fixed before the chapter can start, on any of its sites.
     pub problems: Vec<Problem>,
     /// Worth a look, such as skipped files.
     pub warnings: Vec<String>,
+}
+
+impl Draft {
+    pub fn target(&self, site: SiteId) -> Option<&DraftTarget> {
+        self.targets.iter().find(|target| target.site == site)
+    }
+}
+
+/// One site a draft goes to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftTarget {
+    pub site: SiteId,
+    pub manga: MangaMatch,
+    pub group: Option<i64>,
+    /// Those of this site alone. [`Problem::AlreadyExists`] is no problem of the
+    /// draft while another site lacks the chapter: this one is then left out.
+    pub problems: Vec<Problem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,6 +347,8 @@ pub enum MangaMatch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Problem {
+    /// Nobody is signed in there.
+    SignedOut,
     NoManga,
     NoNumber,
     BadNumber,
@@ -230,10 +368,14 @@ pub enum Problem {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Queued {
     pub id: ChapterId,
+    /// The same for one chapter on every site.
+    pub chapter: ChapterId,
+    pub site: SiteId,
     pub folder: PathBuf,
     pub manga: MangaRef,
     pub number: String,
     pub title: String,
+    /// Empty where there are no groups.
     pub group: String,
     pub pages: usize,
     pub state: QueuedState,
@@ -275,11 +417,13 @@ pub struct Library {
     pub loaded: bool,
     pub busy: bool,
     pub error: Option<String>,
-    /// By title.
+    /// Those of one site together, by title.
     pub mangas: Vec<LibraryManga>,
     /// Whether this account may replace pages.
     pub can_optimize: bool,
     pub settings: OptimizeSettings,
+    /// Optimising uses every thread of the processor instead of leaving some.
+    pub all_threads: bool,
     pub preview: Preview,
     pub estimate: Estimate,
     pub backup_folder: Option<PathBuf>,
@@ -287,6 +431,8 @@ pub struct Library {
     pub job: Option<LibraryJob>,
     /// Chapters optimised from this computer, newest first.
     pub optimized: Vec<OptimizedChapter>,
+    /// Backups that start by themselves.
+    pub auto: AutoBackup,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -357,7 +503,7 @@ pub struct Estimate {
     pub likeness: Vec<u16>,
 }
 
-/// The same part of a page before and after, in the old page's pixels.
+/// A page before and after, both in the old page's pixels.
 #[derive(Debug, PartialEq)]
 pub struct Sample {
     /// Such as "Judul Manga chapter 12, halaman 3".
@@ -369,6 +515,8 @@ pub struct Sample {
     pub replaces: bool,
     /// Files the page becomes; more than one when it is a long strip.
     pub slices: usize,
+    /// The place in the crop that shows most, to look at first.
+    pub middle: (u32, u32),
 }
 
 #[derive(Debug, PartialEq)]
@@ -379,12 +527,13 @@ pub struct SampleSide {
     pub height: u32,
     pub crop_width: u32,
     pub crop_height: u32,
-    /// RGB, row by row.
+    /// RGB, row by row: the whole width, and all of a page that is not very long.
     pub crop: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryManga {
+    pub site: SiteId,
     pub id: String,
     pub title: String,
     pub chapters: usize,
@@ -393,6 +542,15 @@ pub struct LibraryManga {
     pub backed_up: usize,
     /// Pages that may shrink, without those already found not worth it.
     pub heavy_pages: usize,
+}
+
+impl LibraryManga {
+    pub fn key(&self) -> MangaKey {
+        MangaKey {
+            site: self.site,
+            id: self.id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,6 +562,7 @@ pub enum LibraryJobKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryJob {
     pub kind: LibraryJobKind,
+    pub sites: Vec<SiteId>,
     pub state: LibraryJobState,
     pub chapters_done: usize,
     pub chapters_total: usize,
@@ -414,7 +573,18 @@ pub struct LibraryJob {
     pub pages_total: usize,
     /// Backup: bytes copied. Optimise: bytes saved.
     pub bytes: u64,
+    pub steps: JobSteps,
     pub failures: Vec<LibraryFailure>,
+}
+
+/// Optimise: how many pages are at each step right now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobSteps {
+    pub fetching: usize,
+    pub converting: usize,
+    /// Converted but not on the website yet, those being sent among them.
+    pub ready: usize,
+    pub sending: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -428,6 +598,8 @@ pub enum LibraryJobState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryFailure {
+    /// A whole site was left, and `chapter` is its name.
+    pub site: bool,
     pub chapter: String,
     pub message: String,
 }
@@ -454,13 +626,16 @@ pub trait Engine: Send + Sync {
 }
 
 mod actor;
+mod auto;
 mod db;
 mod library;
 mod model;
 mod names;
 mod publish;
 mod queue;
-mod real;
+pub(crate) mod real;
+mod removed;
 mod scan;
+pub(crate) mod sites;
 mod timing;
 mod updates;

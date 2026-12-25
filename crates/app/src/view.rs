@@ -6,15 +6,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use komikdex_core::engine::{
-    Account, ChapterId, Draft, MangaMatch, MangaRef, Outdated, Problem, Queued, QueuedState,
-    Search, Snapshot, Update, UpdateState,
+    Account, ChapterId, Draft, DraftTarget, KOMIKDEX, MangaMatch, MangaRef, Outdated, Problem,
+    Queued, QueuedState, Search, Site, SiteId, Snapshot, Update, UpdateState,
 };
 
 use komikdex_core::schedule::{Plan, Publish};
 
 use crate::eta;
 use crate::when::{self, Clock};
-use crate::{DraftItem, MangaState, QueueItem, Tone};
+use crate::{DraftItem, MangaState, QueueItem, SiteItem, Tone};
 
 /// What the window knows and the engine does not.
 #[derive(Default)]
@@ -37,7 +37,7 @@ pub struct DraftList {
     /// A chapter waits for a group and the account is in none.
     pub no_group: bool,
     pub check: usize,
-    /// The chapters behind each group header row, by its key.
+    /// The chapters behind each header row and the site rows below it, by its key.
     pub groups: HashMap<String, Vec<ChapterId>>,
     /// Row to jump to for the first chapter that needs a look, and the row's key.
     pub first_problem: Option<(usize, String)>,
@@ -58,51 +58,125 @@ pub fn series_name(draft: &Draft) -> &str {
     }
 }
 
-/// Series name and, once one is chosen, the manga.
-type GroupKey = (String, Option<String>);
+/// Below the header of a series, when there are several sites.
+fn site_key(header: &str, site: SiteId) -> String {
+    format!("{header}\u{2}{site}")
+}
+
+/// The site a row of the drafts is about; a header without rows for the sites is
+/// about the only one.
+pub fn site_of_key(key: &str) -> SiteId {
+    let site = key.rsplit_once('\u{2}');
+    site.and_then(|(_, id)| id.parse().ok()).unwrap_or(KOMIKDEX)
+}
+
+/// Series name and, once one is chosen, the manga on every site.
+type GroupKey = (String, Vec<(SiteId, Option<String>)>);
 
 fn group_of(draft: &Draft) -> GroupKey {
-    let manga = match &draft.manga {
+    let manga = |to: &DraftTarget| match &to.manga {
         MangaMatch::Found(manga) => Some(manga.id.clone()),
         _ => None,
     };
-    (series_name(draft).to_string(), manga)
+    let mangas = draft.targets.iter().map(|to| (to.site, manga(to)));
+    (series_name(draft).to_string(), mangas.collect())
+}
+
+/// Left out, as another site still lacks the chapter.
+fn is_skipped(draft: &Draft, to: &DraftTarget) -> bool {
+    let there = |to: &DraftTarget| to.problems.contains(&Problem::AlreadyExists);
+    there(to) && !draft.targets.iter().all(there)
+}
+
+/// The sites a draft has this problem on, and whether that is all it goes to.
+fn sites_with(draft: &Draft, problem: Problem) -> (Vec<&DraftTarget>, bool) {
+    let mut going = draft.targets.iter().filter(|to| !is_skipped(draft, to));
+    let all = going.clone().all(|to| to.problems.contains(&problem));
+    let with = |to: &&DraftTarget| to.problems.contains(&problem);
+    (going.by_ref().filter(with).collect(), all)
+}
+
+/// No manga is chosen, but only because the search still runs.
+fn still_searching(draft: &Draft) -> bool {
+    let (without, _) = sites_with(draft, Problem::NoManga);
+    let searching = |to: &&DraftTarget| to.manga == MangaMatch::Searching;
+    !without.is_empty() && without.iter().all(searching)
+}
+
+fn site_name(snapshot: &Snapshot, id: SiteId) -> &str {
+    snapshot.site(id).map_or("situs", |site| &site.name)
+}
+
+fn joined(names: &[&str]) -> String {
+    names.join(" dan ")
 }
 
 /// The words for what blocks a chapter; empty when nothing does.
-fn problem_words(draft: &Draft, groupless: bool) -> String {
-    let searching = draft.manga == MangaMatch::Searching;
-    let words: Vec<&str> = draft
+fn problem_words(snapshot: &Snapshot, draft: &Draft, groupless: bool) -> String {
+    let searching = still_searching(draft);
+    let words: Vec<String> = draft
         .problems
         .iter()
-        .map(|problem| match problem {
-            Problem::NoManga if searching => "Judul manga masih dicari",
-            Problem::NoManga => "Manga belum dipilih",
-            Problem::NoNumber => "Nomor chapter belum diisi",
-            Problem::BadNumber => "Nomor chapter harus angka, misalnya 12 atau 12.5",
-            Problem::NoGroup if groupless => "Akunmu belum tergabung di grup mana pun",
-            Problem::NoGroup => "Grup belum dipilih",
-            Problem::NoPages => "Tidak ada gambar di folder ini",
-            Problem::Unreadable => "Folder tidak bisa dibaca",
-            Problem::AlreadyExists => "Chapter ini sudah ada di situs",
-            Problem::Repeated => "Nomor ini dobel dengan chapter lain",
-            Problem::TimePassed => "Waktu terbitnya sudah lewat",
-            Problem::TimeTooFar => "Waktu terbitnya lebih dari 90 hari lagi",
+        .map(|&problem| {
+            let (with, all) = sites_with(draft, problem);
+            let names: Vec<&str> = with.iter().map(|to| site_name(snapshot, to.site)).collect();
+            // Named only where it is not clear by itself.
+            let at = match all {
+                true => String::new(),
+                false => format!(" di {}", joined(&names)),
+            };
+            match problem {
+                Problem::SignedOut => format!("Kamu belum masuk ke {}", joined(&names)),
+                Problem::NoManga if searching => "Judul manga masih dicari".into(),
+                Problem::NoManga => format!("Manga{at} belum dipilih"),
+                Problem::NoNumber => "Nomor chapter belum diisi".into(),
+                Problem::BadNumber => "Nomor chapter harus angka, misalnya 12 atau 12.5".into(),
+                Problem::NoGroup if groupless => "Akunmu belum tergabung di grup mana pun".into(),
+                Problem::NoGroup => "Grup belum dipilih".into(),
+                Problem::NoPages => "Tidak ada gambar di folder ini".into(),
+                Problem::Unreadable => "Folder tidak bisa dibaca".into(),
+                Problem::AlreadyExists if with.len() > 1 => {
+                    format!("Chapter ini sudah ada di {}", joined(&names))
+                }
+                Problem::AlreadyExists => "Chapter ini sudah ada di situs".into(),
+                Problem::Repeated => "Nomor ini dobel dengan chapter lain".into(),
+                Problem::TimePassed => "Waktu terbitnya sudah lewat".into(),
+                Problem::TimeTooFar => "Waktu terbitnya lebih dari 90 hari lagi".into(),
+            }
         })
         .collect();
     words.join(". ")
 }
 
+/// Worth knowing, but nothing to do about it.
+fn warning_words(snapshot: &Snapshot, draft: &Draft) -> String {
+    let mut words = draft.warnings.clone();
+    let name = |to: &DraftTarget| site_name(snapshot, to.site);
+    let (there, going): (Vec<&DraftTarget>, Vec<&DraftTarget>) =
+        draft.targets.iter().partition(|to| is_skipped(draft, to));
+    if !there.is_empty() {
+        let there: Vec<&str> = there.into_iter().map(name).collect();
+        let going: Vec<&str> = going.into_iter().map(name).collect();
+        words.insert(
+            0,
+            format!(
+                "Sudah ada di {}, jadi hanya diunggah ke {}",
+                joined(&there),
+                joined(&going)
+            ),
+        );
+    }
+    words.join(". ")
+}
+
 /// Something the person has to act on, not just wait for.
 fn needs_a_look(draft: &Draft) -> bool {
-    draft
-        .problems
-        .iter()
-        .any(|&problem| problem != Problem::NoManga || draft.manga != MangaMatch::Searching)
+    let mut problems = draft.problems.iter();
+    problems.any(|&problem| problem != Problem::NoManga || !still_searching(draft))
 }
 
 fn can_start(draft: &Draft) -> bool {
-    draft.problems.is_empty() && matches!(draft.manga, MangaMatch::Found(_))
+    draft.problems.is_empty()
 }
 
 pub(crate) fn number_value(number: &str) -> f64 {
@@ -155,9 +229,9 @@ fn ordered<'a>(drafts: &'a [Draft], memory: &mut Memory) -> Vec<&'a Draft> {
 pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
     let mut result = DraftList::default();
     let list = ordered(&snapshot.drafts, memory);
-    let groupless = matches!(snapshot.account, Account::SignedIn { .. })
-        && snapshot.groups_known
-        && snapshot.groups.is_empty();
+    let komikdex = snapshot.komikdex();
+    let groupless = komikdex.signed_in() && komikdex.groups_known && komikdex.groups.is_empty();
+    let many = snapshot.sites.len() > 1;
     result.no_group = groupless
         && snapshot
             .drafts
@@ -182,28 +256,37 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
     }
 
     let mut problem_row = None;
-    for ((series, manga_id), members) in groups {
-        let header_key = format!("h{series}\u{1}{}", manga_id.unwrap_or_default());
-        let (state, title) = match &members[0].manga {
-            // The series name already says it.
-            MangaMatch::Found(manga)
-                if manga.title.trim().to_lowercase() == series.to_lowercase() =>
-            {
-                (MangaState::Found, String::new())
-            }
-            MangaMatch::Found(manga) => (MangaState::Found, manga.title.clone()),
-            _ if members.iter().any(|d| d.manga == MangaMatch::Searching) => {
-                (MangaState::Searching, String::new())
-            }
-            _ => (MangaState::Choose, String::new()),
+    let mut named = HashSet::new();
+    for ((series, mangas), members) in groups {
+        // Stays the same while choosing, so that its rows do too.
+        let header_key = match named.insert(series.clone()) {
+            true => format!("h{series}\u{1}"),
+            false => format!("h{series}\u{1}{mangas:?}"),
+        };
+        let (state, title) = match many {
+            true => Default::default(),
+            false => manga_of(&members, KOMIKDEX),
+        };
+        // The series name already says it.
+        let title = match title.trim().to_lowercase() == series.to_lowercase() {
+            true => String::new(),
+            false => title,
         };
         let header_row = result.rows.len();
-        let (group, group_unset) = series_group(snapshot, &members);
+        let (group, group_unset) = series_group(komikdex, &members);
+        let tickable = members.iter().filter(|d| can_start(d));
+        let ticked = |d: &&&Draft| !memory.unticked.contains(&d.id);
+        let can_tick = tickable.clone().next().is_some();
         result.rows.push(DraftItem {
+            several: members.len() > 1,
+            can_tick,
+            ticked: can_tick && tickable.clone().all(|d| ticked(&d)),
             group: group.into(),
             group_unset,
             key: header_key.as_str().into(),
             header: true,
+            many,
+            grouped: !many && komikdex.groups.len() > 1,
             series: series.into(),
             count: format!("{} chapter", members.len()).into(),
             manga: title.into(),
@@ -220,6 +303,11 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
         result
             .groups
             .insert(header_key.clone(), members.iter().map(|d| d.id).collect());
+        if many {
+            let rows = snapshot.sites.iter();
+            let rows = rows.map(|site| site_row(site, &header_key, &members));
+            result.rows.extend(rows);
+        }
 
         for draft in members {
             let ticked = !memory.unticked.contains(&draft.id);
@@ -229,12 +317,24 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
             if needs_a_look(draft) {
                 result.check += 1;
                 if problem_row.is_none() {
-                    // A missing manga is fixed on the group header.
-                    let only_manga = draft.problems == [Problem::NoManga];
-                    problem_row = Some(if only_manga {
-                        (header_row, header_key.clone())
-                    } else {
+                    // These are fixed above the chapters.
+                    let above = |p| matches!(p, &Problem::NoManga | &Problem::SignedOut);
+                    let place = |site: &Site| {
+                        let to = draft.target(site.id)?;
+                        to.problems.iter().find(|p| above(p))
+                    };
+                    problem_row = Some(if !draft.problems.iter().all(above) {
                         (result.rows.len(), chapter_key(draft.id))
+                    } else if let Some(at) = snapshot
+                        .sites
+                        .iter()
+                        .position(|s| place(s).is_some())
+                        .filter(|_| many)
+                    {
+                        let key = site_key(&header_key, snapshot.sites[at].id);
+                        (header_row + 1 + at, key)
+                    } else {
+                        (header_row, header_key.clone())
                     });
                 }
             }
@@ -247,7 +347,7 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                 can_tick: can_start(draft),
                 folder: folder_name(&draft.folder).into(),
                 meta: format!("{} hlm, {}", draft.pages, size_words(draft.bytes)).into(),
-                problem: problem_words(draft, groupless).into(),
+                problem: problem_words(snapshot, draft, groupless).into(),
                 bad_number: draft.problems.iter().any(|p| {
                     matches!(
                         p,
@@ -257,7 +357,7 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                             | Problem::AlreadyExists
                     )
                 }),
-                warning: draft.warnings.join(". ").into(),
+                warning: warning_words(snapshot, draft).into(),
                 time: match draft.publish {
                     Some(Publish::At(at)) => when::words(at, memory.clock.zone),
                     _ => "Atur waktu".into(),
@@ -277,20 +377,100 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
     result
 }
 
+/// The manga of a series on one site, and its title.
+fn manga_of(members: &[&Draft], site: SiteId) -> (MangaState, String) {
+    let mut mangas = members.iter().filter_map(|d| Some(&d.target(site)?.manga));
+    match mangas.clone().next() {
+        Some(MangaMatch::Found(manga)) => (MangaState::Found, manga.title.clone()),
+        _ if mangas.any(|manga| *manga == MangaMatch::Searching) => {
+            (MangaState::Searching, String::new())
+        }
+        _ => (MangaState::Choose, String::new()),
+    }
+}
+
+/// Whether a series goes to a site, and what it is called there.
+fn site_row(site: &Site, header_key: &str, members: &[&Draft]) -> DraftItem {
+    let chosen = members[0].target(site.id).is_some();
+    let (manga_state, title) = match chosen {
+        true => manga_of(members, site.id),
+        false => Default::default(),
+    };
+    let (group, group_unset) = series_group(site, members);
+    DraftItem {
+        key: site_key(header_key, site.id).into(),
+        site: true,
+        series: site.name.as_str().into(),
+        ticked: chosen,
+        // The last one stays.
+        can_tick: !chosen || members[0].targets.len() > 1,
+        signed_out: is_signed_out(site),
+        manga: title.into(),
+        manga_state,
+        grouped: chosen && !site.wordpress && site.groups.len() > 1,
+        group: group.into(),
+        group_unset,
+        ..Default::default()
+    }
+}
+
 /// What the header says about the group, and whether it still needs choosing.
-fn series_group(snapshot: &Snapshot, members: &[&Draft]) -> (String, bool) {
-    let mut groups = members.iter().map(|d| d.group);
+fn series_group(site: &Site, members: &[&Draft]) -> (String, bool) {
+    let mut groups = members
+        .iter()
+        .filter_map(|d| Some(d.target(site.id)?.group));
+    let unset = groups.clone().any(|group| group.is_none());
     let first = groups.next().flatten();
     let same = groups.all(|group| group == first);
-    let unset = members.iter().any(|d| d.group.is_none());
     let name = if same {
         first
-            .and_then(|id| snapshot.groups.iter().find(|g| g.id == id))
+            .and_then(|id| site.groups.iter().find(|g| g.id == id))
             .map_or("Pilih grup", |g| g.name.as_str())
     } else {
         "Beragam"
     };
     (name.to_string(), unset)
+}
+
+/// Loading is not signed out yet.
+pub fn is_signed_out(site: &Site) -> bool {
+    matches!(
+        site.account,
+        Account::SignedOut { .. } | Account::SigningIn { .. }
+    )
+}
+
+/// Whether the site takes chapters now.
+fn sends(snapshot: &Snapshot, id: SiteId) -> bool {
+    // With a single site the whole queue is paused while it is offline.
+    let alone = snapshot.sites.len() == 1;
+    snapshot
+        .site(id)
+        .is_some_and(|s| !is_signed_out(s) && s.outdated.is_none() && (alone || !s.offline))
+}
+
+fn is_finished(chapter: &Queued) -> bool {
+    matches!(
+        chapter.state,
+        QueuedState::Done | QueuedState::Failed { .. }
+    )
+}
+
+/// What is being uploaded or will be without anyone doing something.
+pub fn moving(snapshot: &Snapshot) -> impl Iterator<Item = &Queued> {
+    let moves = |c: &&Queued| {
+        !is_finished(c) && (c.state != QueuedState::Waiting || sends(snapshot, c.site))
+    };
+    snapshot.queue.iter().filter(moves)
+}
+
+/// There is something the pause button can stop, or start again.
+pub fn can_pause(snapshot: &Snapshot) -> bool {
+    let ready = |c: &Queued| {
+        let site = snapshot.site(c.site);
+        site.is_some_and(|site| !is_signed_out(site) && site.outdated.is_none())
+    };
+    snapshot.queue.iter().any(|c| !is_finished(c) && ready(c))
 }
 
 fn fraction(done: usize, total: usize) -> f32 {
@@ -390,32 +570,91 @@ fn unpublished(chapter: &Queued, now: i64) -> bool {
         }
 }
 
-/// Unfinished chapters in upload order, then the finished ones.
+/// The sites of every chapter together, in upload order.
+fn by_chapter(queue: &[Queued]) -> Vec<&[Queued]> {
+    queue.chunk_by(|a, b| a.chapter == b.chapter).collect()
+}
+
+/// What a chapter that waits is waiting for.
+fn waiting_words(snapshot: &Snapshot, id: SiteId) -> &'static str {
+    let site = snapshot.site(id);
+    let is = |of: fn(&Site) -> bool| site.is_some_and(of);
+    if is(|site| site.outdated.is_some()) {
+        "Menunggu pembaruan"
+    } else if is(is_signed_out) {
+        "Belum masuk"
+    } else if is(|site| site.offline) && snapshot.sites.len() > 1 {
+        "Menunggu koneksi"
+    } else if snapshot.paused {
+        "Dijeda"
+    } else {
+        "Menunggu giliran"
+    }
+}
+
+/// Unfinished chapters in upload order, then the finished ones. One that goes to
+/// several sites has a row for itself and one for each of them.
 pub fn queue(snapshot: &Snapshot, memory: &Memory) -> Vec<QueueItem> {
-    let (done, unfinished): (Vec<&Queued>, Vec<&Queued>) = snapshot
-        .queue
-        .iter()
-        .partition(|chapter| chapter.state == QueuedState::Done);
-    unfinished
-        .into_iter()
-        .chain(done)
-        .map(|chapter| {
-            let mut item = queue_item(
-                chapter,
-                snapshot.paused,
-                memory.expanded.contains(&chapter.id),
-                memory.clock,
-            );
-            if snapshot.outdated.is_some() && chapter.state == QueuedState::Waiting {
-                item.state = "Menunggu pembaruan".into();
+    let is_done = |items: &&[Queued]| items.iter().all(|c| c.state == QueuedState::Done);
+    let (done, unfinished): (Vec<&[Queued]>, Vec<&[Queued]>) =
+        by_chapter(&snapshot.queue).into_iter().partition(is_done);
+    let many = snapshot.sites.len() > 1;
+    let mut rows = Vec::new();
+    for items in unfinished.into_iter().chain(done) {
+        let together = items.len() > 1;
+        for (nth, chapter) in items.iter().enumerate() {
+            let expanded = memory.expanded.contains(&chapter.id);
+            let mut item = queue_item(chapter, snapshot.paused, expanded, memory.clock);
+            if chapter.state == QueuedState::Waiting {
+                item.state = waiting_words(snapshot, chapter.site).into();
+                item.signed_out = snapshot.site(chapter.site).is_some_and(is_signed_out);
             }
-            item
-        })
-        .collect()
+            // The other sites have no page for it that is known here.
+            item.on_site &= chapter.site == KOMIKDEX;
+            item.can_retry &= snapshot
+                .site(chapter.site)
+                .is_some_and(|site| site.outdated.is_none());
+            let name = site_name(snapshot, chapter.site);
+            if together && nth == 0 {
+                rows.push(QueueItem {
+                    key: format!("g{}", chapter.chapter).into(),
+                    heading: item.heading.clone(),
+                    sub: item.sub.clone(),
+                    head: true,
+                    ..Default::default()
+                });
+            }
+            if together {
+                item.part = true;
+                item.site = name.into();
+                item.heading = format!("{} di {name}", item.heading).into();
+            } else if many {
+                item.sub = format!("{name}, {}", item.sub).into();
+            }
+            item.last = nth + 1 == items.len();
+            rows.push(item);
+        }
+    }
+    rows
+}
+
+/// The items behind a row of the queue.
+pub fn queued_behind(snapshot: &Snapshot, key: &str) -> Vec<ChapterId> {
+    match key
+        .strip_prefix('g')
+        .and_then(|id| id.parse::<ChapterId>().ok())
+    {
+        Some(chapter) => {
+            let items = snapshot.queue.iter();
+            let items = items.filter(|c: &&Queued| c.chapter == chapter);
+            items.map(|c| c.id).collect()
+        }
+        None => parse_chapter_key(key).into_iter().collect(),
+    }
 }
 
 /// Pages done and pages left, counting preparing and sending separately.
-pub fn work(queue: &[Queued]) -> (u64, u64) {
+pub fn work<'a>(queue: impl IntoIterator<Item = &'a Queued>) -> (u64, u64) {
     let (mut done, mut left) = (0, 0);
     for chapter in queue {
         let total = 2 * chapter.pages as u64;
@@ -433,17 +672,54 @@ pub fn work(queue: &[Queued]) -> (u64, u64) {
     (done, left)
 }
 
+/// How many chapters there are, and what became of them on all their sites.
+#[derive(Default)]
+struct Tally {
+    done: usize,
+    unfinished: usize,
+    /// Failed somewhere, and maybe unfinished elsewhere.
+    failed: usize,
+}
+
+fn tally(queue: &[Queued]) -> Tally {
+    let mut tally = Tally::default();
+    for items in by_chapter(queue) {
+        let failed = |c: &Queued| matches!(c.state, QueuedState::Failed { .. });
+        let any_failed = items.iter().any(failed);
+        tally.failed += usize::from(any_failed);
+        if items.iter().any(|c| !is_finished(c)) {
+            tally.unfinished += 1;
+        } else if !any_failed {
+            tally.done += 1;
+        }
+    }
+    tally
+}
+
+/// Chapters that failed on some site.
+pub fn failed(snapshot: &Snapshot) -> usize {
+    tally(&snapshot.queue).failed
+}
+
+pub fn any_unfinished(snapshot: &Snapshot) -> bool {
+    snapshot.queue.iter().any(|c| !is_finished(c))
+}
+
+/// Chapters wait for someone to sign in or to update the app.
+pub fn needs_person(snapshot: &Snapshot) -> bool {
+    let waits = |site: &Site| is_signed_out(site) || site.outdated.is_some();
+    let mut left = snapshot.queue.iter().filter(|c| !is_finished(c));
+    left.any(|c| snapshot.site(c.site).is_some_and(waits))
+}
+
 /// The one line above the queue.
-pub fn overall(queue: &[Queued], paused: bool, remaining: Option<Duration>, now: i64) -> String {
-    let failed = queue
-        .iter()
-        .filter(|c| matches!(c.state, QueuedState::Failed { .. }))
-        .count();
-    let done = queue
-        .iter()
-        .filter(|c| c.state == QueuedState::Done)
-        .count();
-    let unfinished = queue.len() - failed - done;
+pub fn overall(snapshot: &Snapshot, remaining: Option<Duration>, now: i64) -> String {
+    let queue = &snapshot.queue;
+    let Tally {
+        done,
+        unfinished,
+        failed,
+    } = tally(queue);
     let mut parts = Vec::new();
     if unfinished == 0 {
         if failed == 0 && done > 0 {
@@ -454,13 +730,18 @@ pub fn overall(queue: &[Queued], paused: bool, remaining: Option<Duration>, now:
             };
             parts.push(words.to_string());
         }
-    } else if paused {
+    } else if moving(snapshot).next().is_none() {
+        parts.push(format!(
+            "{}, {unfinished} chapter belum diunggah",
+            obstacle(snapshot)
+        ));
+    } else if snapshot.paused {
         parts.push(format!("Dijeda, {unfinished} chapter belum diunggah"));
     } else {
         parts.push(format!(
             "Mengunggah {} dari {}",
             done + 1,
-            queue.len() - failed
+            done + unfinished
         ));
         if let Some(left) = remaining {
             parts.push(format!("sisa {}", eta::in_words(left)));
@@ -472,27 +753,22 @@ pub fn overall(queue: &[Queued], paused: bool, remaining: Option<Duration>, now:
     parts.join(", ")
 }
 
-/// The line above the queue while the app has to be updated first.
-pub fn held(queue: &[Queued]) -> String {
-    let count = |failed: bool| {
-        let of = |c: &&Queued| match c.state {
-            QueuedState::Failed { .. } => failed,
-            QueuedState::Done => false,
-            _ => !failed,
-        };
-        queue.iter().filter(of).count()
+/// Why nothing can be uploaded on any site that still needs something.
+fn obstacle(snapshot: &Snapshot) -> String {
+    let needed = |site: &&Site| {
+        let mut queue = snapshot.queue.iter();
+        queue.any(|c| c.site == site.id && !is_finished(c))
     };
-    let mut parts = Vec::new();
-    if count(false) > 0 {
-        parts.push(format!(
-            "Menunggu pembaruan, {} chapter belum diunggah",
-            count(false)
-        ));
+    let sites: Vec<&Site> = snapshot.sites.iter().filter(needed).collect();
+    let signed_out = sites.iter().filter(|site| is_signed_out(site));
+    let signed_out: Vec<&str> = signed_out.map(|site| site.name.as_str()).collect();
+    if sites.iter().any(|site| site.outdated.is_some()) {
+        "Menunggu pembaruan".into()
+    } else if !signed_out.is_empty() {
+        format!("Masuk dulu ke {}", joined(&signed_out))
+    } else {
+        "Menunggu koneksi".into()
     }
-    if count(true) > 0 {
-        parts.push(format!("{} chapter gagal", count(true)));
-    }
-    parts.join(", ")
 }
 
 /// What the banner says under its title.
@@ -561,21 +837,79 @@ pub fn update(update: &Update, after: bool) -> UpdateView {
 
 /// Whether closing the window now would interrupt something.
 pub fn running(snapshot: &Snapshot) -> bool {
-    snapshot.queue.iter().any(|chapter| match chapter.state {
-        QueuedState::Processing { .. } | QueuedState::Uploading { .. } | QueuedState::Finishing => {
-            true
-        }
-        QueuedState::Waiting => !snapshot.paused && snapshot.outdated.is_none(),
-        QueuedState::Done | QueuedState::Failed { .. } => false,
-    })
+    moving(snapshot).any(|c| c.state != QueuedState::Waiting || !snapshot.paused)
 }
 
-pub fn uploads_left(snapshot: &Snapshot) -> usize {
-    snapshot
-        .queue
-        .iter()
-        .filter(|c| c.state != QueuedState::Done)
-        .count()
+/// Unfinished chapters of one site.
+pub fn uploads_left(snapshot: &Snapshot, site: SiteId) -> usize {
+    let left = |c: &&Queued| c.site == site && c.state != QueuedState::Done;
+    snapshot.queue.iter().filter(left).count()
+}
+
+/// Says where a session ended while other sites go on, as nothing else would.
+/// Whether signing in helps comes along.
+pub fn notice(snapshot: &Snapshot) -> Option<(String, bool)> {
+    let ended = |site: &Site| match &site.account {
+        Account::SignedOut { reason } => {
+            let reason = reason.as_ref()?;
+            Some((format!("{}: {reason}", site.name), true))
+        }
+        _ => None,
+    };
+    let own = snapshot.notice.clone().map(|notice| (notice, false));
+    own.or_else(|| snapshot.sites.iter().find_map(ended))
+}
+
+/// What was just removed; empty when there is nothing to put back.
+pub fn removed(snapshot: &Snapshot) -> String {
+    match &snapshot.removed {
+        None => String::new(),
+        Some(removed) if removed.chapters > 1 => format!("{} chapter dibuang", removed.chapters),
+        Some(removed) => match removed.site {
+            Some(site) => format!(
+                "Dilewati di {}: {}",
+                site_name(snapshot, site),
+                removed.name
+            ),
+            None => format!("Dibuang: {}", removed.name),
+        },
+    }
+}
+
+/// The line for one site in the list of sites.
+pub fn site_item(site: &Site) -> SiteItem {
+    let mut item = SiteItem {
+        key: site.id.to_string().into(),
+        name: site.name.as_str().into(),
+        address: site.address.as_str().into(),
+        removable: site.id != KOMIKDEX,
+        ..Default::default()
+    };
+    match &site.account {
+        Account::Loading => item.note = "Memeriksa akun kamu…".into(),
+        Account::SignedOut { reason } => {
+            item.can_sign_in = site.outdated.is_none();
+            item.warning = reason.is_some();
+            item.note = reason.as_deref().unwrap_or("Belum masuk").into();
+        }
+        Account::SigningIn { code, url } => {
+            item.signing_in = true;
+            item.code = code.into();
+            item.url = url.into();
+        }
+        Account::SignedIn { name } => {
+            item.signed_in = true;
+            item.note = format!("Masuk sebagai {name}").into();
+        }
+    }
+    if site.outdated.is_some() {
+        item.warning = true;
+        item.note = "Menunggu aplikasi diperbarui".into();
+    } else if site.offline {
+        item.warning = true;
+        item.note = "Belum bisa terhubung, dicoba lagi otomatis".into();
+    }
+    item
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -588,7 +922,7 @@ pub struct SearchView {
 }
 
 /// `typed` is what the search field holds now; the engine may still be behind.
-pub fn search(search: &Search, typed: &str, suggestions: &[MangaRef]) -> SearchView {
+pub fn search(search: &Search, site: SiteId, typed: &str, suggestions: &[MangaRef]) -> SearchView {
     let typed = typed.trim();
     let mut view = SearchView::default();
     if typed.is_empty() {
@@ -598,7 +932,7 @@ pub fn search(search: &Search, typed: &str, suggestions: &[MangaRef]) -> SearchV
             view.caption = "Mungkin maksud kamu:";
             view.results = suggestions.to_vec();
         }
-    } else if search.query != typed || search.busy {
+    } else if search.site != site || search.query != typed || search.busy {
         view.status = "Mencari…".into();
     } else if let Some(error) = &search.error {
         view.status = error.clone();

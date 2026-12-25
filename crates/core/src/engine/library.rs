@@ -5,54 +5,80 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{LibraryData, Restored};
 use crate::engine::actor::{Actor, Msg as ActorMsg};
+use crate::engine::auto::Auto;
 use crate::engine::scan::{self, Scanned};
+use crate::engine::sites::KOMIKDEX_NAME;
 use crate::engine::{
-    Estimate, Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
-    OptimizeSettings, OptimizedChapter, Preview,
+    Estimate, JobSteps, KOMIKDEX, Library, LibraryFailure, LibraryJob, LibraryJobKind,
+    LibraryJobState, LibraryManga, MangaKey, OptimizeSettings, OptimizedChapter, Preview, SiteId,
 };
 use crate::error::{Error, Result};
 use crate::library::estimate::{self, Measured};
-use crate::library::optimize::Optimize;
+use crate::library::optimize::{Optimize, Pace};
 use crate::library::preview::{self, Failure};
-use crate::library::restore::{self, Plan};
+use crate::library::restore;
 use crate::library::store::{LibraryStore, Skip, tried_under};
-use crate::library::{self, Job, Report, Reporter, backup, index, manifest};
+use crate::library::{
+    self, Job, Report, Reporter, Step, UNSUPPORTED, backup, index, manifest, versions,
+};
+use crate::site;
 
-const UNSUPPORTED: &str = "Situsnya belum mendukung fitur ini. Coba lagi nanti.";
-
-/// Chapter id to the versions the backup folder holds completely.
-type Backed = HashMap<String, HashSet<String>>;
+/// By [`site::home`], then chapter id: the versions the backup folder holds
+/// completely.
+type Backed = HashMap<String, HashMap<String, HashSet<String>>>;
 
 pub(super) enum Msg {
-    Loaded(u64, Result<LibraryData>, Option<String>),
+    Loaded(SiteId, u64, Result<LibraryData>, Option<String>),
     Indexed(PathBuf, Backed),
     Report(u64, Report),
     Done(u64, Result<()>),
-    Restored(u64, Result<Option<Scanned>>),
+    Restored(Restoring),
     ImagesRestored(u64, String, Result<Restored>),
-    MangaGone(String),
+    MangaGone(SiteId, String),
     Previewed(u64, preview::Outcome),
     Estimated(u64, std::result::Result<Measured, Failure>),
+    /// Wakes the actor, which then sees whether a backup has to start by itself.
+    BackupCheck,
 }
 
 struct Active {
     id: u64,
     cancel: CancellationToken,
+    /// Stops only what it does for that site.
+    sites: HashMap<SiteId, CancellationToken>,
+    /// A backup got through with one.
+    any_done: bool,
+}
+
+/// What one website has.
+#[derive(Default)]
+struct Shelf {
+    data: Option<LibraryData>,
+    error: Option<String>,
+    /// The load under way.
+    load: Option<u64>,
+}
+
+/// What is to be restored from a backup.
+pub(super) struct Restoring {
+    /// Per site, with the session it was asked in.
+    sites: Vec<(SiteId, u64, Result<Scanned>)>,
+    /// Sites in the backup that nobody is signed in to here.
+    left: Vec<String>,
 }
 
 pub(super) struct LibraryState {
     store: LibraryStore,
     /// The window asked at least once, so each new sign-in loads it.
     wanted: bool,
-    data: Option<LibraryData>,
+    shelves: HashMap<SiteId, Shelf>,
     error: Option<String>,
-    loading: bool,
-    /// Only the newest load counts.
-    load: u64,
+    loads: u64,
     folder: Option<PathBuf>,
     backed: Backed,
     mangas: Vec<LibraryManga>,
@@ -63,6 +89,9 @@ pub(super) struct LibraryState {
     active: Option<Active>,
     jobs: u64,
     settings: OptimizeSettings,
+    all_threads: bool,
+    /// The pace of the job that optimises.
+    pace: Option<Arc<Pace>>,
     preview: Preview,
     /// Only the newest preview counts; the others are cancelled.
     previews: (u64, CancellationToken),
@@ -70,11 +99,24 @@ pub(super) struct LibraryState {
     estimate: Estimate,
     /// As for previews.
     estimates: (u64, CancellationToken),
+    pub auto: Auto,
 }
 
 impl LibraryState {
-    pub fn clear_error(&mut self) {
+    pub fn store(&self) -> &LibraryStore {
+        &self.store
+    }
+
+    /// The website where pages can be made smaller.
+    fn komikdex(&self) -> Option<&LibraryData> {
+        self.shelves.get(&KOMIKDEX)?.data.as_ref()
+    }
+
+    pub fn clear_error(&mut self, site: SiteId) {
         self.error = None;
+        if let Some(shelf) = self.shelves.get_mut(&site) {
+            shelf.error = None;
+        }
     }
 
     pub fn open(data_dir: &Path) -> Result<Self> {
@@ -82,13 +124,14 @@ impl LibraryState {
         let folder = store.backup_folder()?;
         let optimized = store.optimized()?;
         let settings = store.optimize_settings()?;
+        let all_threads = store.all_threads()?;
+        let auto = Auto::open(&store)?;
         Ok(Self {
             store,
             wanted: false,
-            data: None,
+            shelves: HashMap::new(),
             error: None,
-            loading: false,
-            load: 0,
+            loads: 0,
             folder,
             backed: Backed::new(),
             mangas: Vec::new(),
@@ -98,17 +141,23 @@ impl LibraryState {
             active: None,
             jobs: 0,
             settings,
+            all_threads,
+            pace: None,
             preview: Preview::default(),
             previews: (0, CancellationToken::new()),
             preview_page: preview::Kept::default(),
             estimate: Estimate::default(),
             estimates: (0, CancellationToken::new()),
+            auto,
         })
     }
 }
 
 fn scan_backed(folder: &Path) -> Backed {
-    index::scan(folder).versions()
+    let sites = index::scan(folder).sites.into_iter();
+    sites
+        .map(|(home, index)| (home, index.versions()))
+        .collect()
 }
 
 fn writable(folder: &Path) -> bool {
@@ -125,6 +174,13 @@ fn load_error(error: &Error) -> String {
     }
 }
 
+struct NewJob {
+    id: u64,
+    /// Stops it for all sites.
+    cancel: CancellationToken,
+    jobs: Vec<(SiteId, String, Job)>,
+}
+
 impl Actor {
     pub fn library_busy(&self) -> bool {
         self.library.active.is_some()
@@ -136,9 +192,27 @@ impl Actor {
             .send_if_modified(|was| std::mem::replace(was, busy) != busy);
     }
 
+    /// Why a list could not be loaded, with the site where there are others.
+    fn library_error(&self) -> Option<String> {
+        let state = &self.library;
+        if state.error.is_some() {
+            return state.error.clone();
+        }
+        let used = self.sites.iter().filter(|site| site.signed_in()).count();
+        let errors = self.sites.iter().filter_map(|site| {
+            let error = state.shelves.get(&site.id)?.error.as_ref()?;
+            Some(match used > 1 {
+                true => format!("{}: {error}", site.title()),
+                false => error.clone(),
+            })
+        });
+        let errors: Vec<String> = errors.collect();
+        (!errors.is_empty()).then(|| errors.join(" "))
+    }
+
     pub fn library_view(&self) -> Library {
         let state = &self.library;
-        let signed_in = self.signed_in();
+        let signed_in = self.komikdex().signed_in();
         let mut optimized = match signed_in {
             true => state.optimized.clone(),
             false => Vec::new(),
@@ -146,18 +220,21 @@ impl Actor {
         for chapter in &mut optimized {
             chapter.restoring = state.restoring.contains(&chapter.id);
         }
+        let mut shelves = state.shelves.values();
         Library {
-            loaded: state.data.is_some(),
-            busy: state.loading,
-            error: state.error.clone(),
+            loaded: shelves.clone().any(|shelf| shelf.data.is_some()),
+            busy: shelves.any(|shelf| shelf.load.is_some()),
+            error: self.library_error(),
             mangas: state.mangas.clone(),
-            can_optimize: state.data.as_ref().is_some_and(|d| d.can_optimize),
+            can_optimize: state.komikdex().is_some_and(|d| d.can_optimize),
             settings: state.settings,
+            all_threads: state.all_threads,
             preview: state.preview.clone(),
             estimate: state.estimate.clone(),
             backup_folder: state.folder.clone(),
             job: state.job.clone(),
             optimized,
+            auto: self.auto_view(),
         }
     }
 
@@ -168,46 +245,55 @@ impl Actor {
             Ok(optimized) => state.optimized = optimized,
             Err(error) => self.notice = Some(error.message()),
         }
-        let Some(data) = &state.data else {
-            state.mangas.clear();
-            return;
-        };
         let rules = state.store.rules_version().unwrap_or_default();
         let tried = tried_under(&rules, &state.settings);
         let skipped = state.store.skip_counts(&tried).unwrap_or_default();
-        let mut mangas: Vec<LibraryManga> = data
-            .mangas
-            .iter()
-            .map(|m| LibraryManga {
-                id: m.id.clone(),
-                title: m.title.clone(),
-                chapters: 0,
-                pages: 0,
-                backed_up: 0,
-                heavy_pages: 0,
-            })
-            .collect();
-        let places: HashMap<&str, usize> = data
-            .mangas
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.id.as_str(), i))
-            .collect();
-        for chapter in &data.chapters {
-            let Some(&at) = places.get(chapter.manga_id.as_str()) else {
+        state.mangas.clear();
+        for site in &self.sites {
+            let shelf = state.shelves.get(&site.id);
+            let Some(data) = shelf.and_then(|shelf| shelf.data.as_ref()) else {
                 continue;
             };
-            let manga = &mut mangas[at];
-            manga.chapters += 1;
-            manga.pages += chapter.pages;
-            let versions = state.backed.get(&chapter.id);
-            manga.backed_up += usize::from(versions.is_some_and(|v| v.contains(&chapter.version)));
-            let left_alone = skipped.get(&(chapter.id.clone(), chapter.version.clone()));
-            manga.heavy_pages += chapter
-                .heavy_pages
-                .saturating_sub(left_alone.copied().unwrap_or(0));
+            let backed = state.backed.get(&site::home(site.api.base().as_str()));
+            let mut mangas: Vec<LibraryManga> = data
+                .mangas
+                .iter()
+                .map(|m| LibraryManga {
+                    site: site.id,
+                    id: m.id.clone(),
+                    title: m.title.clone(),
+                    chapters: 0,
+                    pages: 0,
+                    backed_up: 0,
+                    heavy_pages: 0,
+                })
+                .collect();
+            let places: HashMap<&str, usize> = data
+                .mangas
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m.id.as_str(), i))
+                .collect();
+            for chapter in &data.chapters {
+                let Some(&at) = places.get(chapter.manga_id.as_str()) else {
+                    continue;
+                };
+                let manga = &mut mangas[at];
+                manga.chapters += 1;
+                manga.pages += chapter.pages;
+                let versions = backed.and_then(|backed| backed.get(&chapter.id));
+                manga.backed_up +=
+                    usize::from(versions.is_some_and(|v| v.contains(&chapter.version)));
+                if site.id != KOMIKDEX {
+                    continue;
+                }
+                let left_alone = skipped.get(&(chapter.id.clone(), chapter.version.clone()));
+                manga.heavy_pages += chapter
+                    .heavy_pages
+                    .saturating_sub(left_alone.copied().unwrap_or(0));
+            }
+            state.mangas.append(&mut mangas);
         }
-        state.mangas = mangas;
     }
 
     pub fn want_library(&mut self) {
@@ -216,23 +302,36 @@ impl Actor {
         self.load_library();
     }
 
-    pub fn library_signed_in(&mut self) {
+    pub fn library_signed_in(&mut self, id: SiteId) {
         if self.library.wanted {
-            self.load_library();
+            self.load_library_of(id);
         }
+        self.backup_site_entered(id);
     }
 
     fn load_library(&mut self) {
-        if !self.signed_in() {
-            return;
+        for id in self.sites.iter().map(|site| site.id).collect::<Vec<_>>() {
+            self.load_library_of(id);
         }
-        self.library.load += 1;
-        self.library.loading = true;
-        let (api, tx, load) = (self.api.clone(), self.tx.clone(), self.library.load);
+    }
+
+    fn load_library_of(&mut self, id: SiteId) {
+        let Some(site) = self.site(id).filter(|site| site.signed_in()) else {
+            return;
+        };
+        let (api, tx) = (site.api.clone(), self.tx.clone());
+        self.library.loads += 1;
+        let load = self.library.loads;
+        self.library.shelves.entry(id).or_default().load = Some(load);
         tokio::spawn(async move {
-            let (data, rules) = tokio::join!(api.library(), api.rules());
-            let rules = rules.ok().map(|r| r.version);
-            let _ = tx.send(ActorMsg::Library(Msg::Loaded(load, data, rules)));
+            let rules = async {
+                match id {
+                    KOMIKDEX => api.rules().await.ok().map(|r| r.version),
+                    _ => None,
+                }
+            };
+            let (data, rules) = tokio::join!(api.library(), rules);
+            let _ = tx.send(ActorMsg::Library(Msg::Loaded(id, load, data, rules)));
         });
     }
 
@@ -261,6 +360,12 @@ impl Actor {
             );
             return;
         }
+        if versions::is_inside(&folder) {
+            self.library.error = Some(
+                "Folder itu berisi versi lama dari sebuah cadangan. Pilih folder lain.".into(),
+            );
+            return;
+        }
         if !writable(&folder) {
             self.library.error =
                 Some("Folder itu tidak bisa dipakai untuk menyimpan. Pilih folder lain.".into());
@@ -274,22 +379,38 @@ impl Actor {
         self.library.backed.clear();
         self.recount();
         self.read_backup_folder();
+        self.library.auto.try_again();
     }
 
-    /// One job at a time; returns what it needs, unless it may not start.
-    fn new_job(&mut self, kind: LibraryJobKind) -> Option<(u64, Job)> {
-        if !self.signed_in() || self.outdated.is_some() || self.library_busy() {
+    /// One job at a time; returns what it needs for each of the sites that can
+    /// be used now, unless it may not start.
+    fn new_job(&mut self, kind: LibraryJobKind, sites: &[SiteId]) -> Option<NewJob> {
+        let usable = self.sites.iter().filter(|site| site.can_copy());
+        let usable: Vec<_> = usable
+            .filter(|site| sites.contains(&site.id))
+            .map(|site| (site.id, site.title().to_string(), site.api.clone()))
+            .collect();
+        if usable.is_empty() || self.library_busy() {
             return None;
         }
         self.library.jobs += 1;
         let id = self.library.jobs;
-        let cancel = CancellationToken::new();
-        self.library.active = Some(Active {
-            id,
-            cancel: cancel.clone(),
+        let tx = self.tx.clone();
+        let report: Reporter = Arc::new(move |report| {
+            let _ = tx.send(ActorMsg::Library(Msg::Report(id, report)));
         });
+        let delays = (self.delays.reconnect_min, self.delays.reconnect_max);
+        let cancel = CancellationToken::new();
+        let mut tokens = HashMap::new();
+        let mut jobs = Vec::new();
+        for (site, name, api) in usable {
+            let token = cancel.child_token();
+            tokens.insert(site, token.clone());
+            jobs.push((site, name, Job::new(api, token, report.clone(), delays)));
+        }
         self.library.job = Some(LibraryJob {
             kind,
+            sites: jobs.iter().map(|(site, ..)| *site).collect(),
             state: LibraryJobState::Running,
             chapters_done: 0,
             chapters_total: 0,
@@ -297,14 +418,16 @@ impl Actor {
             pages_done: 0,
             pages_total: 0,
             bytes: 0,
+            steps: JobSteps::default(),
             failures: Vec::new(),
         });
-        let tx = self.tx.clone();
-        let report: Reporter = Arc::new(move |report| {
-            let _ = tx.send(ActorMsg::Library(Msg::Report(id, report)));
+        self.library.active = Some(Active {
+            id,
+            cancel: cancel.clone(),
+            sites: tokens,
+            any_done: false,
         });
-        let delays = (self.delays.reconnect_min, self.delays.reconnect_max);
-        Some((id, Job::new(self.api.clone(), cancel, report, delays)))
+        Some(NewJob { id, cancel, jobs })
     }
 
     fn spawn_job(&self, id: u64, work: impl Future<Output = Result<()>> + Send + 'static) {
@@ -319,36 +442,94 @@ impl Actor {
         });
     }
 
-    pub fn start_backup(&mut self, mangas: Vec<String>) {
-        let Some(folder) = self.library.folder.clone() else {
+    pub fn start_backup(&mut self, mangas: &[MangaKey]) {
+        if self.library.folder.is_none() {
             self.library.error = Some("Pilih folder cadangan dulu.".into());
             return;
+        }
+        let of = |site: SiteId| -> Vec<String> {
+            let of = mangas.iter().filter(|manga| manga.site == site);
+            of.map(|manga| manga.id.clone()).collect()
         };
-        let Some((id, job)) = self.new_job(LibraryJobKind::Backup) else {
-            return;
+        let sites = self.sites.iter().map(|site| (site.id, of(site.id)));
+        let sites = sites.filter(|(_, mangas)| !mangas.is_empty());
+        let sites = sites.map(|(id, mangas)| (id, Some(mangas))).collect();
+        self.run_backup(sites, None);
+    }
+
+    /// Of each site these manga ids, or all. Returns whether it started.
+    pub fn run_backup(
+        &mut self,
+        mut sites: Vec<(SiteId, Option<Vec<String>>)>,
+        uploading: Option<watch::Receiver<bool>>,
+    ) -> bool {
+        let Some(folder) = self.library.folder.clone() else {
+            return false;
         };
-        self.spawn_job(id, async move { backup::run(&job, &folder, &mangas).await });
+        let ids: Vec<SiteId> = sites.iter().map(|(id, _)| *id).collect();
+        let Some(new) = self.new_job(LibraryJobKind::Backup, &ids) else {
+            return false;
+        };
+        self.backup_starts();
+        // A site that is down must not keep the others from being saved.
+        let patience = (new.jobs.len() > 1).then(|| self.delays.reconnect_max * 2);
+        let orders = new.jobs.into_iter().map(|(site, name, job)| {
+            let mut mangas = sites.iter_mut().filter(|(id, _)| *id == site);
+            backup::SiteOrder {
+                site,
+                name,
+                job,
+                mangas: mangas.next().and_then(|(_, mangas)| mangas.take()),
+                known: self.library.auto.lacking(site),
+            }
+        });
+        let order = backup::Order {
+            sites: orders.collect(),
+            keep_days: self.library.auto.keep_days(),
+            uploading,
+            patience,
+        };
+        self.spawn_job(new.id, async move {
+            backup::run(&folder, order, &new.cancel).await
+        });
+        true
     }
 
     pub fn start_optimize(&mut self, mangas: Vec<String>) {
-        let Some((id, job)) = self.new_job(LibraryJobKind::Optimize) else {
+        let Some(mut new) = self.new_job(LibraryJobKind::Optimize, &[KOMIKDEX]) else {
+            return;
+        };
+        let Some((id, (.., job))) = Some(new.id).zip(new.jobs.pop()) else {
             return;
         };
         self.forget_samples();
         let (data_dir, options) = (self.data_dir.clone(), self.options.clone());
         let settings = self.library.settings;
         let uploading = self.uploading.subscribe();
+        let pace = Arc::new(Pace::new(options.threads, self.library.all_threads));
+        self.library.pace = Some(pace.clone());
         self.spawn_job(id, async move {
             let optimize = Optimize {
                 job: &job,
                 store: LibraryStore::open(&data_dir)?,
                 data_dir,
-                options,
+                memory_budget: options.memory_budget,
+                pace,
                 settings,
                 uploading,
             };
             optimize.run(&mangas).await
         });
+    }
+
+    pub fn set_all_threads(&mut self, all: bool) {
+        if let Err(error) = self.library.store.set_all_threads(all) {
+            self.notice = Some(error.message());
+        }
+        self.library.all_threads = all;
+        if let Some(pace) = &self.library.pace {
+            pace.set_all(all);
+        }
     }
 
     pub fn set_optimize_settings(&mut self, settings: OptimizeSettings) {
@@ -376,7 +557,9 @@ impl Actor {
         nth: usize,
     ) {
         let state = &mut self.library;
-        let Some(data) = &state.data else { return };
+        let Some(data) = state.komikdex() else {
+            return;
+        };
         let chapters = data
             .chapters
             .iter()
@@ -393,7 +576,7 @@ impl Actor {
         state.previews = (id, cancel.clone());
         state.preview.busy = true;
         state.preview.error = None;
-        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let (api, tx) = (self.komikdex().api.clone(), self.tx.clone());
         let work = self.data_dir.join(format!("preview-{id}"));
         let kept = self.library.preview_page.clone();
         tokio::spawn(async move {
@@ -412,7 +595,7 @@ impl Actor {
         match made {
             Ok(sample) => preview.sample = Some(sample),
             Err(Failure::Error(error @ (Error::SignedOut | Error::NotSignedIn))) => {
-                self.end_session(Some(error.message()));
+                self.end_session(KOMIKDEX, Some(error.message()));
             }
             Err(failure) => {
                 preview.sample = None;
@@ -426,7 +609,9 @@ impl Actor {
 
     pub fn estimate_optimize(&mut self, mangas: Vec<String>, tries: Vec<OptimizeSettings>) {
         let state = &mut self.library;
-        let Some(data) = &state.data else { return };
+        let Some(data) = state.komikdex() else {
+            return;
+        };
         let chapters: Vec<_> = data
             .chapters
             .iter()
@@ -452,7 +637,7 @@ impl Actor {
             ..Default::default()
         };
         let (id, cancel) = state.estimates.clone();
-        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let (api, tx) = (self.komikdex().api.clone(), self.tx.clone());
         let work = self.data_dir.join(format!("estimate-{id}"));
         tokio::spawn(async move {
             let made = estimate::run(&api, chapters, tries, &work, cancel).await;
@@ -492,7 +677,7 @@ impl Actor {
                 estimate.likeness = measured.likeness;
             }
             Err(Failure::Error(error @ (Error::SignedOut | Error::NotSignedIn))) => {
-                self.end_session(Some(error.message()));
+                self.end_session(KOMIKDEX, Some(error.message()));
             }
             Err(Failure::Says(words)) => estimate.error = Some(words.into()),
             Err(Failure::Error(error)) => estimate.error = Some(library::message(&error)),
@@ -505,21 +690,33 @@ impl Actor {
         }
     }
 
-    pub fn library_signed_out(&mut self) {
-        self.stop_library_job();
+    pub fn stop_library_job_on(&mut self, id: SiteId) {
+        let active = self.library.active.as_ref();
+        if let Some(site) = active.and_then(|active| active.sites.get(&id)) {
+            site.cancel();
+        }
+    }
+
+    pub fn library_signed_out(&mut self, id: SiteId) {
+        self.stop_library_job_on(id);
+        let nobody = !self.sites.iter().any(|site| site.signed_in());
         let state = &mut self.library;
-        state.load += 1;
-        state.loading = false;
-        state.data = None;
-        state.error = None;
-        state.job = None;
-        state.previews.0 += 1;
-        state.previews.1.cancel();
-        state.preview = Preview::default();
-        self.forget_samples();
-        let state = &mut self.library;
-        state.mangas.clear();
-        state.restoring.clear();
+        state.shelves.remove(&id);
+        if nobody {
+            state.error = None;
+        }
+        let kind = state.job.as_ref().map(|job| job.kind);
+        if nobody || id == KOMIKDEX && kind == Some(LibraryJobKind::Optimize) {
+            state.job = None;
+        }
+        if id == KOMIKDEX {
+            state.previews.0 += 1;
+            state.previews.1.cancel();
+            state.preview = Preview::default();
+            state.restoring.clear();
+            self.forget_samples();
+        }
+        self.recount();
     }
 
     fn reported(&mut self, id: u64, report: Report) {
@@ -527,8 +724,13 @@ impl Actor {
             return;
         }
         let recount = match &report {
-            Report::BackedUp { chapter, version } => {
-                let versions = self.library.backed.entry(chapter.clone()).or_default();
+            Report::BackedUp {
+                home,
+                chapter,
+                version,
+            } => {
+                let backed = self.library.backed.entry(home.clone()).or_default();
+                let versions = backed.entry(chapter.clone()).or_default();
                 versions.insert(version.clone());
                 true
             }
@@ -543,25 +745,49 @@ impl Actor {
         match &report {
             // Waiting for the uploads is not being stuck.
             Report::Waiting(_) if self.running.is_none() => self.awake.stuck(),
-            Report::Page | Report::Bytes(_) | Report::ChapterDone => self.awake.moving(),
+            Report::Page | Report::Bytes(_) | Report::Step(..) | Report::ChapterDone => {
+                self.awake.moving()
+            }
             _ => {}
         }
+        if let Report::SiteDone(site, result, missed) = report {
+            self.site_done(site, result, &missed);
+            return;
+        }
+        let by_itself = self.library.auto.by_itself();
         if let Some(job) = &mut self.library.job {
             match report {
                 Report::Totals { chapters, pages } => {
-                    job.chapters_total = chapters;
-                    job.pages_total = pages;
+                    job.chapters_total += chapters;
+                    job.pages_total += pages;
                 }
                 Report::Current(current) => job.current = current,
                 Report::Page => job.pages_done = (job.pages_done + 1).min(job.pages_total),
                 Report::Bytes(bytes) => job.bytes += bytes,
-                Report::ChapterDone => job.chapters_done += 1,
-                Report::Failure { chapter, message } => {
-                    job.failures.push(LibraryFailure { chapter, message });
+                Report::Step(step, pages) => {
+                    let count = match step {
+                        Step::Fetching => &mut job.steps.fetching,
+                        Step::Converting => &mut job.steps.converting,
+                        Step::Ready => &mut job.steps.ready,
+                        Step::Sending => &mut job.steps.sending,
+                    };
+                    *count = count.saturating_add_signed(pages);
                 }
+                Report::ChapterDone => job.chapters_done += 1,
+                // Said every day, it would hide what is new.
+                Report::Failure { known: true, .. } if by_itself => {
+                    job.chapters_total = job.chapters_total.saturating_sub(1);
+                }
+                Report::Failure {
+                    chapter, message, ..
+                } => job.failures.push(LibraryFailure {
+                    site: false,
+                    chapter,
+                    message,
+                }),
                 Report::Waiting(why) => job.state = LibraryJobState::Waiting(why),
                 Report::Running => job.state = LibraryJobState::Running,
-                Report::BackedUp { .. } => {}
+                Report::BackedUp { .. } | Report::SiteDone(..) => {}
             }
         }
         if recount {
@@ -569,103 +795,169 @@ impl Actor {
         }
     }
 
-    fn job_done(&mut self, id: u64, result: Result<()>) {
-        if self.library.active.as_ref().is_none_or(|a| a.id != id) {
-            return;
+    /// A backup is through with one site; others may follow.
+    fn site_done(&mut self, id: SiteId, result: Result<()>, missed: &backup::Missed) {
+        if let Some(active) = &mut self.library.active {
+            active.any_done |= result.is_ok();
         }
-        self.library.active = None;
-        if matches!(result, Err(Error::SignedOut | Error::NotSignedIn))
-            && self.library.job.is_some()
+        self.site_backed_up(id, &result, missed);
+        let Err(error) = result else { return };
+        if matches!(error, Error::SignedOut | Error::NotSignedIn) {
+            self.end_session(id, Some(error.message()));
+        }
+        let name = self.site(id).map(|site| site.title().to_string());
+        if let Some(job) = &mut self.library.job
+            && !matches!(error, Error::Cancelled | Error::Outdated { .. })
         {
-            self.end_session(result.err().map(|e| e.message()));
+            let several = job.sites.len() > 1;
+            let current = std::mem::take(&mut job.current);
+            job.failures.push(LibraryFailure {
+                site: several,
+                chapter: name.filter(|_| several).unwrap_or(current),
+                message: library::job_message(&error),
+            });
+        }
+    }
+
+    fn job_done(&mut self, id: u64, result: Result<()>) {
+        let active = self.library.active.take_if(|active| active.id == id);
+        let Some(active) = active else { return };
+        // Without a job the person has signed out, which stopped it.
+        let kind = self.library.job.as_ref().map(|job| job.kind);
+        if kind != Some(LibraryJobKind::Optimize) {
+            self.backup_ended(match (&result, kind) {
+                (Ok(()), None) => &Err(Error::Cancelled),
+                (result, _) => result,
+            });
+        }
+        if matches!(result, Err(Error::SignedOut | Error::NotSignedIn)) && kind.is_some() {
+            self.end_session(KOMIKDEX, result.err().map(|e| e.message()));
             return;
         }
         if let Some(job) = &mut self.library.job {
+            let any_done = active.any_done || job.kind == LibraryJobKind::Optimize;
             job.state = match &result {
-                Ok(()) => LibraryJobState::Finished,
-                Err(_) => LibraryJobState::Stopped,
+                Ok(()) if any_done => LibraryJobState::Finished,
+                _ => LibraryJobState::Stopped,
             };
             if let Err(error) = &result
                 && !matches!(error, Error::Cancelled | Error::Outdated { .. })
             {
-                let message = match error {
-                    // Only the first request of a job can find no such route.
-                    Error::Server { status: 404, .. } => UNSUPPORTED.into(),
-                    Error::Folder(_) => {
-                        "Folder cadangan tidak ditemukan. Sambungkan drivenya atau pilih foldernya lagi."
-                            .into()
-                    }
-                    _ => library::message(error),
-                };
                 job.failures.push(LibraryFailure {
+                    site: false,
                     chapter: job.current.clone(),
-                    message,
+                    message: library::job_message(error),
                 });
             }
         }
-        if !self.stopping && self.outdated.is_none() {
+        if !self.stopping {
             self.read_backup_folder();
             self.load_library();
         }
         self.recount();
     }
 
+    /// The site a backup was made of, by the address in it.
+    pub fn site_of_backup(&self, address: &str) -> Option<SiteId> {
+        let home = site::home(address);
+        let mut sites = self.sites.iter();
+        let found = sites.find(|site| site::home(site.api.base().as_str()) == home);
+        found.map(|site| site.id)
+    }
+
     pub fn restore_backup(&mut self, folder: PathBuf) {
-        if !self.signed_in() {
+        if !self.sites.iter().any(|site| site.signed_in()) {
             self.notice = Some("Masuk dulu, lalu pulihkan cadangannya.".into());
             return;
         }
-        if self.outdated.is_some() {
+        let open = self.sites.iter().filter(|site| site.can_copy());
+        let open: HashMap<String, _> = open
+            .map(|site| {
+                let home = site::home(site.api.base().as_str());
+                (home, (site.id, site.session, site.api.clone()))
+            })
+            .collect();
+        if open.is_empty() {
             return;
         }
         self.scanning += 1;
         self.notice = None;
-        let (api, tx, session) = (self.api.clone(), self.tx.clone(), self.session);
+        let tx = self.tx.clone();
         tokio::spawn(async move {
-            let result = match restore::plan(&api, &folder).await {
-                Ok(Plan::NoBackup) => Ok(None),
-                Ok(Plan::Missing(folders)) => {
-                    tokio::task::spawn_blocking(move || scan::scan(&folders))
-                        .await
-                        .map(Some)
-                        .map_err(|e| Error::Io(std::io::Error::other(e)))
-                }
-                Err(error) => Err(error),
+            let mut all = Restoring {
+                sites: Vec::new(),
+                left: Vec::new(),
             };
-            let _ = tx.send(ActorMsg::Library(Msg::Restored(session, result)));
+            for (home, backed) in restore::read(folder).await {
+                let Some((id, session, api)) = open.get(&home) else {
+                    all.left.push(match home.is_empty() {
+                        true => KOMIKDEX_NAME.into(),
+                        false => home,
+                    });
+                    continue;
+                };
+                let result = match restore::missing(api, &backed).await {
+                    Ok(folders) => tokio::task::spawn_blocking(move || scan::scan(&folders))
+                        .await
+                        .map_err(|e| Error::Io(std::io::Error::other(e))),
+                    Err(error) => Err(error),
+                };
+                all.sites.push((*id, *session, result));
+            }
+            let _ = tx.send(ActorMsg::Library(Msg::Restored(all)));
         });
     }
 
-    fn restored(&mut self, session: u64, result: Result<Option<Scanned>>) {
-        if session == self.session {
+    fn restored(&mut self, all: Restoring) {
+        let Restoring { sites, left } = all;
+        let empty = sites.is_empty() && left.is_empty();
+        let several = sites.len() > 1;
+        let (mut found, mut asked, mut errors) = (false, false, Vec::new());
+        for (id, session, result) in sites {
+            let Some(site) = self.site(id).filter(|site| site.session == session) else {
+                continue;
+            };
+            let name = site.title().to_string();
             match result {
-                Ok(Some(scanned)) if !scanned.chapters.is_empty() => {
-                    self.scanned(scanned);
-                    return;
-                }
-                Ok(Some(_)) => {
-                    self.notice =
-                        Some("Semua chapter di cadangan ini masih ada di situs.".to_string());
-                }
-                Ok(None) => {
-                    self.notice = Some(
-                        "Tidak ada cadangan di folder ini. Pilih folder cadangan, folder manga, atau folder satu chapter."
-                            .into(),
-                    );
+                Ok(scanned) => {
+                    asked = true;
+                    if !scanned.chapters.is_empty() {
+                        found = true;
+                        self.scanning += 1;
+                        self.scanned(scanned, Some(id));
+                    }
                 }
                 Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
-                    self.end_session(Some(error.message()));
+                    self.end_session(id, Some(error.message()));
+                    errors.extend(several.then(|| format!("{name}: {}", error.message())));
                 }
                 Err(Error::Outdated { .. }) => {}
-                Err(error) => self.notice = Some(error.message()),
+                Err(error) if several => errors.push(format!("{name}: {}", error.message())),
+                Err(error) => errors.push(error.message()),
             }
+        }
+        if !left.is_empty() {
+            errors.push(format!(
+                "Cadangan dari {} belum dipulihkan. Masuk ke situs itu dulu, lalu pulihkan lagi.",
+                left.join(" dan ")
+            ));
+        }
+        if empty {
+            self.notice = Some(
+                "Tidak ada cadangan di folder ini. Pilih folder cadangan, folder manga, atau folder satu chapter."
+                    .into(),
+            );
+        } else if !errors.is_empty() {
+            self.notice = Some(errors.join(" "));
+        } else if asked && !found {
+            self.notice = Some("Semua chapter di cadangan ini masih ada di situs.".to_string());
         }
         self.scanning = self.scanning.saturating_sub(1);
     }
 
     /// Leaves the pages of a chapter out of later optimising.
     fn keep_original(&mut self, chapter: &str, entries: &[String], version: Option<&str>) {
-        let known = self.library.data.as_ref();
+        let known = self.library.komikdex();
         let known = known.and_then(|d| d.chapters.iter().find(|c| c.id == chapter));
         let manga_id = known.map_or("", |c| c.manga_id.as_str());
         let version = version.or(known.map(|c| c.version.as_str())).unwrap_or("");
@@ -685,8 +977,8 @@ impl Actor {
     }
 
     pub fn restore_images(&mut self, chapter: String) {
-        if !self.signed_in()
-            || self.outdated.is_some()
+        if !self.komikdex().signed_in()
+            || self.komikdex().outdated.is_some()
             || !self.library.restoring.insert(chapter.clone())
         {
             return;
@@ -694,7 +986,11 @@ impl Actor {
         let entries = self.library.store.replaced_entries(&chapter);
         // Before asking, so a running job cannot convert them straight back.
         self.keep_original(&chapter, &entries.unwrap_or_default(), None);
-        let (api, tx, session) = (self.api.clone(), self.tx.clone(), self.session);
+        let (api, tx, session) = (
+            self.komikdex().api.clone(),
+            self.tx.clone(),
+            self.komikdex().session,
+        );
         tokio::spawn(async move {
             let result = api.restore_images(&chapter).await;
             let _ = tx.send(ActorMsg::Library(Msg::ImagesRestored(
@@ -722,10 +1018,10 @@ impl Actor {
                 for entry in &entries {
                     let _ = self.library.store.unskip(entry);
                 }
-                if session == self.session {
+                if session == self.komikdex().session {
                     match error {
                         Error::SignedOut | Error::NotSignedIn => {
-                            self.end_session(Some(error.message()));
+                            self.end_session(KOMIKDEX, Some(error.message()));
                         }
                         Error::Outdated { .. } => {}
                         _ => self.library.error = Some(load_error(&error)),
@@ -734,70 +1030,85 @@ impl Actor {
             }
         }
         self.library.restoring.remove(&chapter);
-        if session == self.session {
-            self.load_library();
+        if session == self.komikdex().session {
+            self.load_library_of(KOMIKDEX);
         }
         self.recount();
     }
 
     /// Whether the manga a backup names is still there.
-    pub fn check_manga(&self, id: String) {
-        let (api, tx) = (self.api.clone(), self.tx.clone());
+    pub fn check_manga(&self, site: SiteId, id: String) {
+        let Some(api) = self.site(site).map(|site| site.api.clone()) else {
+            return;
+        };
+        let tx = self.tx.clone();
         tokio::spawn(async move {
             if let Err(Error::Server { status: 404, .. }) = api.manga_details(&id).await {
-                let _ = tx.send(ActorMsg::Library(Msg::MangaGone(id)));
+                let _ = tx.send(ActorMsg::Library(Msg::MangaGone(site, id)));
             }
         });
     }
 
     /// Its chapters are matched by title again.
-    fn manga_gone(&mut self, id: &str) {
-        if let Err(error) = self.db.forget(id) {
+    fn manga_gone(&mut self, at: SiteId, id: &str) {
+        if let Err(error) = self.db.forget(at, id) {
             self.notice = Some(error.message());
         }
-        self.matches.retain(|_, (found, suggestions)| {
+        let Some(site) = self.site_mut(at) else {
+            return;
+        };
+        site.matches.retain(|_, (found, suggestions)| {
             found.iter().chain(suggestions.iter()).all(|m| m.id != id)
         });
-        self.existing.remove(id);
+        site.existing.remove(id);
         for index in 0..self.drafts.len() {
-            if self.drafts[index]
-                .manga
-                .as_ref()
-                .is_some_and(|m| m.id == id)
+            if let Some(to) = self.drafts[index].to_mut(at)
+                && to.manga.as_ref().is_some_and(|m| m.id == id)
             {
-                self.drafts[index].manga = None;
-                self.find_manga(index);
+                to.manga = None;
+                self.find_manga(index, at);
             }
+        }
+    }
+
+    fn library_loaded(
+        &mut self,
+        id: SiteId,
+        load: u64,
+        result: Result<LibraryData>,
+        rules: Option<String>,
+    ) {
+        // Only the newest load counts.
+        let shelf = self.library.shelves.get_mut(&id);
+        let Some(shelf) = shelf.filter(|shelf| shelf.load == Some(load)) else {
+            return;
+        };
+        shelf.load = None;
+        match result {
+            Ok(data) => {
+                shelf.data = Some(data);
+                shelf.error = None;
+                self.library.error = None;
+                self.back_online(id);
+                if let Some(rules) = rules
+                    && let Err(error) = self.library.store.set_rules_version(&rules)
+                {
+                    self.notice = Some(error.message());
+                }
+                self.recount();
+            }
+            Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
+                self.end_session(id, Some(error.message()));
+            }
+            // The list that is there stays; the window says why it is old.
+            Err(Error::Outdated { .. }) if shelf.data.is_some() => {}
+            Err(error) => shelf.error = Some(load_error(&error)),
         }
     }
 
     pub fn library_message(&mut self, message: Msg) {
         match message {
-            Msg::Loaded(load, result, rules) => {
-                if load != self.library.load {
-                    return;
-                }
-                self.library.loading = false;
-                match result {
-                    Ok(data) => {
-                        self.back_online();
-                        self.library.error = None;
-                        self.library.data = Some(data);
-                        if let Some(rules) = rules
-                            && let Err(error) = self.library.store.set_rules_version(&rules)
-                        {
-                            self.notice = Some(error.message());
-                        }
-                        self.recount();
-                    }
-                    Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
-                        self.end_session(Some(error.message()));
-                    }
-                    // The list that is there stays; the window says why it is old.
-                    Err(Error::Outdated { .. }) if self.library.data.is_some() => {}
-                    Err(error) => self.library.error = Some(load_error(&error)),
-                }
-            }
+            Msg::Loaded(id, load, result, rules) => self.library_loaded(id, load, result, rules),
             Msg::Indexed(folder, backed) => {
                 if self.library.folder.as_ref() == Some(&folder) {
                     self.library.backed = backed;
@@ -806,13 +1117,14 @@ impl Actor {
             }
             Msg::Report(id, report) => self.reported(id, report),
             Msg::Done(id, result) => self.job_done(id, result),
-            Msg::Restored(session, result) => self.restored(session, result),
+            Msg::Restored(all) => self.restored(all),
             Msg::ImagesRestored(session, chapter, result) => {
                 self.images_restored(session, chapter, result);
             }
-            Msg::MangaGone(id) => self.manga_gone(&id),
+            Msg::MangaGone(site, id) => self.manga_gone(site, &id),
             Msg::Previewed(id, made) => self.previewed(id, made),
             Msg::Estimated(id, made) => self.estimated(id, made),
+            Msg::BackupCheck => self.look_for_backup_later(),
         }
     }
 }

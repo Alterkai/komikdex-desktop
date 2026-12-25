@@ -1,25 +1,71 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { State, Actions, PresetRow } from "state.slint";
 import { Button, ButtonKind, Choice, Slider, Muted, Label } from "components.slint";
 import { Dialog } from "dialogs.slint";
 
+// A page at its own size: scaling would hide what the settings do. Both sides
+// show the same part, and dragging one moves the other along.
 component Side inherits VerticalLayout {
     in property <string> name;
     in property <image> picture;
     in property <string> size;
+    in property <length> tall: 180px;
     spacing: 4px;
-    Rectangle {
+
+    function pan(x: length, y: length) {
+        State.preview-x = clamp(State.preview-x + x, min(view.width, page.width) / 2,
+            max(page.width - view.width / 2, page.width / 2));
+        State.preview-y = clamp(State.preview-y + y, min(view.height, page.height) / 2,
+            max(page.height - view.height / 2, page.height / 2));
+    }
+    view := Rectangle {
         vertical-stretch: 1;
-        min-height: 180px;
+        min-height: root.tall;
         background: Theme.canvas;
-        border-width: 1px;
-        border-color: Theme.border;
+        border-width: scope.has-focus ? 2px : 1px;
+        border-color: scope.has-focus ? Theme.blue-text : Theme.border;
         clip: true;
-        // At its own size: scaling would hide what the settings do.
-        if root.picture.width > 0: Image {
+        page := Image {
             source: root.picture;
+            width: root.picture.width * 1px;
+            height: root.picture.height * 1px;
+            x: self.width <= parent.width ? (parent.width - self.width) / 2
+                : clamp(parent.width / 2 - State.preview-x, parent.width - self.width, 0px);
+            y: self.height <= parent.height ? (parent.height - self.height) / 2
+                : clamp(parent.height / 2 - State.preview-y, parent.height - self.height, 0px);
             accessible-role: image;
             accessible-label: root.name + ", " + root.size;
+        }
+        touch := TouchArea {
+            property <length> last-x;
+            property <length> last-y;
+            mouse-cursor: self.pressed ? grabbing : grab;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    self.last-x = self.mouse-x;
+                    self.last-y = self.mouse-y;
+                }
+            }
+            moved => {
+                root.pan(self.last-x - self.mouse-x, self.last-y - self.mouse-y);
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+            }
+            scroll-event(event) => {
+                root.pan(-event.delta-x, -event.delta-y);
+                accept
+            }
+        }
+        scope := FocusScope {
+            width: 0px;
+            key-pressed(event) => {
+                if event.text == Key.LeftArrow { root.pan(-40px, 0px); return accept; }
+                if event.text == Key.RightArrow { root.pan(40px, 0px); return accept; }
+                if event.text == Key.UpArrow { root.pan(0px, -40px); return accept; }
+                if event.text == Key.DownArrow { root.pan(0px, 40px); return accept; }
+                reject
+            }
         }
     }
     Label {
@@ -60,6 +106,8 @@ component Preset inherits Rectangle {
         height: 100%;
         label: root.item.name + (root.item.recommended ? ", disarankan" : "") + ", "
             + root.item.gain + ", " + root.item.size + ", " + root.item.note;
+        accessible-role: radio-button;
+        choice: true;
         selected: root.selected;
         border-color: self.selected ? Theme.blue-text : Theme.border-strong;
         clicked => { root.clicked(); }
@@ -117,6 +165,9 @@ component Preset inherits Rectangle {
 export component AnalysisDialog inherits Dialog {
     name: "Pilih metode optimasi";
     card-width: 828px;
+    // The pages take the place of the settings.
+    property <length> side: State.preview-large ? 390px : 208px;
+    property <length> tall: State.preview-large ? max(180px, root.height - 340px) : 180px;
     HorizontalLayout {
         spacing: 16px;
         VerticalLayout {
@@ -136,171 +187,194 @@ export component AnalysisDialog inherits Dialog {
             alignment: center;
             Choice {
                 label: "Cara mengatur";
+                first: true;
                 options: ["Otomatis", "Atur sendiri"];
                 selected: State.opt-auto ? 0 : 1;
                 chosen(i) => { Actions.set-auto(i == 0); }
             }
         }
     }
-    HorizontalLayout {
-        spacing: 24px;
-        if State.opt-auto: VerticalLayout {
-            width: 340px;
-            spacing: 8px;
-            alignment: start;
-            for preset[index] in State.opt-presets: Preset {
-                item: preset;
-                selected: index == State.opt-preset;
-                clicked => { Actions.choose-preset(index); }
-            }
-            Label {
-                text: State.analysis-note;
-                color: Theme.text-secondary;
-                font-size: 13px;
-                wrap: word-wrap;
-                vertical-alignment: top;
-                // Three lines, so that nothing moves when the answer comes.
-                min-height: 52px;
-            }
-        }
-        if !State.opt-auto: VerticalLayout {
-            width: 340px;
-            spacing: 12px;
-            alignment: start;
-            Row {
-                name: "Format";
-                Choice {
-                    label: "Format";
-                    options: ["WebP", "WebP lossless"];
-                    selected: State.opt-format;
-                    chosen(i) => {
-                        State.opt-format = i;
-                        Actions.settings-edited();
-                    }
-                }
-            }
-            Row {
-                name: State.opt-format == 0 ? "Kualitas: " + State.opt-quality
-                    : "Detail warna: " + State.opt-quality + "%";
-                note: State.opt-format == 0 ? "Di bawah 60 biasanya mulai kelihatan buram."
-                    : State.opt-quality == 100 ? "Setiap piksel sama persis dengan aslinya."
-                    : "Warna yang mirip dibulatkan supaya filenya lebih kecil.";
-                Slider {
-                    label: State.opt-format == 0 ? "Kualitas" : "Detail warna";
-                    minimum: State.opt-quality-min;
-                    maximum: 100;
-                    value: State.opt-quality;
-                    changed-to(v) => {
-                        State.opt-quality = v;
-                        Actions.settings-edited();
-                    }
-                }
-            }
-            Row {
-                name: "Jumlah warna halaman hitam putih";
-                note: State.opt-gray < 2 ? "Halaman berwarna tidak diubah."
-                    : "Gradasi halus bisa terlihat bergaris.";
-                Choice {
-                    label: "Jumlah warna halaman hitam putih";
-                    options: State.opt-grays;
-                    selected: State.opt-gray;
-                    chosen(i) => {
-                        State.opt-gray = i;
-                        Actions.settings-edited();
-                    }
-                }
-            }
-            Row {
-                name: "Lebar maksimum";
-                Choice {
-                    label: "Lebar maksimum";
-                    options: State.opt-widths;
-                    selected: State.opt-width;
-                    chosen(i) => {
-                        State.opt-width = i;
-                        Actions.settings-edited();
-                    }
-                }
-            }
-            Row {
-                name: "Ganti gambar kalau hemat minimal";
-                Choice {
-                    label: "Hemat minimal";
-                    options: State.opt-savings;
-                    selected: State.opt-saving;
-                    chosen(i) => {
-                        State.opt-saving = i;
-                        Actions.settings-edited();
-                    }
-                }
-            }
-        }
-        VerticalLayout {
-            spacing: 8px;
-            horizontal-stretch: 1;
-            HorizontalLayout {
+    // In a low window these scroll, and the buttons stay.
+    ScrollView {
+        height: min(columns.preferred-height, max(120px, root.height - 180px));
+        content-width: self.visible-width;
+        content-height: columns.preferred-height;
+        columns := HorizontalLayout {
+            width: parent.width;
+            spacing: 24px;
+            if State.opt-auto && !State.preview-large: VerticalLayout {
+                width: 340px;
                 spacing: 8px;
+                alignment: start;
+                for preset[index] in State.opt-presets: Preset {
+                    item: preset;
+                    selected: index == State.opt-preset;
+                    clicked => { Actions.choose-preset(index); }
+                }
                 Label {
-                    text: "Contoh hasil";
-                    font-weight: 600;
-                    horizontal-stretch: 1;
-                }
-                if !State.opt-auto: Button {
-                    text: "Lihat hasilnya";
-                    enabled: State.preview-asked && !State.preview-busy && !State.preview-current
-                        && !State.outdated;
-                    clicked => { Actions.preview-settings(false); }
-                }
-                Button {
-                    text: "Halaman lain";
-                    label: "Lihat contoh di halaman lain";
-                    enabled: State.preview-asked && !State.preview-busy && !State.outdated;
-                    clicked => { Actions.preview-settings(true); }
+                    text: State.analysis-note;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    vertical-alignment: top;
+                    // Three lines, so that nothing moves when the answer comes.
+                    min-height: 52px;
                 }
             }
-            if State.preview-shown: Muted {
-                text: State.preview-page;
-                overflow: elide;
-            }
-            if !State.preview-shown: Rectangle {
-                vertical-stretch: 1;
-                min-height: 220px;
-                background: Theme.canvas;
-                border-width: 1px;
-                border-color: Theme.border;
-                VerticalLayout {
-                    padding: 24px;
-                    alignment: center;
-                    Label {
-                        text: State.preview-note;
-                        color: Theme.text-secondary;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
+            if !State.opt-auto && !State.preview-large: VerticalLayout {
+                width: 340px;
+                spacing: 12px;
+                alignment: start;
+                Row {
+                    name: "Format";
+                    Choice {
+                        label: "Format";
+                        options: ["WebP", "WebP lossless"];
+                        selected: State.opt-format;
+                        chosen(i) => {
+                            State.opt-format = i;
+                            Actions.settings-edited();
+                        }
+                    }
+                }
+                Row {
+                    name: State.opt-format == 0 ? "Kualitas: " + State.opt-quality
+                        : "Detail warna: " + State.opt-quality + "%";
+                    note: State.opt-format == 0 ? "Di bawah 60 biasanya mulai kelihatan buram."
+                        : State.opt-quality == 100 ? "Setiap piksel sama persis dengan aslinya."
+                        : "Warna yang mirip dibulatkan supaya filenya lebih kecil.";
+                    Slider {
+                        label: State.opt-format == 0 ? "Kualitas" : "Detail warna";
+                        minimum: State.opt-quality-min;
+                        maximum: 100;
+                        value: State.opt-quality;
+                        changed-to(v) => {
+                            State.opt-quality = v;
+                            Actions.settings-edited();
+                        }
+                    }
+                }
+                Row {
+                    name: "Jumlah warna halaman hitam putih";
+                    note: State.opt-gray < 2 ? "Halaman berwarna tidak diubah."
+                        : "Gradasi halus bisa terlihat bergaris.";
+                    Choice {
+                        label: "Jumlah warna halaman hitam putih";
+                        options: State.opt-grays;
+                        selected: State.opt-gray;
+                        chosen(i) => {
+                            State.opt-gray = i;
+                            Actions.settings-edited();
+                        }
+                    }
+                }
+                Row {
+                    name: "Lebar maksimum";
+                    Choice {
+                        label: "Lebar maksimum";
+                        options: State.opt-widths;
+                        selected: State.opt-width;
+                        chosen(i) => {
+                            State.opt-width = i;
+                            Actions.settings-edited();
+                        }
+                    }
+                }
+                Row {
+                    name: "Ganti gambar kalau hemat minimal";
+                    Choice {
+                        label: "Hemat minimal";
+                        options: State.opt-savings;
+                        selected: State.opt-saving;
+                        chosen(i) => {
+                            State.opt-saving = i;
+                            Actions.settings-edited();
+                        }
                     }
                 }
             }
-            if State.preview-shown: HorizontalLayout {
+            VerticalLayout {
                 spacing: 8px;
-                vertical-stretch: 1;
-                Side {
-                    width: 208px;
-                    name: "Sebelum";
-                    picture: State.preview-before;
-                    size: State.preview-before-size;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label {
+                        text: "Contoh hasil";
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                    }
+                    if !State.opt-auto: Button {
+                        text: "Lihat hasilnya";
+                        enabled: State.preview-asked && !State.preview-busy && !State.preview-current
+                            && !State.outdated;
+                        clicked => { Actions.preview-settings(false); }
+                    }
+                    Button {
+                        text: "Halaman lain";
+                        label: "Lihat contoh di halaman lain";
+                        enabled: State.preview-asked && !State.preview-busy && !State.outdated;
+                        clicked => { Actions.preview-settings(true); }
+                    }
                 }
-                Side {
-                    width: 208px;
-                    name: State.preview-after-name;
-                    picture: State.preview-after;
-                    size: State.preview-after-size;
+                if State.preview-shown: HorizontalLayout {
+                    spacing: 8px;
+                    Muted {
+                        text: State.preview-page;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        height: 26px;
+                        kind: ButtonKind.ghost;
+                        font-size: 13px;
+                        text-color: Theme.blue-text;
+                        text: State.preview-large ? "Perkecil" : "Perbesar";
+                        label: self.text + " contoh hasil";
+                        clicked => { State.preview-large = !State.preview-large; }
+                    }
                 }
-            }
-            if State.preview-shown: Label {
-                text: State.preview-note;
-                min-height: 17px;
-                font-size: 13px;
-                color: State.preview-busy ? Theme.text-secondary : Theme.warning;
-                wrap: word-wrap;
+                if !State.preview-shown: Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 220px;
+                    background: Theme.canvas;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 24px;
+                        alignment: center;
+                        Label {
+                            text: State.preview-note;
+                            color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if State.preview-shown: HorizontalLayout {
+                    spacing: 8px;
+                    vertical-stretch: 1;
+                    Side {
+                        width: root.side;
+                        tall: root.tall;
+                        name: "Sebelum";
+                        picture: State.preview-before;
+                        size: State.preview-before-size;
+                    }
+                    Side {
+                        width: root.side;
+                        tall: root.tall;
+                        name: State.preview-after-name;
+                        picture: State.preview-after;
+                        size: State.preview-after-size;
+                    }
+                }
+                if State.preview-shown: Label {
+                    text: State.preview-note;
+                    min-height: 17px;
+                    font-size: 13px;
+                    color: State.preview-busy ? Theme.text-secondary : Theme.warning;
+                    wrap: word-wrap;
+                }
             }
         }
     }
@@ -314,7 +388,6 @@ export component AnalysisDialog inherits Dialog {
         Button {
             text: "Batal";
             clicked => { root.dismissed(); }
-            init => { self.take-focus(); }
         }
         Button {
             text: State.optimize-button;

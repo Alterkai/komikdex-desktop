@@ -314,3 +314,20 @@ fn black_and_white_stay_as_they_are_when_grays_go() {
         assert!(pixels[6].abs_diff(100) <= (128 / (grays - 1) + 1) as u8 || grays == 2);
     }
 }
+
+#[tokio::test]
+async fn the_pace_changes_while_pages_are_converted() {
+    let pace = Pace::with(2, 6, false);
+    let free = || pace.converting.available_permits();
+    assert_eq!(free(), 2);
+    pace.set_all(true);
+    pace.set_all(true);
+    assert_eq!(free(), 6);
+    let busy = pace.converting.clone().acquire_many_owned(5).await.unwrap();
+    pace.set_all(false);
+    tokio::task::yield_now().await;
+    drop(busy);
+    tokio::task::yield_now().await;
+    assert_eq!(free(), 2);
+    assert_eq!(Pace::with(8, 4, true).converting.available_permits(), 8);
+}

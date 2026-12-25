@@ -76,11 +76,13 @@ component QueueRow inherits VerticalLayout {
             clicked => { Actions.open-sites(); }
             focused => { root.focused(); }
         }
-        if root.item.part: Button {
+        // In words, as the cross above is for the chapter on every site.
+        if root.item.part && !root.item.finished: Button {
             height: 26px;
             kind: ButtonKind.ghost;
-            icon: @image-url("icons/close.svg");
-            label: "Buang " + root.item.heading;
+            font-size: 13px;
+            text: "Lewati";
+            label: "Jangan unggah " + root.item.heading;
             clicked => { Actions.remove-queued(root.item.key); }
             focused => { root.focused(); }
         }
@@ -159,10 +161,19 @@ export component QueuePane inherits VerticalLayout {
             clicked => { Actions.pause-resume(); }
         }
     }
-    if State.overall != "": Label {
-        text: State.overall;
-        color: Theme.text-secondary;
-        wrap: word-wrap;
+    if State.overall != "" || State.retry-count > 1: HorizontalLayout {
+        spacing: 8px;
+        Label {
+            text: State.overall;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        if State.retry-count > 1: Button {
+            text: "Coba lagi semua";
+            label: "Coba lagi semua yang gagal";
+            clicked => { Actions.retry-all(); }
+        }
     }
     Surface {
         vertical-stretch: 1;

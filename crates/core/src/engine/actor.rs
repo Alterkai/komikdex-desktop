@@ -18,6 +18,7 @@ use crate::engine::model::{Checked, DraftItem, ItemState, Manga, QueueItem, Targ
 use crate::engine::names::{self, normalise};
 use crate::engine::publish::Publisher;
 use crate::engine::queue::{Running, is_offline};
+use crate::engine::removed::Bin;
 use crate::engine::scan::{self, Scanned};
 use crate::engine::sites::{KOMIKDEX_NAME, Kept, Site, SiteMsg};
 use crate::engine::updates::{self, Updates};
@@ -45,6 +46,8 @@ pub(super) enum Msg {
     SiteFound(u64, Result<Found>),
     Progress(u64, Event),
     Uploaded(u64, Result<Uploaded>),
+    /// Which removal the time to undo was for.
+    ForgetRemoved(u64),
     Library(library::Msg),
     Update(updates::Msg),
 }
@@ -90,6 +93,7 @@ pub(super) struct Actor {
 
     pub drafts: Vec<DraftItem>,
     pub queue: Vec<QueueItem>,
+    pub bin: Bin,
     next_id: ChapterId,
 
     pub search: Search,
@@ -164,6 +168,7 @@ impl Actor {
             updates: Updates::new(config.update),
             drafts,
             queue,
+            bin: Bin::default(),
             next_id,
             search: Search::default(),
             search_id: 0,
@@ -269,6 +274,7 @@ impl Actor {
             Msg::Shutdown => {
                 self.stopping = true;
                 self.cancel_logins();
+                self.forget_removed();
                 self.stop_running(crate::engine::queue::Stop::Keep);
                 self.stop_library_job();
                 self.updates.cancel();
@@ -279,6 +285,7 @@ impl Actor {
             Msg::SiteFound(id, result) => self.site_found(id, result),
             Msg::Progress(run, event) => self.progress(run, event),
             Msg::Uploaded(run, result) => self.uploaded(run, result),
+            Msg::ForgetRemoved(round) => self.forget_removed_after(round),
             Msg::Library(message) => self.library_message(message),
             Msg::Update(message) => self.update_message(message),
         }
@@ -327,6 +334,7 @@ impl Actor {
             }
             Command::Start(ids) => self.start(&ids),
             Command::Remove(ids) => self.remove(&ids),
+            Command::UndoRemove => self.undo_remove(),
             Command::Retry(ids) => self.retry(&ids),
             Command::Pause => self.pause(),
             Command::Resume => self.resume(),
@@ -413,6 +421,10 @@ impl Actor {
         for chapter in scanned.chapters {
             if !listed.insert(chapter.key.clone()) {
                 continue;
+            }
+            // Added again, so putting it back would list it twice.
+            if self.bin.holds_folder(&chapter.key) {
+                self.forget_removed();
             }
             let names: Vec<String> = chapter
                 .key
@@ -880,6 +892,7 @@ impl Actor {
                 .map(|((d, checked), publish)| d.view(checked, publish))
                 .collect(),
             queue: self.queue_view(),
+            removed: self.removed_view(),
             paused: self.paused || self.waits_for_connection(),
             search: self.search.clone(),
             scanning: self.scanning > 0,

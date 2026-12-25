@@ -12,6 +12,7 @@ mod geometry;
 #[cfg(any(test, feature = "demo"))]
 mod headless;
 mod library;
+mod news;
 #[cfg(feature = "demo")]
 mod shots;
 mod startup;

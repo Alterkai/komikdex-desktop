@@ -27,10 +27,18 @@ export component Dialog inherits Rectangle {
             border-radius: Theme.radius-surface;
             accessible-role: groupbox;
             accessible-label: root.name;
-            body := VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-                @children
+            // Only scrolls in a window that is too low for the whole card.
+            ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: parent.width;
+                    padding: 20px;
+                    spacing: 12px;
+                    @children
+                }
             }
         }
     }
@@ -61,7 +69,7 @@ export component ConfirmDialog inherits Dialog {
         }
         Button {
             text: State.confirm-yes;
-            kind: ButtonKind.primary;
+            kind: State.confirm-danger ? ButtonKind.danger : ButtonKind.primary;
             clicked => { root.accepted(); }
         }
     }
@@ -92,6 +100,17 @@ export component SearchDialog inherits Dialog {
         overflow: elide;
         font-size: 18px;
         font-weight: 700;
+        // The keyboard stays in the field, so the marked title is told from here.
+        Text {
+            width: 1px;
+            height: 0px;
+            opacity: 0;
+            text: root.total == 0 ? State.search-status
+                : State.search-results[root.active].title + ", " + (root.active + 1) + " dari " + root.total;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
     }
     Muted {
         text: State.search-series;
@@ -127,7 +146,7 @@ export component SearchDialog inherits Dialog {
         text: State.search-caption;
     }
     results := ScrollView {
-        height: 240px;
+        height: clamp(root.height - 292px, 120px, 240px);
         VerticalLayout {
             alignment: start;
             if State.search-status != "": Label {
@@ -144,8 +163,12 @@ export component SearchDialog inherits Dialog {
                     : touch.has-hover ? Theme.surface-2 : transparent;
                 border-width: index == root.active ? 1px : 0px;
                 border-color: Theme.blue-text;
-                accessible-role: button;
+                accessible-role: list-item;
                 accessible-label: item.title;
+                accessible-item-selectable: true;
+                accessible-item-selected: index == root.active;
+                accessible-item-index: index;
+                accessible-item-count: root.total;
                 accessible-action-default => { Actions.choose-manga(index); }
                 HorizontalLayout {
                     padding-left: 10px;
@@ -189,6 +212,10 @@ export component AboutDialog inherits Dialog {
     }
     Muted {
         text: "Versi " + State.version;
+        horizontal-alignment: center;
+    }
+    Muted {
+        text: "Pindah halaman: Ctrl+1, Ctrl+2, Ctrl+3";
         horizontal-alignment: center;
     }
     // Required by the Slint royalty-free licence.

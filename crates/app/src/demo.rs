@@ -9,8 +9,8 @@ use komikdex_core::engine::{
     Account, Adding, AutoBackup, BackupPlan, BackupTrouble, ChapterId, Command, Draft, DraftTarget,
     Engine, Estimate, Every, GroupRef, KOMIKDEX, Library, LibraryFailure, LibraryJob,
     LibraryJobKind, LibraryJobState, LibraryManga, MangaKey, MangaMatch, MangaRef, OnChange,
-    OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Sample, SampleSide,
-    Site, SiteBackup, SiteId, Snapshot, Update, UpdateState,
+    OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Removed, Sample,
+    SampleSide, Site, SiteBackup, SiteId, Snapshot, Update, UpdateState,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -331,7 +331,7 @@ fn sample_library() -> Library {
 
 /// Screentone, line art and noise, with some of it gone afterwards.
 fn sample(settings: OptimizeSettings) -> Sample {
-    let (crop_width, crop_height) = (320, 400);
+    let (crop_width, crop_height) = (1600, 2400);
     let side = |bytes, step: u32| SampleSide {
         bytes,
         width: 1600,
@@ -342,8 +342,8 @@ fn sample(settings: OptimizeSettings) -> Sample {
             .flat_map(|i| {
                 let (x, y) = (i % crop_width, i / crop_width);
                 let dot = (x % 6).abs_diff(3) + (y % 6).abs_diff(3) < 3 && (x + y) % 300 < 150;
-                let line = x.abs_diff(y * 3 / 4) < 3 || x.abs_diff(300 - y / 2) < 2;
-                let shade = 235 - (y / 8 + (x * 7 + y * 13) % 11) / step * step;
+                let line = x.abs_diff(y * 3 / 4) < 3 || (x + y / 2) % 300 < 3;
+                let shade = 235 - (y % 400 / 8 + (x * 7 + y * 13) % 11) / step * step;
                 [if line {
                     20
                 } else if dot {
@@ -361,6 +361,7 @@ fn sample(settings: OptimizeSettings) -> Sample {
         after: side(338_000, 6),
         replaces: true,
         slices: 1,
+        middle: (800, 1100),
     }
 }
 
@@ -1071,8 +1072,15 @@ impl Demo {
             Command::Remove(ids) => {
                 snapshot.drafts.retain(|d| !ids.contains(&d.id));
                 snapshot.queue.retain(|c| !ids.contains(&c.id));
+                snapshot.removed = Some(Removed {
+                    chapters: ids.len(),
+                    name: "1 chapter".into(),
+                    site: None,
+                });
                 check(snapshot);
             }
+            // Imitated only as far as it can be seen.
+            Command::UndoRemove => snapshot.removed = None,
             Command::Retry(ids) => {
                 for c in snapshot.queue.iter_mut().filter(|c| ids.contains(&c.id)) {
                     c.state = QueuedState::Waiting;

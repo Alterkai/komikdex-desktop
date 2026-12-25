@@ -35,7 +35,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let adapter = headless::install()?;
 
     let engine_name = match name.as_str() {
-        "drop" | "problems" => "drafts",
+        "drop" | "problems" | "undo" => "drafts",
+        "undo-queue" => "sites-queue",
+        "slim-large" => "slim-analysis",
         "about" | "menu" | "signout" => "both",
         "sites-menu" => "sites",
         "sites-remove" => "sites-queue",
@@ -108,7 +110,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 format!("0/{}", demo::manga("Frieren: Beyond Journey's End").id).into(),
             );
         }
-        "slim-analysing" | "slim-analysis" | "slim-manual" => {
+        "slim-analysing" | "slim-analysis" | "slim-large" | "slim-manual" => {
             actions.invoke_tick_manga(
                 2,
                 format!("0/{}", demo::manga("Frieren: Beyond Journey's End").id).into(),
@@ -118,6 +120,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 controller.apply(engine.snapshot(), Instant::now());
                 controller.apply(engine.snapshot(), Instant::now());
             }
+            state.set_preview_large(name == "slim-large");
             if name == "slim-manual" {
                 actions.invoke_set_auto(false);
                 state.set_opt_quality(70);
@@ -199,13 +202,23 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             let row = rows.iter().find(|row| row.site && row.key.ends_with('1'));
             actions.invoke_pick_manga(row.ok_or("no site to search")?.key);
         }
+        "undo" | "undo-queue" => {
+            let mut snapshot = engine.snapshot();
+            let one = name == "undo-queue";
+            snapshot.removed = Some(komikdex_core::engine::Removed {
+                chapters: if one { 1 } else { 24 },
+                name: "Frieren: Beyond Journey's End chapter 118".into(),
+                site: one.then_some(1),
+            });
+            controller.apply(snapshot, Instant::now());
+        }
         "problems" => actions.invoke_jump_to_problem(),
         "drop" => state.set_drop_hover(true),
         "about" => window.invoke_open_about(),
         "menu" => actions.invoke_open_account_menu(820.0, 50.0),
         "signout" => {
             actions.invoke_open_account_menu(820.0, 50.0);
-            actions.invoke_menu_chosen(0);
+            actions.invoke_menu_chosen(2);
         }
         _ => {}
     }

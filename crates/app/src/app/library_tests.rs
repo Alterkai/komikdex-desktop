@@ -260,6 +260,7 @@ fn sample(settings: OptimizeSettings) -> Arc<Sample> {
         after: side(40),
         replaces: true,
         slices: 1,
+        middle: (0, 0),
     })
 }
 

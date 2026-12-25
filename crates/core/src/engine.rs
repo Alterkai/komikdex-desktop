@@ -60,6 +60,8 @@ pub enum Command {
     Start(Vec<ChapterId>),
     /// Drops a draft, a waiting, failed or finished chapter. A running one is cancelled first.
     Remove(Vec<ChapterId>),
+    /// Puts back what [`Snapshot::removed`] tells of.
+    UndoRemove,
     Retry(Vec<ChapterId>),
     Pause,
     Resume,
@@ -111,6 +113,8 @@ pub struct Snapshot {
     pub drafts: Vec<Draft>,
     /// In the order they are uploaded; the sites of one chapter together.
     pub queue: Vec<Queued>,
+    /// What was removed a moment ago.
+    pub removed: Option<Removed>,
     pub paused: bool,
     pub search: Search,
     /// True while dropped folders are being read.
@@ -130,6 +134,7 @@ impl Default for Snapshot {
             adding: Adding::default(),
             drafts: Vec::new(),
             queue: Vec::new(),
+            removed: None,
             paused: false,
             search: Search::default(),
             scanning: false,
@@ -202,6 +207,16 @@ pub struct Adding {
     pub error: Option<String>,
     /// It is in [`Snapshot::sites`] now.
     pub added: Option<SiteId>,
+}
+
+/// Can still be put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub chapters: usize,
+    /// Of the first one, such as "Judul Manga chapter 12".
+    pub name: String,
+    /// Only this site of a chapter that still goes to others.
+    pub site: Option<SiteId>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -484,7 +499,7 @@ pub struct Estimate {
     pub likeness: Vec<u16>,
 }
 
-/// The same part of a page before and after, in the old page's pixels.
+/// A page before and after, both in the old page's pixels.
 #[derive(Debug, PartialEq)]
 pub struct Sample {
     /// Such as "Judul Manga chapter 12, halaman 3".
@@ -496,6 +511,8 @@ pub struct Sample {
     pub replaces: bool,
     /// Files the page becomes; more than one when it is a long strip.
     pub slices: usize,
+    /// The place in the crop that shows most, to look at first.
+    pub middle: (u32, u32),
 }
 
 #[derive(Debug, PartialEq)]
@@ -506,7 +523,7 @@ pub struct SampleSide {
     pub height: u32,
     pub crop_width: u32,
     pub crop_height: u32,
-    /// RGB, row by row.
+    /// RGB, row by row: the whole width, and all of a page that is not very long.
     pub crop: Vec<u8>,
 }
 
@@ -602,6 +619,7 @@ mod names;
 mod publish;
 mod queue;
 pub(crate) mod real;
+mod removed;
 mod scan;
 pub(crate) mod sites;
 mod timing;

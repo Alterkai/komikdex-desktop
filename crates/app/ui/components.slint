@@ -25,6 +25,8 @@ export component Button inherits Rectangle {
     in property <bool> bold;
     // Marked by its surroundings instead of a fill.
     in property <bool> bare;
+    // One of a few to choose from, told to screen readers as such.
+    in property <bool> choice;
     in property <string> label: text;
     in property <length> font-size: 14px;
     in property <color> text-color: !enabled ? Theme.text-muted
@@ -53,7 +55,7 @@ export component Button inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
-    accessible-checkable: root.selected;
+    accessible-checkable: root.choice || root.selected;
     accessible-checked: root.selected;
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
@@ -284,8 +286,10 @@ export component Choice inherits HorizontalLayout {
     in property <string> label;
     in property <[string]> options;
     in property <int> selected;
+    // Takes the keyboard when it appears.
+    in property <bool> first;
     callback chosen(int);
-    accessible-role: groupbox;
+    accessible-role: radio-group;
     accessible-label: root.label;
     spacing: 4px;
     alignment: start;
@@ -293,9 +297,12 @@ export component Choice inherits HorizontalLayout {
         height: 32px;
         text: option;
         label: root.label + ": " + option;
+        accessible-role: radio-button;
+        choice: true;
         selected: index == root.selected;
         border-color: self.selected ? Theme.blue-text : Theme.border-strong;
         clicked => { root.chosen(index); }
+        init => { if root.first && index == root.selected { self.take-focus(); } }
     }
 }
 

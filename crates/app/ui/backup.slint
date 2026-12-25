@@ -38,6 +38,9 @@ component Restore inherits VerticalLayout {
 }
 
 export component BackupPage inherits Column {
+    // No room for everything beside a job.
+    property <bool> tight: root.height < 500px && State.backup-job.shown;
+
     if State.library-state != LibraryState.ready: WaitingForList { }
     if State.library-state == LibraryState.ready && State.library-error != "": StaleWarning { }
 
@@ -110,7 +113,8 @@ export component BackupPage inherits Column {
     if State.library-state == LibraryState.ready && State.backup-folder != "" && !State.backup-job.expanded: AutoPanel {
         compact: State.backup-job.failed != "";
     }
-    if State.library-state == LibraryState.ready && State.backup-folder != "" && State.backup-summary != "": Label {
+    if State.library-state == LibraryState.ready && State.backup-folder != "" && State.backup-summary != ""
+        && !(root.tight && State.backup-job.expanded): Label {
         text: State.backup-summary;
         font-size: 16px;
         font-weight: 600;
@@ -144,5 +148,5 @@ export component BackupPage inherits Column {
             wrap: word-wrap;
         }
     }
-    if State.library-state == LibraryState.ready: Restore { }
+    if State.library-state == LibraryState.ready && !root.tight: Restore { }
 }

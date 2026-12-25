@@ -39,6 +39,8 @@ pub struct Delays {
     pub reconnect_max: Duration,
     /// Shortest time between two change notifications.
     pub notify: Duration,
+    /// How long something removed can be put back.
+    pub undo: Duration,
 }
 
 impl Default for Delays {
@@ -49,6 +51,7 @@ impl Default for Delays {
             reconnect_min: Duration::from_secs(30),
             reconnect_max: Duration::from_secs(5 * 60),
             notify: Duration::from_millis(50),
+            undo: Duration::from_secs(10),
         }
     }
 }

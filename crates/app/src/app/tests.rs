@@ -525,3 +525,116 @@ fn data_of_a_newer_version_leads_to_the_download() {
     let browsed = controller.local.borrow().browsed.clone();
     assert!(browsed[0].ends_with("/releases/latest"), "{browsed:?}");
 }
+
+fn failed_state(can_retry: bool) -> QueuedState {
+    QueuedState::Failed {
+        message: "x".into(),
+        pages: Vec::new(),
+        can_retry,
+    }
+}
+
+#[test]
+fn every_failed_chapter_is_tried_again_at_once() {
+    let mut snapshot = signed_in(Vec::new());
+    snapshot.queue = vec![
+        queued(1, 1, KOMIKDEX, failed_state(true)),
+        queued(2, 2, KOMIKDEX, failed_state(false)),
+        queued(3, 3, KOMIKDEX, QueuedState::Done),
+        queued(4, 4, KOMIKDEX, failed_state(true)),
+    ];
+    let harness = Harness::new(snapshot);
+    let state = harness.controller.window().global::<State>();
+    assert_eq!((state.get_failed_count(), state.get_retry_count()), (3, 2));
+    let actions = harness.controller.window().global::<Actions>();
+    actions.invoke_retry_all();
+    assert_eq!(harness.take(), [Command::Retry(vec![1, 4])]);
+}
+
+#[test]
+fn what_was_removed_can_be_put_back_with_the_keyboard() {
+    let harness = Harness::new(signed_in(Vec::new()));
+    let window = harness.controller.window();
+    // The folder dialog must not open.
+    window.global::<Actions>().on_add_folder(|| {});
+    assert_eq!(window.global::<State>().get_undo_text(), "");
+    let mut snapshot = signed_in(Vec::new());
+    snapshot.removed = Some(komikdex_core::engine::Removed {
+        chapters: 1,
+        name: "A chapter 1".into(),
+        site: None,
+    });
+    harness.apply(snapshot);
+    assert_eq!(
+        window.global::<State>().get_undo_text(),
+        "Dibuang: A chapter 1"
+    );
+    for _ in 0..15 {
+        harness.key(Key::Tab);
+        // Not on what opens something of its own.
+        harness.key(Key::Return);
+        harness.key(Key::Escape);
+        if harness.take().contains(&Command::UndoRemove) {
+            return;
+        }
+    }
+    panic!("Tab never reached it");
+}
+
+#[test]
+fn a_whole_series_is_ticked_and_removed() {
+    let mut bad = draft(3);
+    bad.problems = vec![Problem::NoNumber];
+    let harness = Harness::new(signed_in(vec![draft(1), draft(2), bad]));
+    let state = harness.controller.window().global::<State>();
+    let actions = harness.controller.window().global::<Actions>();
+    let header = || state.get_drafts().row_data(0).unwrap();
+    let key = header().key;
+    assert!(header().several && header().can_tick && header().ticked);
+    actions.invoke_toggle(key.clone());
+    assert!(!header().ticked);
+    let unticked = harness.controller.local.borrow().memory.unticked.clone();
+    assert!(unticked.contains(&1) && unticked.contains(&2) && !unticked.contains(&3));
+    // With some of them ticked, the box ticks the others.
+    let first = state.get_drafts().row_data(2).unwrap().key;
+    actions.invoke_toggle(first);
+    assert!(!header().ticked);
+    actions.invoke_toggle(key.clone());
+    assert!(header().ticked);
+    actions.invoke_remove_draft(key);
+    // In the order of the list, where problems come first.
+    assert_eq!(harness.take(), [Command::Remove(vec![3, 1, 2])]);
+}
+
+#[test]
+fn signing_out_is_the_last_thing_in_the_menu() {
+    let harness = Harness::new(signed_in(Vec::new()));
+    let window = harness.controller.window();
+    window
+        .global::<Actions>()
+        .invoke_open_account_menu(0.0, 0.0);
+    harness.draw();
+    let items = window.global::<State>().get_menu_items();
+    assert_eq!(items.row_data(items.row_count() - 1).unwrap(), "Keluar");
+    // Return on what is chosen first does no harm.
+    harness.key(Key::Return);
+    assert!(!harness.take().contains(&Command::SignOut(KOMIKDEX)));
+}
+
+#[test]
+fn the_end_is_told_only_to_someone_who_is_elsewhere() {
+    let at = |state| {
+        let mut snapshot = signed_in(Vec::new());
+        snapshot.queue = vec![queued(1, 1, KOMIKDEX, state)];
+        snapshot
+    };
+    let harness = Harness::new(at(QueuedState::Finishing));
+    let told = || harness.controller.local.borrow().told.len();
+    harness.apply(at(QueuedState::Done));
+    assert_eq!(told(), 0);
+    harness.apply(at(QueuedState::Finishing));
+    harness.controller.local.borrow_mut().away = true;
+    harness.apply(at(QueuedState::Done));
+    harness.apply(at(QueuedState::Done));
+    assert_eq!(told(), 1);
+}

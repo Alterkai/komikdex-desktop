@@ -704,6 +704,8 @@ impl Actor {
         let items = self.queue.iter().filter(|item| item.site == id);
         let items: Vec<_> = items.map(|item| item.id).collect();
         self.remove(&items);
+        // While its site is still known.
+        self.forget_removed();
         self.sign_out(id);
         self.backup_site_removed(id);
         if let Err(error) = self.db.forget_site(id) {

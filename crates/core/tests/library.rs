@@ -192,6 +192,7 @@ impl Bench {
                 reconnect_min: Duration::from_millis(20),
                 reconnect_max: Duration::from_millis(80),
                 notify: Duration::from_millis(2),
+                undo: Duration::from_millis(20),
             },
         }
     }

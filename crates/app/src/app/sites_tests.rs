@@ -225,3 +225,34 @@ fn an_old_version_for_one_site_does_not_stop_the_other() {
     harness.apply(snapshot);
     assert!(state(&harness).get_blocked());
 }
+
+#[test]
+fn removing_a_site_is_marked_as_dangerous_and_other_questions_are_not() {
+    let harness = Harness::new(two(Vec::new(), inside()));
+    actions(&harness).invoke_remove_site(BLOG.to_string().into());
+    harness.draw();
+    assert!(state(&harness).get_confirm_danger());
+    // "Batal" has the keyboard.
+    harness.key(Key::Return);
+    assert_eq!(harness.take(), []);
+
+    let mut snapshot = two(Vec::new(), inside());
+    snapshot.queue = vec![queued(9, 9, KOMIKDEX, QueuedState::Waiting)];
+    harness.apply(snapshot);
+    actions(&harness).invoke_sign_out(KOMIKDEX.to_string().into());
+    harness.draw();
+    assert!(!state(&harness).get_confirm_danger());
+}
+
+#[test]
+fn an_ended_session_offers_to_sign_in() {
+    let ended = Account::SignedOut {
+        reason: Some("Sesi kamu sudah berakhir.".into()),
+    };
+    let harness = Harness::new(two(Vec::new(), ended));
+    assert!(state(&harness).get_notice_sign_in());
+    let mut other = two(Vec::new(), inside());
+    other.notice = Some("Lain.".into());
+    harness.apply(other);
+    assert!(!state(&harness).get_notice_sign_in());
+}

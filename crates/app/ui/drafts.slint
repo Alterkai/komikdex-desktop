@@ -8,7 +8,7 @@ component DraftHeader inherits Rectangle {
     in property <bool> first;
     in property <bool> wanted: State.focus-key == item.key;
     // One line while there is room for it.
-    property <bool> wide: root.item.many || root.width >= (root.item.grouped ? 880px : 700px);
+    property <bool> wide: root.item.many || root.width >= (root.item.grouped ? 1000px : 820px);
     callback focused;
 
     height: wide ? 46px : 80px;
@@ -27,11 +27,20 @@ component DraftHeader inherits Rectangle {
         height: 1px;
         background: Theme.border;
     }
+    CheckBox {
+        x: 12px;
+        y: 9px;
+        checked: root.item.ticked;
+        enabled: root.item.can-tick;
+        label: "Pilih semua chapter " + root.item.series;
+        toggled => { Actions.toggle(root.item.key); }
+        focused => { root.focused(); }
+    }
     // Positioned by hand, so the buttons stay the same ones when the width changes.
     name := HorizontalLayout {
-        x: 12px;
+        x: 52px;
         y: 8px;
-        width: root.wide ? min(self.preferred-width, root.width * 0.42) : root.width - 24px;
+        width: root.wide ? min(self.preferred-width, root.width * 0.36) : root.width - 190px;
         height: 34px;
         spacing: 8px;
         alignment: start;
@@ -57,9 +66,9 @@ component DraftHeader inherits Rectangle {
         }
     }
     HorizontalLayout {
-        x: root.wide ? name.x + name.width + 12px : 12px;
+        x: root.wide ? name.x + name.width + 12px : 52px;
         y: root.wide ? 8px : 42px;
-        width: root.width - self.x - 8px;
+        width: root.width - self.x - (root.wide ? 134px : 8px);
         height: 34px;
         spacing: 8px;
         alignment: start;
@@ -105,6 +114,18 @@ component DraftHeader inherits Rectangle {
             focused => { root.focused(); }
         }
     }
+    // At the end of the first line, away from the others.
+    if root.item.several: Button {
+        x: root.width - self.width - 8px;
+        y: 9px;
+        width: 118px;
+        height: 32px;
+        kind: ButtonKind.ghost;
+        text: "Buang semua";
+        label: "Buang semua chapter " + root.item.series;
+        clicked => { Actions.remove-draft(root.item.key); }
+        focused => { root.focused(); }
+    }
 }
 
 // One of the sites a series can go to.
@@ -136,9 +157,13 @@ component SiteRow inherits Rectangle {
             checked: root.item.ticked;
             enabled: root.item.can-tick;
             fixed: root.item.ticked;
-            label: "Unggah ke " + root.item.series;
+            label: "Unggah ke " + root.item.series
+                + (self.enabled ? "" : ", satu-satunya tujuan jadi tidak bisa dilepas");
             toggled => { Actions.toggle-site(root.item.key); }
             focused => { root.focused(); }
+            if !root.item.can-tick: Tooltip {
+                text: @markdown("Tujuan terakhir tidak bisa dilepas. Pilih situs lain dulu.");
+            }
         }
         Label {
             width: min(self.preferred-width, root.width * 0.28);

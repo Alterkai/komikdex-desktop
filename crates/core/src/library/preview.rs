@@ -18,7 +18,10 @@ use crate::process::{self, Budget, Layout};
 use crate::rules::ImageRules;
 use crate::secret::Secret;
 
+/// The part that is looked at first.
 const CROP: (u32, u32) = (320, 400);
+/// Most pixels handed over of a side. A longer page is cut around that part.
+const SHOWN_PIXELS: u32 = 4_000_000;
 /// Places looked at for the busiest part of a page, across and down.
 const PLACES: (u32, u32) = (3, 7);
 
@@ -88,17 +91,12 @@ impl Picture {
         })
     }
 
-    fn crop(&self, (left, top): (u32, u32), (width, height): (u32, u32)) -> Vec<u8> {
+    fn rows(&self, top: u32, height: u32) -> Vec<u8> {
         let row = self.width as usize * 3;
-        let mut out = Vec::with_capacity((width * height * 3) as usize);
-        for y in top..top + height {
-            let start = y as usize * row + left as usize * 3;
-            out.extend_from_slice(&self.pixels[start..start + width as usize * 3]);
-        }
-        out
+        self.pixels[top as usize * row..(top + height) as usize * row].to_vec()
     }
 
-    /// Where the crop shows most detail; margins and flat skies say nothing.
+    /// Where a part shows most detail; margins and flat skies say nothing.
     fn busiest(&self, size: (u32, u32)) -> (u32, u32) {
         let place = |free: u32, at: u32, of: u32| {
             (u64::from(free) * u64::from(at) / u64::from(of - 1)) as u32
@@ -135,7 +133,7 @@ impl Picture {
     }
 }
 
-/// Both sides of `data` under `settings`, cut from the same place.
+/// Both sides of `data` under `settings`, at the same size.
 fn compare(
     page: String,
     data: &[u8],
@@ -170,19 +168,23 @@ fn compare(
     let bytes = small.iter().map(Vec::len).sum();
     let size = (CROP.0.min(old.width), CROP.1.min(old.height));
     let at = old.busiest(size);
+    let shown = (SHOWN_PIXELS / old.width).clamp(size.1, old.height);
+    let top = (at.1 + size.1 / 2).saturating_sub(shown / 2);
+    let top = top.min(old.height - shown);
     let side = |picture: &Picture, bytes: usize, width, height| SampleSide {
         bytes: bytes as u64,
         width,
         height,
-        crop_width: size.0,
-        crop_height: size.1,
-        crop: picture.crop(at, size),
+        crop_width: old.width,
+        crop_height: shown,
+        crop: picture.rows(top, shown),
     };
     Ok(Sample {
         page,
         settings,
         before: side(&old, data.len(), old.width, old.height),
         after: side(&new, bytes, width, height),
+        middle: (at.0 + size.0 / 2, at.1 - top + size.1 / 2),
         replaces: is_worth(data.len(), &small, rules, &settings),
         slices: small.len(),
     })
@@ -338,7 +340,8 @@ mod tests {
         let s = sample(&png(800, 1200), settings).unwrap();
         assert_eq!((s.before.width, s.before.height), (800, 1200));
         assert_eq!((s.after.width, s.after.height), (400, 600));
-        assert_eq!((s.before.crop_width, s.before.crop_height), CROP);
+        assert_eq!((s.before.crop_width, s.before.crop_height), (800, 1200));
+        assert!((160..=640).contains(&s.middle.0) && (200..=1000).contains(&s.middle.1));
         assert_eq!(s.before.crop.len(), s.after.crop.len());
         let off: u64 = (s.before.crop.iter().zip(&s.after.crop))
             .map(|(a, b)| u64::from(a.abs_diff(*b)))
@@ -351,6 +354,15 @@ mod tests {
         let s = sample(&png(400, 2000), OptimizeSettings::default()).unwrap();
         assert_eq!((s.after.width, s.after.height, s.slices), (400, 2000, 4));
         assert!(s.replaces);
+    }
+
+    #[test]
+    fn a_very_long_page_is_cut_around_the_part_worth_seeing() {
+        let s = sample(&png(1000, 9000), OptimizeSettings::default()).unwrap();
+        assert_eq!((s.before.crop_width, s.before.crop_height), (1000, 4000));
+        assert_eq!(s.before.crop.len(), 1000 * 4000 * 3);
+        assert_eq!(s.after.crop.len(), s.before.crop.len());
+        assert!((200..=3800).contains(&s.middle.1), "{:?}", s.middle);
     }
 
     #[test]

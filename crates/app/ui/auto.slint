@@ -1,6 +1,6 @@
 // Backups that start by themselves: what the backup page says of them, and
 // their settings.
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { MangaRow } from "state.slint";
 import { Button, ButtonKind, TextField, CheckBox, Choice, Surface, Muted, Label } from "components.slint";
@@ -125,145 +125,156 @@ export component AutoDialog inherits Dialog {
         font-size: 18px;
         font-weight: 700;
     }
-    VerticalLayout {
-        spacing: 6px;
-        Label {
-            text: "Jadwal";
-            font-weight: 600;
-        }
-        HorizontalLayout {
-            height: 34px;
-            spacing: 8px;
-            alignment: start;
-            Choice {
-                label: "Jadwal";
-                options: ["Mati", "Harian", "Mingguan"];
-                selected: Auto.every;
-                chosen(i) => {
-                    Auto.every = i;
-                    Auto.edited();
+    // In a low window these scroll, and the buttons stay.
+    ScrollView {
+        height: min(settings.preferred-height, max(120px, root.height - 170px));
+        content-width: self.visible-width;
+        content-height: settings.preferred-height;
+        settings := VerticalLayout {
+            width: parent.width;
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 6px;
+                Label {
+                    text: "Jadwal";
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 8px;
+                    alignment: start;
+                    Choice {
+                        label: "Jadwal";
+                        first: true;
+                        options: ["Mati", "Harian", "Mingguan"];
+                        selected: Auto.every;
+                        chosen(i) => {
+                            Auto.every = i;
+                            Auto.edited();
+                        }
+                    }
+                    if Auto.every != 0: Label {
+                        text: "jam";
+                        color: Theme.text-secondary;
+                    }
+                    if Auto.every != 0: TextField {
+                        width: 68px;
+                        value: Auto.time;
+                        placeholder: "20.00";
+                        label: "Jam cadangan";
+                        edited(t) => {
+                            Auto.time = t;
+                            Auto.edited();
+                        }
+                        accepted => { root.save(); }
+                    }
+                }
+                if Auto.every == 2: Choice {
+                    label: "Hari";
+                    options: ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+                    selected: Auto.weekday;
+                    chosen(i) => {
+                        Auto.weekday = i;
+                        Auto.edited();
+                    }
                 }
             }
-            if Auto.every != 0: Label {
-                text: "jam";
-                color: Theme.text-secondary;
-            }
-            if Auto.every != 0: TextField {
-                width: 68px;
-                value: Auto.time;
-                placeholder: "20.00";
-                label: "Jam cadangan";
-                edited(t) => {
-                    Auto.time = t;
-                    Auto.edited();
+            if Auto.every != 0: VerticalLayout {
+                spacing: 6px;
+                Label {
+                    text: "Manga";
+                    font-weight: 600;
                 }
-                accepted => { root.save(); }
-            }
-        }
-        if Auto.every == 2: Choice {
-            label: "Hari";
-            options: ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
-            selected: Auto.weekday;
-            chosen(i) => {
-                Auto.weekday = i;
-                Auto.edited();
-            }
-        }
-    }
-    if Auto.every != 0: VerticalLayout {
-        spacing: 6px;
-        Label {
-            text: "Manga";
-            font-weight: 600;
-        }
-        HorizontalLayout {
-            height: 34px;
-            spacing: 8px;
-            Choice {
-                label: "Manga";
-                options: ["Semua, termasuk yang baru", "Pilih sendiri"];
-                selected: Auto.which;
-                chosen(i) => {
-                    Auto.which = i;
-                    Auto.edited();
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 8px;
+                    Choice {
+                        label: "Manga";
+                        options: ["Semua, termasuk yang baru", "Pilih sendiri"];
+                        selected: Auto.which;
+                        chosen(i) => {
+                            Auto.which = i;
+                            Auto.edited();
+                        }
+                    }
+                    if Auto.which == 1 && Auto.searchable: TextField {
+                        key: "auto-search";
+                        value: Auto.search;
+                        placeholder: "Cari judul";
+                        label: "Cari judul manga";
+                        edited(t) => {
+                            Auto.search = t;
+                            Auto.edited();
+                        }
+                    }
+                    if !(Auto.which == 1 && Auto.searchable): Rectangle { }
                 }
-            }
-            if Auto.which == 1 && Auto.searchable: TextField {
-                key: "auto-search";
-                value: Auto.search;
-                placeholder: "Cari judul";
-                label: "Cari judul manga";
-                edited(t) => {
-                    Auto.search = t;
-                    Auto.edited();
-                }
-            }
-            if !(Auto.which == 1 && Auto.searchable): Rectangle { }
-        }
-        if Auto.which == 1: Rectangle {
-            height: 138px;
-            background: Theme.canvas;
-            border-width: 1px;
-            border-color: Theme.border;
-            border-radius: Theme.radius;
-            clip: true;
-            if Auto.mangas.length == 0: Muted { text: "Tidak ketemu. Coba kata lain."; }
-            list := ListView {
-                property <int> last-focused;
-                function reveal(index: int) {
-                    self.ensure-row-visible(
-                        clamp(index >= self.last-focused ? index + 1 : index - 1, 0, Auto.mangas.length - 1),
-                        ScrollBehavior.instant);
-                    self.last-focused = index;
-                }
-                x: 1px;
-                y: 1px;
-                width: parent.width - 2px;
-                height: parent.height - 2px;
-                for item[index] in Auto.mangas: Tickable {
-                    item: item;
-                    focused => { list.reveal(index); }
+                if Auto.which == 1: Rectangle {
+                    height: 138px;
+                    background: Theme.canvas;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    clip: true;
+                    if Auto.mangas.length == 0: Muted { text: "Tidak ketemu. Coba kata lain."; }
+                    list := ListView {
+                        property <int> last-focused;
+                        function reveal(index: int) {
+                            self.ensure-row-visible(
+                                clamp(index >= self.last-focused ? index + 1 : index - 1, 0, Auto.mangas.length - 1),
+                                ScrollBehavior.instant);
+                            self.last-focused = index;
+                        }
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        for item[index] in Auto.mangas: Tickable {
+                            item: item;
+                            focused => { list.reveal(index); }
+                        }
+                    }
                 }
             }
-        }
-    }
-    VerticalLayout {
-        spacing: 6px;
-        Label {
-            text: "Versi lama chapter yang berubah";
-            font-weight: 600;
-        }
-        HorizontalLayout {
-            height: 34px;
-            spacing: 8px;
-            alignment: start;
-            Choice {
-                label: "Versi lama";
-                options: ["Simpan sementara", "Simpan selamanya"];
-                selected: Auto.keep;
-                chosen(i) => {
-                    Auto.keep = i;
-                    Auto.edited();
+            VerticalLayout {
+                spacing: 6px;
+                Label {
+                    text: "Versi lama chapter yang berubah";
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 8px;
+                    alignment: start;
+                    Choice {
+                        label: "Versi lama";
+                        options: ["Simpan sementara", "Simpan selamanya"];
+                        selected: Auto.keep;
+                        chosen(i) => {
+                            Auto.keep = i;
+                            Auto.edited();
+                        }
+                    }
+                    if Auto.keep == 0: TextField {
+                        width: 60px;
+                        value: Auto.days;
+                        label: "Berapa hari versi lama disimpan";
+                        edited(t) => {
+                            Auto.days = t;
+                            Auto.edited();
+                        }
+                        accepted => { root.save(); }
+                    }
+                    if Auto.keep == 0: Label {
+                        text: "hari";
+                        color: Theme.text-secondary;
+                    }
+                }
+                Muted {
+                    text: "Ada di folder “Versi lama” di dalam folder cadangan. Salinan terbaru tidak pernah dihapus otomatis.";
+                    wrap: word-wrap;
                 }
             }
-            if Auto.keep == 0: TextField {
-                width: 60px;
-                value: Auto.days;
-                label: "Berapa hari versi lama disimpan";
-                edited(t) => {
-                    Auto.days = t;
-                    Auto.edited();
-                }
-                accepted => { root.save(); }
-            }
-            if Auto.keep == 0: Label {
-                text: "hari";
-                color: Theme.text-secondary;
-            }
-        }
-        Muted {
-            text: "Ada di folder “Versi lama” di dalam folder cadangan. Salinan terbaru tidak pernah dihapus otomatis.";
-            wrap: word-wrap;
         }
     }
     HorizontalLayout {
@@ -278,7 +289,6 @@ export component AutoDialog inherits Dialog {
         Button {
             text: "Batal";
             clicked => { root.dismissed(); }
-            init => { self.take-focus(); }
         }
         Button {
             text: "Simpan";

@@ -13,11 +13,12 @@ use komikdex_core::engine::{
 };
 use komikdex_core::schedule;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::eta::Estimator;
-use crate::geometry::{self, Geometry};
+use crate::geometry::{self, Geometry, Placed};
 use crate::library::{self, Choices};
+use crate::news;
 use crate::view::{self, Memory, parse_chapter_key};
 use crate::{
     Actions, AppWindow, DraftItem, MangaRow, PresetRow, QueueItem, RecentRow, Screen, SearchItem,
@@ -116,6 +117,11 @@ struct Local {
     /// The library was asked for since signing in, so the tabs can be right.
     asked_library: bool,
     modifiers: winit::keyboard::ModifiersState,
+    /// Another window has the keyboard.
+    away: bool,
+    /// Tests look here for what was told outside the window.
+    #[cfg(test)]
+    told: Vec<news::News>,
     /// "Nanti": the update bar stays away until the next start.
     update_hidden: bool,
     /// Install the downloaded version once nothing is at work.
@@ -228,9 +234,11 @@ impl Controller {
     /// Draws `snapshot`; `now` feeds the time estimate.
     pub fn apply(&self, snapshot: Snapshot, now: Instant) {
         let was_ready = self.update_state() == Some(UpdateState::Ready);
-        let (signed_out, no_images);
+        let (signed_out, no_images, news);
         {
             let mut local = self.local.borrow_mut();
+            let away = local.away;
+            news = away.then(|| news::between(&local.snapshot, &snapshot, schedule::now()));
             let was_in = site_actions::signed_in(&local.snapshot);
             signed_out = was_in && !site_actions::signed_in(&snapshot);
             no_images = local.snapshot.komikdex().signed_in() && !snapshot.komikdex().signed_in();
@@ -268,6 +276,9 @@ impl Controller {
             self.window.invoke_close_library(restoring);
         }
         self.refresh();
+        if let Some(news) = news.flatten() {
+            self.tell(news);
+        }
 
         let ask = {
             let mut local = self.local.borrow_mut();
@@ -284,6 +295,16 @@ impl Controller {
         self.follow_update(was_ready);
     }
 
+    /// Outside the window, as nobody looks at it now.
+    fn tell(&self, news: news::News) {
+        #[cfg(test)]
+        self.local.borrow_mut().told.push(news.clone());
+        self.window.window().with_winit_window(|window| {
+            window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+            news::tell(news, window);
+        });
+    }
+
     /// Writes everything derived from the snapshot into the window.
     fn refresh(&self) {
         let state = self.window.global::<State>();
@@ -296,8 +317,11 @@ impl Controller {
         if notice.is_none() {
             local.dismissed_notice = None;
         }
-        let notice = notice.filter(|notice| local.dismissed_notice.as_ref() != Some(notice));
-        state.set_notice(notice.unwrap_or_default().into());
+        let (notice, sign_in) = notice
+            .filter(|(notice, _)| local.dismissed_notice.as_ref() != Some(notice))
+            .unwrap_or_default();
+        state.set_notice(notice.into());
+        state.set_notice_sign_in(sign_in);
         update_actions::show(&state, local);
         let snapshot = &local.snapshot;
 
@@ -322,6 +346,9 @@ impl Controller {
         sync::sync(&*self.drafts, list.rows, |row| &row.key);
 
         let rows = view::queue(snapshot, &local.memory);
+        state.set_retry_count(rows.iter().filter(|row| row.can_retry).count() as i32);
+        state.set_failed_count(view::failed(snapshot) as i32);
+        state.set_undo_text(view::removed(snapshot).into());
         sync::sync(&*self.queue, rows, |row| &row.key);
         let chapters = snapshot.queue.chunk_by(|a, b| a.chapter == b.chapter);
         state.set_queue_count(chapters.count() as i32);
@@ -497,15 +524,11 @@ impl Controller {
         let menu = self.local.borrow_mut().menu.take();
         let index = usize::try_from(index).ok();
         match (menu, index) {
-            (Some(Menu::Account), Some(index)) => {
-                let alone = self.local.borrow().snapshot.sites.len() == 1;
-                match index {
-                    0 if alone => self.sign_out(&KOMIKDEX.to_string(), false),
-                    0 => self.open_sites(),
-                    1 if alone => self.open_sites(),
-                    _ => self.window.invoke_open_about(),
-                }
-            }
+            (Some(Menu::Account), Some(index)) => match index {
+                0 => self.open_sites(),
+                1 => self.window.invoke_open_about(),
+                _ => self.sign_out(&KOMIKDEX.to_string(), false),
+            },
             (Some(Menu::Group(ids)), Some(index)) => {
                 let group = {
                     let local = self.local.borrow();
@@ -524,9 +547,10 @@ impl Controller {
         let alone = self.local.borrow().snapshot.sites.len() == 1;
         let items = match alone {
             true => vec![
-                "Keluar".into(),
                 "Tambah situs WordPress…".into(),
                 "Tentang".into(),
+                // Not first: that is what Enter chooses.
+                "Keluar".into(),
             ],
             false => vec!["Situs dan akun…".into(), "Tentang".into()],
         };
@@ -539,6 +563,7 @@ impl Controller {
         state.set_confirm_body(body.into());
         state.set_confirm_yes(yes.into());
         state.set_confirm_no(no.into());
+        state.set_confirm_danger(matches!(kind, Confirm::RemoveSite(_)));
         self.local.borrow_mut().confirm = Some(kind);
         self.window.invoke_open_confirm();
     }
@@ -666,15 +691,26 @@ impl Controller {
         on!(on_dismiss_notice, |this| {
             {
                 let mut local = this.local.borrow_mut();
-                local.dismissed_notice = view::notice(&local.snapshot);
+                local.dismissed_notice = view::notice(&local.snapshot).map(|(notice, _)| notice);
             }
             this.refresh();
         });
         on!(on_toggle, |this, key| {
-            if let Some(id) = parse_chapter_key(&key) {
-                let unticked = &mut this.local.borrow_mut().memory.unticked;
-                if !unticked.remove(&id) {
-                    unticked.insert(id);
+            let ids = this.chapters(&key);
+            {
+                let mut local = this.local.borrow_mut();
+                let local = &mut *local;
+                // Of a series, those that cannot start yet keep what was chosen.
+                let ready = |id: &ChapterId| {
+                    let mut drafts = local.snapshot.drafts.iter();
+                    drafts.any(|d| d.id == *id && d.problems.is_empty())
+                };
+                let ids: Vec<ChapterId> = ids.into_iter().filter(ready).collect();
+                let unticked = &mut local.memory.unticked;
+                if ids.iter().any(|id| unticked.contains(id)) {
+                    unticked.retain(|id| !ids.contains(id));
+                } else {
+                    unticked.extend(ids);
                 }
             }
             this.refresh();
@@ -725,6 +761,12 @@ impl Controller {
             let ids = parse_chapter_key(&key).into_iter().collect();
             this.send(Command::Retry(ids));
         });
+        on!(on_retry_all, |this| {
+            let failed = this.queue.iter().filter(|row| row.can_retry);
+            let ids = failed.filter_map(|row| parse_chapter_key(&row.key));
+            this.send(Command::Retry(ids.collect()));
+        });
+        on!(on_undo_remove, |this| this.send(Command::UndoRemove));
         on!(on_remove_queued, |this, key| {
             let ids = view::queued_behind(&this.local.borrow().snapshot, &key);
             this.send(Command::Remove(ids));
@@ -852,6 +894,9 @@ impl Controller {
             };
             if !std::mem::replace(&mut placed, true) {
                 window.with_winit_window(keep_on_screen);
+                if let Some(size) = window.with_winit_window(fit_on_screen).flatten() {
+                    window.set_size(size);
+                }
             }
             match event {
                 WindowEvent::HoveredFile(_) => this.window.global::<State>().set_drop_hover(true),
@@ -859,6 +904,7 @@ impl Controller {
                     this.window.global::<State>().set_drop_hover(false)
                 }
                 WindowEvent::DroppedFile(path) => this.dropped(path.clone()),
+                WindowEvent::Focused(focused) => this.local.borrow_mut().away = !focused,
                 WindowEvent::ModifiersChanged(modifiers) => {
                     this.local.borrow_mut().modifiers = modifiers.state();
                 }
@@ -955,4 +1001,28 @@ fn keep_on_screen(window: &winit::window::Window) {
     if let (false, Some(&(x, y, ..))) = (here.visible_on(&screens), screens.first()) {
         window.set_outer_position(winit::dpi::PhysicalPosition::new(x + 60, y + 60));
     }
+}
+
+/// Moves a window that reaches past the bottom of its screen, and returns the size
+/// it should get when it is too large for it.
+fn fit_on_screen(window: &winit::window::Window) -> Option<slint::PhysicalSize> {
+    let screen = window.current_monitor()?;
+    let at = window.outer_position().ok()?;
+    if window.is_maximized() {
+        return None;
+    }
+    let (outer, inner) = (window.outer_size(), window.inner_size());
+    let now = Placed {
+        at: (at.x, at.y),
+        outer: (outer.width, outer.height),
+        inner: (inner.width, inner.height),
+    };
+    let (from, size) = (screen.position(), screen.size());
+    let screen = (from.x, from.y, size.width, size.height);
+    let fitted = now.fitted(screen, window.scale_factor() as f32);
+    if fitted.at != now.at {
+        let (x, y) = fitted.at;
+        window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+    }
+    (fitted.inner != now.inner).then(|| slint::PhysicalSize::new(fitted.inner.0, fitted.inner.1))
 }

@@ -27,6 +27,8 @@ export struct DraftItem {
     signed-out: bool,
     // Header rows: such rows follow.
     many: bool,
+    // Header rows: more than one chapter.
+    several: bool,
     // There are groups to choose from.
     grouped: bool,
     series: string,
@@ -149,6 +151,8 @@ export global State {
     in property <string> code;
     in property <string> url;
     in property <string> notice;
+    // It says that a session ended.
+    in property <bool> notice-sign-in;
     // A chapter waits for a group and the account is in none.
     in property <bool> no-group;
     in property <string> version;
@@ -178,6 +182,11 @@ export global State {
 
     in property <[QueueItem]> queue;
     in property <int> queue-count;
+    // Chapters that failed, and how many rows of them can be tried again.
+    in property <int> failed-count;
+    in property <int> retry-count;
+    // What was just removed; empty once it cannot be put back.
+    in property <string> undo-text;
     in property <string> overall;
     in property <bool> paused;
     in property <bool> can-pause;
@@ -284,6 +293,10 @@ export global State {
     // The page shown was made with the settings chosen now.
     in property <bool> preview-current;
     in property <string> preview-page;
+    // The place in the pictures that is in the middle.
+    in-out property <length> preview-x;
+    in-out property <length> preview-y;
+    in-out property <bool> preview-large;
     in property <string> preview-note;
     in property <image> preview-before;
     in property <string> preview-before-size;
@@ -295,6 +308,7 @@ export global State {
     in property <string> confirm-body;
     in property <string> confirm-yes;
     in property <string> confirm-no;
+    in property <bool> confirm-danger;
 }
 
 export global Actions {
@@ -311,6 +325,7 @@ export global Actions {
     callback dismiss-notice();
     callback check-version();
 
+    // Header rows: every chapter of the series.
     callback toggle(key: string);
     callback set-number(key: string, text: string);
     callback set-title(key: string, text: string);
@@ -334,6 +349,8 @@ export global Actions {
     callback pause-resume();
     callback clear-finished();
     callback retry(key: string);
+    callback retry-all();
+    callback undo-remove();
     callback remove-queued(key: string);
     callback toggle-pages(key: string);
 

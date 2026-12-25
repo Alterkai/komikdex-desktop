@@ -50,6 +50,7 @@ struct Bench {
     engine: Option<RealEngine>,
     notify: Duration,
     reconnect: Duration,
+    undo: Duration,
     update: Option<UpdateConfig>,
     /// What the engine said about staying awake.
     awake: Arc<Mutex<Vec<bool>>>,
@@ -62,6 +63,7 @@ fn delays() -> Delays {
         reconnect_min: Duration::from_millis(20),
         reconnect_max: Duration::from_millis(80),
         notify: Duration::from_millis(2),
+        undo: Duration::from_millis(20),
     }
 }
 
@@ -105,6 +107,7 @@ impl Bench {
             engine: None,
             notify: delays().notify,
             reconnect: Duration::from_millis(20),
+            undo: delays().undo,
             update: None,
             awake: Arc::default(),
         }
@@ -137,6 +140,7 @@ impl Bench {
                 notify: self.notify,
                 reconnect_min: self.reconnect,
                 reconnect_max: self.reconnect * 4,
+                undo: self.undo,
                 ..delays()
             },
         }
@@ -450,6 +454,108 @@ fn removing_the_running_chapter_cancels_and_cleans_it() {
     assert_eq!(s.queue.len(), 1);
     assert_eq!(bench.published(), [2.0]);
     assert_eq!(bench.work_dirs(), 0);
+}
+
+fn numbers(s: &Snapshot) -> (Vec<&str>, Vec<&str>) {
+    let drafts = s.drafts.iter().map(|d| d.number.as_str());
+    let queue = s.queue.iter().map(|q| q.number.as_str());
+    (drafts.collect(), queue.collect())
+}
+
+/// With enough time to undo.
+fn undoable() -> Bench {
+    let mut bench = Bench::new();
+    bench.undo = Duration::from_secs(60);
+    bench.start();
+    bench.wait(signed_in);
+    bench
+}
+
+#[test]
+fn what_was_removed_goes_back_where_it_was() {
+    let bench = undoable();
+    let s = bench.drafts(&[1, 2, 3, 4, 5]);
+    let id = |n: usize| s.drafts[n - 1].id;
+    bench.send(Command::SetTitle(id(2), "Diketik".into()));
+    bench.send(Command::Remove(vec![id(2)]));
+    let gone = bench.wait(|s| s.drafts.len() == 4);
+    let removed = gone.removed.unwrap();
+    assert_eq!(
+        (removed.chapters, removed.name.as_str(), removed.site),
+        (1, "Judul Manga chapter 2", None)
+    );
+    // Those removed soon after belong to the same undo.
+    bench.send(Command::Remove(vec![id(5), id(1)]));
+    let gone = bench.wait(|s| s.drafts.len() == 2);
+    assert_eq!(gone.removed.unwrap().chapters, 3);
+    bench.send(Command::UndoRemove);
+    let back = bench.wait(ready(5));
+    assert_eq!(numbers(&back).0, ["1", "2", "3", "4", "5"]);
+    assert_eq!(back.drafts[1].title, "Diketik");
+    assert_eq!(back.removed, None);
+
+    bench.send(Command::Pause);
+    bench.send(Command::Start(ids(&back)));
+    bench.wait(|s| s.queue.len() == 5);
+    bench.send(Command::Remove(vec![id(3)]));
+    bench.wait(|s| s.queue.len() == 4);
+    bench.send(Command::UndoRemove);
+    let back = bench.wait(|s| s.queue.len() == 5);
+    assert_eq!(numbers(&back).1, ["1", "2", "3", "4", "5"]);
+}
+
+#[test]
+fn a_running_chapter_that_was_removed_by_mistake_goes_on() {
+    let bench = undoable();
+    bench.slow_uploads(60);
+    let s = bench.drafts(&[1, 2]);
+    bench.send(Command::Start(ids(&s)));
+    let s = bench.wait(uploading);
+    let first = s.queue[0].id;
+    bench.send(Command::Remove(vec![first]));
+    // Before and after it has stopped.
+    bench.send(Command::UndoRemove);
+    bench.wait(|s| s.queue.len() == 2 && uploading(s));
+    bench.send(Command::Remove(vec![first]));
+    bench.wait(|s| s.queue.len() == 1 && uploading(s));
+    bench.send(Command::UndoRemove);
+    let s = bench.wait(|s| all_done(s) && s.queue.len() == 2);
+    assert_eq!(s.queue[0].id, first);
+    let mut published = bench.published();
+    published.sort_by(f64::total_cmp);
+    assert_eq!(published, [1.0, 2.0]);
+    assert_eq!(bench.work_dirs(), 0);
+}
+
+#[test]
+fn a_folder_that_is_added_again_is_not_listed_twice() {
+    let bench = undoable();
+    let s = bench.drafts(&[1, 2]);
+    bench.send(Command::Remove(ids(&s)));
+    bench.wait(|s| s.drafts.is_empty());
+    bench.add(&[&bench.path("Judul Manga/Ch 1")]);
+    let s = bench.wait(ready(1));
+    assert_eq!(s.removed, None);
+    bench.send(Command::UndoRemove);
+    bench.send(Command::SetTitle(s.drafts[0].id, "Sesudah".into()));
+    let s = bench.wait(|s| s.drafts.iter().any(|d| d.title == "Sesudah"));
+    assert_eq!(s.drafts.len(), 1);
+}
+
+#[test]
+fn the_time_to_undo_ends() {
+    let mut bench = Bench::new();
+    bench.undo = Duration::from_millis(300);
+    bench.start();
+    bench.wait(signed_in);
+    let s = bench.drafts(&[1]);
+    bench.send(Command::Remove(ids(&s)));
+    bench.wait(|s| s.removed.is_some());
+    bench.wait(|s| s.removed.is_none());
+    bench.send(Command::UndoRemove);
+    bench.send(Command::Pause);
+    let s = bench.wait(|s| s.paused);
+    assert!(s.drafts.is_empty());
 }
 
 #[test]

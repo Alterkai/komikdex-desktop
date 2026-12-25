@@ -351,6 +351,7 @@ impl Controller {
 
     pub(super) fn close_analysis(&self) {
         self.local.borrow_mut().awaiting_analysis = false;
+        self.window.global::<State>().set_preview_large(false);
     }
 
     pub(super) fn set_auto(&self, auto: bool) {
@@ -535,6 +536,11 @@ fn dialog_settings(state: &State<'_>) -> OptimizeSettings {
 }
 
 fn show_sample(state: &State<'_>, sample: &Sample) {
+    // Another try of the same page is compared at the same place.
+    if state.get_preview_page() != sample.page.as_str() {
+        state.set_preview_x(sample.middle.0 as f32);
+        state.set_preview_y(sample.middle.1 as f32);
+    }
     state.set_preview_page(sample.page.as_str().into());
     state.set_preview_before(picture(&sample.before));
     state.set_preview_before_size(library::side_words(&sample.before, None).into());

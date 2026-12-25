@@ -118,6 +118,8 @@ impl Bench {
                 reconnect_min: Duration::from_millis(20),
                 reconnect_max: Duration::from_millis(80),
                 notify: Duration::from_millis(2),
+                // As good as never: what ends it earlier is what matters here.
+                undo: Duration::from_secs(60),
             },
         }
     }
@@ -511,6 +513,29 @@ fn a_plan_is_for_every_site() {
     assert!(s.queue.iter().all(|q| q.publish == Publish::Draft));
     for world in [&bench.komikdex, &bench.wordpress] {
         assert_eq!(world.lock().unwrap().unpublished[0].3, "draft");
+    }
+}
+
+#[test]
+fn one_site_of_a_chapter_goes_back_beside_the_other() {
+    let bench = Bench::both();
+    bench.send(Command::Pause);
+    bench.start_all(&[1, 2]);
+    let s = bench.wait(|s| s.queue.len() == 4);
+    let of = |s: &Snapshot| {
+        s.queue
+            .iter()
+            .map(|q| (q.chapter, q.site))
+            .collect::<Vec<_>>()
+    };
+    let before = of(&s);
+    for at in 0..4 {
+        bench.send(Command::Remove(vec![s.queue[at].id]));
+        let gone = bench.wait(|s| s.queue.len() == 3);
+        assert_eq!(gone.removed.unwrap().site, Some(before[at].1));
+        bench.send(Command::UndoRemove);
+        let back = bench.wait(|s| s.queue.len() == 4);
+        assert_eq!(of(&back), before);
     }
 }
 

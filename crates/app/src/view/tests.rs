@@ -632,5 +632,5 @@ fn a_session_that_ended_elsewhere_is_told() {
     assert_eq!(notice(&snap), None);
     let reason = Some("Masuk lagi.".into());
     snap.sites[1].account = Account::SignedOut { reason };
-    assert_eq!(notice(&snap).as_deref(), Some("Blogku: Masuk lagi."));
+    assert_eq!(notice(&snap), Some(("Blogku: Masuk lagi.".into(), true)));
 }

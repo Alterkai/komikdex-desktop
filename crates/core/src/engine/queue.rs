@@ -27,11 +27,11 @@ pub(super) enum Stop {
 
 pub(super) struct Running {
     run: u64,
-    id: ChapterId,
+    pub id: ChapterId,
     pub site: SiteId,
     api: Arc<Api>,
     cancel: CancellationToken,
-    stop: Option<Stop>,
+    pub stop: Option<Stop>,
     request: UploadRequest,
 }
 
@@ -234,7 +234,9 @@ impl Actor {
             return;
         };
         if running.stop == Some(Stop::Remove) {
-            self.abandon(&running.api, &running.request);
+            if !self.removed_stopped(running.id, result) {
+                self.abandon(&running.api, &running.request);
+            }
             return;
         }
         let site = running.site;
@@ -291,7 +293,7 @@ impl Actor {
         });
     }
 
-    fn abandon(&self, api: &Api, request: &UploadRequest) {
+    pub fn abandon(&self, api: &Api, request: &UploadRequest) {
         let _ = upload::abandon(&self.data_dir, api.base(), request);
         self.tidy();
     }
@@ -403,27 +405,6 @@ impl Actor {
             .map(QueueItem::chapter)
             .collect();
         self.queue.retain(|q| kept.contains(&q.chapter()));
-    }
-
-    pub fn remove(&mut self, ids: &[ChapterId]) {
-        self.drafts.retain(|d| !ids.contains(&d.id));
-        let running = self.running.as_ref().map(|r| r.id);
-        if running.is_some_and(|id| ids.contains(&id)) {
-            self.stop_running(Stop::Remove);
-        }
-        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queue)
-            .into_iter()
-            .partition(|q| ids.contains(&q.id));
-        self.queue = kept;
-        for item in removed {
-            // The running one is cleaned up once it has stopped.
-            if Some(item.id) != running
-                && !matches!(item.state, ItemState::Done)
-                && let Some(api) = self.site(item.site).map(|site| site.api.clone())
-            {
-                self.abandon(&api, &item.request());
-            }
-        }
     }
 
     pub fn retry(&mut self, ids: &[ChapterId]) {

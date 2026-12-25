@@ -274,7 +274,13 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
         };
         let header_row = result.rows.len();
         let (group, group_unset) = series_group(komikdex, &members);
+        let tickable = members.iter().filter(|d| can_start(d));
+        let ticked = |d: &&&Draft| !memory.unticked.contains(&d.id);
+        let can_tick = tickable.clone().next().is_some();
         result.rows.push(DraftItem {
+            several: members.len() > 1,
+            can_tick,
+            ticked: can_tick && tickable.clone().all(|d| ticked(&d)),
             group: group.into(),
             group_unset,
             key: header_key.as_str().into(),
@@ -690,6 +696,22 @@ fn tally(queue: &[Queued]) -> Tally {
     tally
 }
 
+/// Chapters that failed on some site.
+pub fn failed(snapshot: &Snapshot) -> usize {
+    tally(&snapshot.queue).failed
+}
+
+pub fn any_unfinished(snapshot: &Snapshot) -> bool {
+    snapshot.queue.iter().any(|c| !is_finished(c))
+}
+
+/// Chapters wait for someone to sign in or to update the app.
+pub fn needs_person(snapshot: &Snapshot) -> bool {
+    let waits = |site: &Site| is_signed_out(site) || site.outdated.is_some();
+    let mut left = snapshot.queue.iter().filter(|c| !is_finished(c));
+    left.any(|c| snapshot.site(c.site).is_some_and(waits))
+}
+
 /// The one line above the queue.
 pub fn overall(snapshot: &Snapshot, remaining: Option<Duration>, now: i64) -> String {
     let queue = &snapshot.queue;
@@ -825,16 +847,33 @@ pub fn uploads_left(snapshot: &Snapshot, site: SiteId) -> usize {
 }
 
 /// Says where a session ended while other sites go on, as nothing else would.
-pub fn notice(snapshot: &Snapshot) -> Option<String> {
+/// Whether signing in helps comes along.
+pub fn notice(snapshot: &Snapshot) -> Option<(String, bool)> {
     let ended = |site: &Site| match &site.account {
         Account::SignedOut { reason } => {
             let reason = reason.as_ref()?;
-            Some(format!("{}: {reason}", site.name))
+            Some((format!("{}: {reason}", site.name), true))
         }
         _ => None,
     };
-    let own = snapshot.notice.clone();
+    let own = snapshot.notice.clone().map(|notice| (notice, false));
     own.or_else(|| snapshot.sites.iter().find_map(ended))
+}
+
+/// What was just removed; empty when there is nothing to put back.
+pub fn removed(snapshot: &Snapshot) -> String {
+    match &snapshot.removed {
+        None => String::new(),
+        Some(removed) if removed.chapters > 1 => format!("{} chapter dibuang", removed.chapters),
+        Some(removed) => match removed.site {
+            Some(site) => format!(
+                "Dilewati di {}: {}",
+                site_name(snapshot, site),
+                removed.name
+            ),
+            None => format!("Dibuang: {}", removed.name),
+        },
+    }
 }
 
 /// The line for one site in the list of sites.

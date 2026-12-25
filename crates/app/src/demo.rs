@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use komikdex_core::PageFailure;
 use komikdex_core::engine::{
-    Account, ChapterId, Command, Draft, Engine, Estimate, GroupRef, Library, LibraryFailure,
-    LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
-    OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Sample, SampleSide,
-    Snapshot, Update, UpdateState,
+    Account, Adding, ChapterId, Command, Draft, DraftTarget, Engine, Estimate, GroupRef, KOMIKDEX,
+    Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch,
+    MangaRef, OnChange, OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState,
+    Sample, SampleSide, Site, SiteId, Snapshot, Update, UpdateState,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -36,6 +36,10 @@ struct Demo {
     next_id: ChapterId,
     /// Ticks left until the pretend browser approval.
     approval: u32,
+    /// The site it is for.
+    approving: SiteId,
+    /// Ticks left until a site that is being added answers.
+    looking: u32,
     /// Ticks left until a search answers.
     searching: u32,
     /// Ticks left until dropped folders are read.
@@ -68,10 +72,9 @@ fn draft(id: ChapterId, series: &str, number: &str, pages: usize) -> Draft {
             }
         )),
         guessed_series: series.into(),
-        manga: MangaMatch::Found(manga(series)),
+        targets: vec![target(KOMIKDEX, MangaMatch::Found(manga(series)))],
         number: number.into(),
         title: String::new(),
-        group: Some(1),
         pages,
         bytes: pages as u64 * 410_000,
         plan: Plan::Now,
@@ -80,6 +83,108 @@ fn draft(id: ChapterId, series: &str, number: &str, pages: usize) -> Draft {
         problems: Vec::new(),
         warnings: Vec::new(),
     }
+}
+
+fn target(site: SiteId, manga: MangaMatch) -> DraftTarget {
+    DraftTarget {
+        site,
+        manga,
+        group: Some(1),
+        problems: Vec::new(),
+    }
+}
+
+/// The WordPress site of the scenes with several.
+const BLOG: SiteId = 1;
+
+fn blog(account: Account) -> Site {
+    Site {
+        id: BLOG,
+        name: "Baca Malam".into(),
+        address: "bacamalam.com".into(),
+        wordpress: true,
+        account,
+        groups: vec![GroupRef {
+            id: 1,
+            name: "Baca Malam".into(),
+        }],
+        groups_known: true,
+        offline: false,
+        outdated: None,
+    }
+}
+
+fn rani() -> Account {
+    Account::SignedIn {
+        name: "rani".into(),
+    }
+}
+
+/// Drafts that go to both sites, but for one series.
+fn drafts_for_two(snapshot: &mut Snapshot) {
+    snapshot.drafts = sample_drafts();
+    for d in &mut snapshot.drafts {
+        let own = &mut d.targets[0];
+        own.problems.clear();
+        let found = matches!(own.manga, MangaMatch::Found(_));
+        if d.guessed_series == "Sakamoto Days" {
+            continue;
+        }
+        if !found {
+            own.manga = MangaMatch::Found(manga("Frieren: Beyond Journey's End"));
+        }
+        let there = if found {
+            MangaMatch::Found(manga("Dungeon Meshi (Delicious in Dungeon)"))
+        } else {
+            MangaMatch::Unsure(vec![manga("Sousou no Frieren")])
+        };
+        d.targets.push(target(BLOG, there));
+    }
+    check(snapshot);
+    let d = &mut snapshot.drafts[0];
+    d.targets[0].problems = vec![Problem::AlreadyExists];
+}
+
+/// The queue with every chapter once for each site.
+fn queue_for_two() -> Vec<Queued> {
+    let busy = QueuedState::Uploading {
+        done: 20,
+        total: 38,
+    };
+    let failed = QueuedState::Failed {
+        message: "Penyimpanan di situs ini penuh. Hubungi pengelolanya, lalu coba lagi.".into(),
+        pages: Vec::new(),
+        can_retry: true,
+    };
+    let states = [
+        ("Chainsaw Man", "188", [QueuedState::Done, failed]),
+        ("Spy x Family", "97", [QueuedState::Done, busy]),
+        (
+            "Blue Lock",
+            "290",
+            [QueuedState::Waiting, QueuedState::Waiting],
+        ),
+        (
+            "Vinland Saga",
+            "210",
+            [QueuedState::Done, QueuedState::Done],
+        ),
+    ];
+    let mut queue = Vec::new();
+    for (id, (series, number, [here, there])) in (201..).step_by(2).zip(states) {
+        queue.push(queued(id, series, number, here));
+        queue.push(Queued {
+            id: id + 1,
+            chapter: id,
+            site: BLOG,
+            group: String::new(),
+            ..queued(id, series, number, there)
+        });
+    }
+    let mut alone = queued(301, "Sakamoto Days", "150", QueuedState::Waiting);
+    alone.pages = 19;
+    queue.push(alone);
+    queue
 }
 
 fn sample_drafts() -> Vec<Draft> {
@@ -95,12 +200,14 @@ fn sample_drafts() -> Vec<Draft> {
     list[0].title = "Naga Merah".into();
     list[2].warnings = vec!["1 file bukan gambar dilewati".into()];
     list[3].problems = vec![Problem::AlreadyExists];
+    list[3].targets[0].problems = vec![Problem::AlreadyExists];
     let unsure = MangaMatch::Unsure(vec![
         manga("Frieren: Beyond Journey's End"),
         manga("Frieren Anthology"),
     ]);
     for d in &mut list[5..] {
-        d.manga = unsure.clone();
+        d.targets[0].manga = unsure.clone();
+        d.targets[0].problems = vec![Problem::NoManga];
         d.problems = vec![Problem::NoManga];
     }
     list[6].problems.push(Problem::NoNumber);
@@ -110,6 +217,8 @@ fn sample_drafts() -> Vec<Draft> {
 fn queued(id: ChapterId, series: &str, number: &str, state: QueuedState) -> Queued {
     Queued {
         id,
+        chapter: id,
+        site: KOMIKDEX,
         folder: PathBuf::from(format!("Komik/{series}/Chapter {number}")),
         manga: manga(series),
         number: number.into(),
@@ -159,8 +268,9 @@ fn sample_queue() -> Vec<Queued> {
 }
 
 fn blank(account: Account) -> Snapshot {
-    Snapshot {
+    let komikdex = Site {
         account,
+        groups_known: true,
         groups: vec![
             GroupRef {
                 id: 1,
@@ -171,6 +281,10 @@ fn blank(account: Account) -> Snapshot {
                 name: "Baca Malam".into(),
             },
         ],
+        ..Site::komikdex()
+    };
+    Snapshot {
+        sites: vec![komikdex],
         ..Default::default()
     }
 }
@@ -334,14 +448,11 @@ fn library_scene(name: &str) -> Library {
 
 /// The starting state of a scene; unknown names give the signed-in empty window.
 pub fn scene(name: &str) -> Snapshot {
-    let signed_in = Account::SignedIn {
-        name: "rani".into(),
-    };
-    let mut snapshot = blank(signed_in);
+    let mut snapshot = blank(rani());
     match name {
-        "signin" => snapshot.account = Account::SignedOut { reason: None },
+        "signin" => snapshot.sites[0].account = Account::SignedOut { reason: None },
         "signin-code" => {
-            snapshot.account = Account::SigningIn {
+            snapshot.sites[0].account = Account::SigningIn {
                 code: "KDX-7F3Q".into(),
                 url: "https://komikdex.net/masuk/perangkat?kode=KDX-7F3Q".into(),
             }
@@ -351,6 +462,40 @@ pub fn scene(name: &str) -> Snapshot {
         "both" => {
             snapshot.drafts = sample_drafts();
             snapshot.queue = sample_queue();
+        }
+        "sites" => {
+            snapshot.sites.push(blog(rani()));
+            drafts_for_two(&mut snapshot);
+        }
+        "sites-queue" => {
+            snapshot.sites.push(blog(rani()));
+            drafts_for_two(&mut snapshot);
+            snapshot.queue = queue_for_two();
+        }
+        "sites-signedout" => {
+            let reason = Some(komikdex_core::Error::SignedOut.message());
+            snapshot.sites.push(blog(Account::SignedOut { reason }));
+            drafts_for_two(&mut snapshot);
+            snapshot.queue = queue_for_two();
+            snapshot.queue[1].state = QueuedState::Waiting;
+            snapshot.queue[2].state = QueuedState::Processing {
+                done: 12,
+                total: 38,
+            };
+            snapshot.queue[3].state = QueuedState::Waiting;
+        }
+        "sites-list" => {
+            snapshot.sites.push(blog(Account::SigningIn {
+                code: "KDX-9M2T".into(),
+                url: "https://bacamalam.com/wp-admin/admin.php?page=komikdex&kode=KDX-9M2T".into(),
+            }));
+        }
+        "sites-add" => {
+            snapshot.adding = Adding {
+                address: "bacamalam.com".into(),
+                error: Some(no_plugin("bacamalam.com")),
+                ..Default::default()
+            };
         }
         "schedule" => {
             snapshot.drafts = sample_drafts();
@@ -407,7 +552,7 @@ pub fn scene(name: &str) -> Snapshot {
                 queued(32, "Blue Lock", "151", QueuedState::Waiting),
             ]);
         }
-        "signin-outdated" => snapshot.account = Account::SignedOut { reason: None },
+        "signin-outdated" => snapshot.sites[0].account = Account::SignedOut { reason: None },
         "update" | "update-downloading" | "update-failed" => {
             snapshot.drafts = sample_drafts();
         }
@@ -418,7 +563,7 @@ pub fn scene(name: &str) -> Snapshot {
         _ => {}
     }
     if name.contains("outdated") {
-        snapshot.outdated = Some(Outdated {
+        snapshot.sites[0].outdated = Some(Outdated {
             min_version: Some("1.2.0".into()),
         });
     }
@@ -440,6 +585,12 @@ pub fn scene(name: &str) -> Snapshot {
         snapshot.library = library_scene(name);
     }
     snapshot
+}
+
+fn no_plugin(host: &str) -> String {
+    let problem = komikdex_core::SiteProblem::NoPlugin;
+    let host = host.into();
+    komikdex_core::Error::Site { host, problem }.message()
 }
 
 /// The same day and time in the evening, so many days from now.
@@ -481,38 +632,47 @@ fn follow_plans(snapshot: &mut Snapshot) {
 fn check(snapshot: &mut Snapshot) {
     follow_plans(snapshot);
     let now = schedule::now();
-    let keys: Vec<_> = snapshot
-        .drafts
-        .iter()
-        .map(|d| match &d.manga {
-            MangaMatch::Found(m) => Some((m.id.clone(), d.number.clone(), d.group)),
-            _ => None,
-        })
+    let key = |d: &Draft, to: &DraftTarget| match &to.manga {
+        MangaMatch::Found(m) => Some((to.site, m.id.clone(), d.number.clone(), to.group)),
+        _ => None,
+    };
+    let all = snapshot.drafts.iter();
+    let keys: Vec<_> = all
+        .flat_map(|d| d.targets.iter().filter_map(move |to| key(d, to)))
         .collect();
-    for (index, d) in snapshot.drafts.iter_mut().enumerate() {
-        let exists = d.problems.contains(&Problem::AlreadyExists) && d.number == "150";
+    let signed_out: Vec<SiteId> = snapshot
+        .sites
+        .iter()
+        .filter(|site| !site.signed_in())
+        .map(|site| site.id)
+        .collect();
+    for d in &mut snapshot.drafts {
         d.problems.clear();
-        if !matches!(d.manga, MangaMatch::Found(_)) {
-            d.problems.push(Problem::NoManga);
-        }
         if d.number.trim().is_empty() {
             d.problems.push(Problem::NoNumber);
         } else if d.number.trim().replace(',', ".").parse::<f64>().is_err() {
             d.problems.push(Problem::BadNumber);
         }
-        if d.group.is_none() {
-            d.problems.push(Problem::NoGroup);
+        let own: Vec<_> = d.targets.iter().map(|to| key(d, to)).collect();
+        for (to, own) in d.targets.iter_mut().zip(own) {
+            let exists = to.problems.contains(&Problem::AlreadyExists) && d.number == "150";
+            let out = signed_out.contains(&to.site);
+            let repeated = keys.iter().filter(|k| Some(*k) == own.as_ref()).count() > 1;
+            to.problems = [
+                (Problem::SignedOut, out),
+                (Problem::NoManga, !out && own.is_none()),
+                (Problem::NoGroup, !out && to.group.is_none()),
+                (Problem::AlreadyExists, exists),
+                (Problem::Repeated, repeated),
+            ]
+            .into_iter()
+            .filter_map(|(problem, wrong)| wrong.then_some(problem))
+            .collect();
         }
-        if exists {
-            d.problems.push(Problem::AlreadyExists);
-        }
-        let repeated = keys[index].is_some()
-            && keys
-                .iter()
-                .enumerate()
-                .any(|(other, k)| other != index && *k == keys[index]);
-        if repeated {
-            d.problems.push(Problem::Repeated);
+        for problem in d.targets.iter().flat_map(|to| &to.problems) {
+            if !d.problems.contains(problem) {
+                d.problems.push(*problem);
+            }
         }
         if let Some(Publish::At(at)) = d.publish {
             if at <= now {
@@ -550,6 +710,7 @@ impl Demo {
             || working
             || downloading
             || self.approval > 0
+            || self.looking > 0
             || self.searching > 0
             || self.scanning > 0
     }
@@ -558,9 +719,13 @@ impl Demo {
         if self.approval > 0 {
             self.approval -= 1;
             if self.approval == 0 {
-                self.snapshot.account = Account::SignedIn {
-                    name: "rani".into(),
-                };
+                self.set_account(self.approving, rani());
+            }
+        }
+        if self.looking > 0 {
+            self.looking -= 1;
+            if self.looking == 0 {
+                self.added_site();
             }
         }
         if self.searching > 0 {
@@ -593,7 +758,7 @@ impl Demo {
                         .into_owned();
                     let mut new = draft(self.next_id, &series, &self.next_id.to_string(), 20);
                     new.folder = folder;
-                    new.manga = MangaMatch::Unsure(Vec::new());
+                    new.targets[0].manga = MangaMatch::Unsure(Vec::new());
                     self.snapshot.drafts.push(new);
                 }
                 check(&mut self.snapshot);
@@ -638,6 +803,35 @@ impl Demo {
         }
     }
 
+    fn set_account(&mut self, id: SiteId, account: Account) {
+        let mut sites = self.snapshot.sites.iter_mut();
+        if let Some(site) = sites.find(|site| site.id == id) {
+            site.account = account;
+        }
+        check(&mut self.snapshot);
+    }
+
+    /// Anything with "gagal" in it has no plugin.
+    fn added_site(&mut self) {
+        let address = self.snapshot.adding.address.clone();
+        let adding = &mut self.snapshot.adding;
+        adding.busy = false;
+        if address.contains("gagal") {
+            adding.error = Some(no_plugin(&address));
+            return;
+        }
+        let id = self.snapshot.sites.iter().map(|site| site.id).max();
+        let id = id.unwrap_or_default() + 1;
+        adding.added = Some(id);
+        self.snapshot.sites.push(Site {
+            id,
+            name: address.clone(),
+            address,
+            ..blog(Account::SignedOut { reason: None })
+        });
+        self.apply(Command::SignIn(id));
+    }
+
     fn step_library(&mut self) {
         let Some(job) = &mut self.snapshot.library.job else {
             return;
@@ -658,27 +852,66 @@ impl Demo {
     fn apply(&mut self, command: Command) {
         let snapshot = &mut self.snapshot;
         match command {
-            Command::SignIn => {
-                snapshot.account = scene("signin-code").account;
+            Command::SignIn(id) => {
+                let code = scene("signin-code").komikdex().account.clone();
+                self.set_account(id, code);
+                self.approving = id;
                 self.approval = 40;
             }
-            Command::CancelSignIn | Command::SignOut => {
+            Command::CancelSignIn(id) | Command::SignOut(id) => {
                 self.approval = 0;
-                snapshot.account = Account::SignedOut { reason: None };
+                self.set_account(id, Account::SignedOut { reason: None });
+            }
+            Command::AddSite(address) => {
+                snapshot.adding = Adding {
+                    address,
+                    busy: true,
+                    ..Default::default()
+                };
+                self.looking = 8;
+            }
+            Command::CloseAddSite => {
+                self.looking = 0;
+                snapshot.adding = Adding::default();
+            }
+            Command::RemoveSite(id) => {
+                snapshot.sites.retain(|site| site.id != id);
+                snapshot.queue.retain(|c| c.site != id);
+                for d in &mut snapshot.drafts {
+                    d.targets.retain(|to| to.site != id);
+                    if d.targets.is_empty() {
+                        d.targets
+                            .push(target(KOMIKDEX, MangaMatch::Unsure(Vec::new())));
+                    }
+                }
+                check(snapshot);
+            }
+            Command::SetSite(ids, id, on) => {
+                for d in snapshot.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
+                    d.targets.retain(|to| to.site != id);
+                    if on {
+                        d.targets.push(target(id, MangaMatch::Unsure(Vec::new())));
+                        d.targets.sort_by_key(|to| to.site);
+                    }
+                }
+                check(snapshot);
             }
             Command::AddPaths(paths) => {
                 snapshot.scanning = true;
                 self.added.extend(paths);
                 self.scanning = 8;
             }
-            Command::SearchManga(query) => {
+            Command::SearchManga(site, query) => {
+                snapshot.search.site = site;
                 snapshot.search.query = query;
                 snapshot.search.busy = true;
                 self.searching = 4;
             }
-            Command::SetManga(ids, chosen) => {
+            Command::SetManga(ids, site, chosen) => {
                 for d in snapshot.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
-                    d.manga = MangaMatch::Found(chosen.clone());
+                    for to in d.targets.iter_mut().filter(|to| to.site == site) {
+                        to.manga = MangaMatch::Found(chosen.clone());
+                    }
                 }
                 check(snapshot);
             }
@@ -695,7 +928,9 @@ impl Demo {
             }
             Command::SetGroup(ids, group) => {
                 for d in snapshot.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
-                    d.group = Some(group);
+                    for to in d.targets.iter_mut().filter(|to| to.site == KOMIKDEX) {
+                        to.group = Some(group);
+                    }
                 }
                 check(snapshot);
             }
@@ -719,27 +954,31 @@ impl Demo {
                     .partition(|d| ids.contains(&d.id) && d.problems.is_empty());
                 snapshot.drafts = keep;
                 for d in start {
-                    let MangaMatch::Found(chosen) = d.manga else {
-                        continue;
-                    };
-                    snapshot.queue.push(Queued {
-                        id: d.id,
-                        folder: d.folder,
-                        manga: chosen,
-                        number: d.number,
-                        title: d.title,
-                        group: snapshot
-                            .groups
-                            .iter()
-                            .find(|g| Some(g.id) == d.group)
-                            .map(|g| g.name.clone())
-                            .unwrap_or_default(),
-                        pages: d.pages,
-                        state: QueuedState::Waiting,
-                        publish: d.publish.unwrap_or_default(),
-                        late: false,
-                        exists: false,
-                    });
+                    for (nth, to) in d.targets.into_iter().enumerate() {
+                        let MangaMatch::Found(chosen) = to.manga else {
+                            continue;
+                        };
+                        let site = snapshot.sites.iter().find(|site| site.id == to.site);
+                        let groups = site.filter(|site| !site.wordpress);
+                        let mut groups = groups.iter().flat_map(|site| &site.groups);
+                        let group = groups.find(|g| Some(g.id) == to.group);
+                        snapshot.queue.push(Queued {
+                            // Far from what `next_id` gives.
+                            id: d.id + nth as ChapterId * 1_000_000,
+                            chapter: d.id,
+                            site: to.site,
+                            folder: d.folder.clone(),
+                            manga: chosen,
+                            number: d.number.clone(),
+                            title: d.title.clone(),
+                            group: group.map(|g| g.name.clone()).unwrap_or_default(),
+                            pages: d.pages,
+                            state: QueuedState::Waiting,
+                            publish: d.publish.unwrap_or_default(),
+                            late: false,
+                            exists: false,
+                        });
+                    }
                 }
             }
             Command::Remove(ids) => {
@@ -801,7 +1040,7 @@ impl Demo {
             }
             Command::RestoreBackup(_) => {}
             Command::RestoreImages(id) => snapshot.library.optimized.retain(|c| c.id != id),
-            Command::CheckVersion => snapshot.outdated = None,
+            Command::CheckVersion => snapshot.sites[0].outdated = None,
             Command::DownloadUpdate => {
                 if let Some(update) = &mut snapshot.update {
                     update.state = UpdateState::Downloading { percent: 0 };
@@ -829,6 +1068,8 @@ impl DemoEngine {
                 snapshot: scene(name),
                 next_id: 1000,
                 approval: 0,
+                approving: KOMIKDEX,
+                looking: 0,
                 searching: 0,
                 scanning: 0,
                 added: Vec::new(),

@@ -65,8 +65,8 @@ pub(crate) struct SiteOrder {
     pub job: Job,
     /// Manga ids; `None` is all of them.
     pub mangas: Option<Vec<String>>,
-    /// Chapters that lacked pages the last time, as in [`Miss::lacks_pages`].
-    pub known: HashSet<String>,
+    /// Chapters that lacked pages the last time, as in [`Miss::lacks_page`].
+    pub known: HashMap<String, String>,
 }
 
 /// What a backup could not save of one site.
@@ -79,11 +79,12 @@ pub(crate) struct Missed {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Miss {
+    pub chapter: String,
     pub name: String,
     pub message: String,
-    /// Names this version of the chapter, when all that went wrong is that the
-    /// website has no such pages any more.
-    pub lacks_pages: Option<String>,
+    /// This version of the chapter and one of its pages, when all that went wrong
+    /// is that the website has no such pages any more.
+    pub lacks_page: Option<(String, String)>,
     /// So it was the last time.
     pub known: bool,
 }
@@ -91,7 +92,11 @@ pub(crate) struct Miss {
 /// Why a chapter is not completely saved.
 enum Lack {
     Failed(Failed),
-    Pages { message: String, version: String },
+    Pages {
+        message: String,
+        /// As in [`Miss::lacks_page`].
+        lacks: (String, String),
+    },
 }
 
 impl From<Failed> for Lack {
@@ -274,13 +279,11 @@ impl Run<'_> {
                 name = format!("{name} ({})", site.name);
             }
             job.report(Report::Current(name.clone()));
-            let (message, lacks_pages) = match writer.chapter(chapter).await {
+            let (message, lacks_page) = match writer.chapter(chapter, &site.known).await {
                 Ok(()) => (None, None),
                 Err(Lack::Failed(Failed::Job(error))) => return Err(error),
                 Err(Lack::Failed(Failed::Chapter(message))) => (Some(message), None),
-                Err(Lack::Pages { message, version }) => {
-                    (Some(message), Some(format!("{}@{version}", chapter.id)))
-                }
+                Err(Lack::Pages { message, lacks }) => (Some(message), Some(lacks)),
             };
             if let Some(message) = message {
                 // Such as a drive that was unplugged.
@@ -288,16 +291,18 @@ impl Run<'_> {
                 if job.gave_up() {
                     return Err(Error::Network(message.into()));
                 }
-                let known = lacks_pages.as_ref().is_some_and(|l| site.known.contains(l));
+                let known = lacks_page.as_ref();
+                let known = known.is_some_and(|(of, _)| site.known.contains_key(of));
                 job.report(Report::Failure {
                     chapter: name.clone(),
                     message: message.clone(),
                     known,
                 });
                 missed.chapters.push(Miss {
+                    chapter: chapter.id.clone(),
                     name,
                     message,
-                    lacks_pages,
+                    lacks_page,
                     known,
                 });
             }
@@ -305,11 +310,13 @@ impl Run<'_> {
             job.report(Report::ChapterDone);
         }
         if let Some(days) = self.keep_days
-            && missed.chapters.iter().all(|miss| miss.known)
             && let Some(now) = trusted_now(job.api.server_now(), schedule::now())
         {
             let (folder, home) = (self.root.to_path_buf(), writer.home.clone());
-            blocking(move || versions::purge(&folder, &home, days, now)).await?;
+            // A chapter that failed keeps what there is of it.
+            let failed = missed.chapters.iter().map(|miss| miss.chapter.clone());
+            let failed: HashSet<String> = failed.collect();
+            blocking(move || versions::purge(&folder, &home, &failed, days, now)).await?;
         }
         Ok(())
     }
@@ -440,7 +447,11 @@ impl Writer<'_> {
             .map(Path::to_path_buf)
     }
 
-    async fn chapter(&mut self, chapter: &LibraryChapter) -> std::result::Result<(), Lack> {
+    async fn chapter(
+        &mut self,
+        chapter: &LibraryChapter,
+        known: &HashMap<String, String>,
+    ) -> std::result::Result<(), Lack> {
         let manga = self.manga_folder(&chapter.manga_id).await?;
         // The chosen folder itself cannot be replaced from inside.
         let old = self.index.chapter(&chapter.id).cloned();
@@ -452,14 +463,27 @@ impl Writer<'_> {
         let temp = Temp(parent.join(manifest::temp_name()));
         std::fs::create_dir(&temp.0)?;
 
+        // Nothing would come of loading all the others once more.
+        if old.as_ref().is_some_and(|old| old.complete)
+            && let Some(lacks) = self.still_lacks(chapter, known, &temp.0).await?
+        {
+            return Err(Lack::Pages {
+                message: "Masih ada halaman yang tidak bisa diambil, jadi cadangan lama dibiarkan. Dicoba lagi pada pencadangan berikutnya.".into(),
+                lacks,
+            });
+        }
+
         let (detail, pages) = self.pages(chapter, old.as_ref(), &temp.0).await?;
         let total = detail.pages.len();
         let complete = pages.len() == total;
         let missing = total - pages.len();
+        let gone = (0..total).find(|index| !pages.contains_key(index));
+        let gone = gone.map_or("", |index| &detail.pages[index].entry);
+        let lacks = (at_version(&detail.id, &detail.version), gone.to_string());
         if pages.is_empty() {
             return Err(Lack::Pages {
                 message: "Halaman chapter ini tidak bisa diambil dari situs.".into(),
-                version: detail.version,
+                lacks,
             });
         }
         if !complete && old.as_ref().is_some_and(|o| o.complete) {
@@ -467,14 +491,14 @@ impl Writer<'_> {
                 message: format!(
                     "{missing} halaman tidak bisa diambil, jadi cadangan lama dibiarkan. Dicoba lagi pada pencadangan berikutnya."
                 ),
-                version: detail.version,
+                lacks,
             });
         }
         let incomplete = Lack::Pages {
             message: format!(
                 "{missing} halaman tidak bisa diambil, jadi cadangannya belum lengkap. Dicoba lagi pada pencadangan berikutnya."
             ),
-            version: detail.version.clone(),
+            lacks,
         };
         let entries = |pages: &[ManifestPage]| -> Vec<_> {
             pages.iter().map(|p| (p.entry.clone(), p.bytes)).collect()
@@ -527,6 +551,42 @@ impl Writer<'_> {
             return Ok(());
         }
         Err(incomplete)
+    }
+
+    /// Asks only for the page that was gone the last time, if this is still the
+    /// same version.
+    async fn still_lacks(
+        &self,
+        chapter: &LibraryChapter,
+        known: &HashMap<String, String>,
+        temp: &Path,
+    ) -> Result<Option<(String, String)>> {
+        if !known.contains_key(&at_version(&chapter.id, &chapter.version)) {
+            return Ok(None);
+        }
+        let job = self.job;
+        let detail = job.online(|| job.api.library_chapter(&chapter.id)).await;
+        // What else is wrong shows on the usual way.
+        let Ok(detail) = detail else {
+            return Ok(None);
+        };
+        let version = at_version(&chapter.id, &detail.version);
+        let Some(entry) = known.get(&version) else {
+            return Ok(None);
+        };
+        let Some(page) = detail.pages.iter().find(|page| page.entry == *entry) else {
+            return Ok(None);
+        };
+        let gone = match &page.url {
+            None => true,
+            Some(url) => {
+                let to = temp.join("periksa.part");
+                let got = job.guard(job.api.get_page(url, &to)).await?;
+                let _ = std::fs::remove_file(&to);
+                matches!(got, Err(Error::Storage(404)))
+            }
+        };
+        Ok(gone.then(|| (version, entry.clone())))
     }
 
     /// Fills `temp` with every page that can be had, keyed by reading position.
@@ -632,6 +692,10 @@ impl Writer<'_> {
         std::fs::rename(&part, temp.join(&file))?;
         Ok((file, bytes, copied))
     }
+}
+
+fn at_version(chapter: &str, version: &str) -> String {
+    format!("{chapter}@{version}")
 }
 
 fn source(page: &RemotePage, old: Option<&Found>) -> Option<Source> {

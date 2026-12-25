@@ -142,10 +142,11 @@ fn whatever_the_website_says_the_newest_copy_stays() {
         assert!(bench.path(SECOND).join("001.png").is_file(), "{why}");
     };
 
-    // Nothing is removed at all unless the backup succeeded.
+    // Nothing is removed at all unless the backup went through.
     bench.set(|w| w.library.unsupported = true);
     assert_eq!(bench.backup().state, LibraryJobState::Stopped);
     kept(&bench, "the request failed");
+    assert_eq!(bench.old_versions().len(), 1);
     bench.set(|w| {
         w.library.unsupported = false;
         w.library.no_url.insert("uploads/m1-3/a.webp".into());
@@ -153,7 +154,10 @@ fn whatever_the_website_says_the_newest_copy_stays() {
     });
     assert_eq!(bench.backup().failures.len(), 1);
     kept(&bench, "a chapter failed");
-    assert_eq!(bench.old_versions().len(), 1);
+    assert!(
+        bench.old_versions().is_empty(),
+        "not of the one that failed"
+    );
 
     // Pages gone, then chapters, then the group.
     bench.set(|w| {
@@ -165,7 +169,6 @@ fn whatever_the_website_says_the_newest_copy_stays() {
     bench.set(|w| w.library.chapters.clear());
     assert!(bench.backup().failures.is_empty());
     kept(&bench, "an empty list");
-    assert!(bench.old_versions().is_empty(), "only this was old");
     bench.set(|w| w.groups.clear());
     bench.backup();
     kept(&bench, "left the group");

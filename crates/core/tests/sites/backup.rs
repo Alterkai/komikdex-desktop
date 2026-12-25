@@ -315,6 +315,52 @@ fn pages_that_stay_gone_are_said_once_and_do_not_pile_up() {
 }
 
 #[test]
+fn a_page_that_stays_gone_holds_only_its_own_chapter() {
+    let bench = bench();
+    bench.set_wp(|w| {
+        w.add_chapter("c2", 2.0, vec![("a.png", page(21))]);
+        w.library.chapters[1].group = 1;
+    });
+    let both = |bench: &Bench| {
+        assert!(bench.backup(&[WP]).failures.is_empty());
+    };
+    both(&bench);
+    let change = |bench: &Bench, chapter: usize, entry: &'static str, seed: u8| {
+        bench.set_wp(|w| {
+            w.objects.insert(entry.into(), page(seed));
+            w.library.chapters[chapter].pages[0] = entry.into();
+        });
+    };
+    change(&bench, 0, "uploads/new/1.png", 50);
+    change(&bench, 1, "uploads/new/2.png", 51);
+    both(&bench);
+    assert_eq!(names(&bench.path(WP_OLD)).len(), 2);
+    bench.age(WP_OLD);
+
+    // Chapter 1 changes once more, but one of its new pages is gone.
+    change(&bench, 0, "uploads/new/3.png", 52);
+    bench.set_wp(|w| w.library.chapters[0].pages[1] = "uploads/new/gone.png".into());
+    assert_eq!(bench.backup(&[WP]).failures.len(), 1);
+    let left = names(&bench.path(WP_OLD));
+    assert!(
+        left.len() == 1 && left[0].starts_with("Chapter 1"),
+        "{left:?}"
+    );
+    let first = || std::fs::read(bench.path(WP_FIRST).join("001.png")).unwrap();
+    assert_eq!(first(), page(50), "the complete copy stays");
+
+    // Only the page that was gone is asked for.
+    bench.set_wp(|w| drop(std::mem::take(&mut w.library.downloads)));
+    assert_eq!(bench.backup(&[WP]).failures.len(), 1);
+    let asked =
+        |bench: &Bench| std::mem::take(&mut bench.wordpress.lock().unwrap().library.downloads);
+    assert_eq!(asked(&bench), ["uploads/new/gone.png"]);
+    bench.set_wp(|w| drop(w.objects.insert("uploads/new/gone.png".into(), page(53))));
+    both(&bench);
+    assert_eq!(first(), page(52));
+}
+
+#[test]
 fn a_backup_goes_back_to_the_site_it_was_made_of() {
     let bench = bench();
     bench.backup(&[KOMIKDEX, WP]);

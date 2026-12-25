@@ -278,6 +278,8 @@ same(
 same( 'a draft of someone else has no pages', 404, api( 'GET', "desktop/library/chapters/$hide", $token )[0] );
 same( 'nor has a post that is no chapter', 404, api( 'GET', 'desktop/library/chapters/1', $token )[0] );
 same( 'a title has details', "Toko Buku & Senja's", api( 'GET', "manga/$manga", $token )[1]['data']['title'] );
+wp_update_post( array( 'ID' => (int) $other, 'post_content' => 'Belum diumumkan', 'post_author' => 1 ) );
+same( 'an unpublished title of someone else has none', array( 'id', 'title' ), array_keys( api( 'GET', "manga/$other", $token )[1]['data'] ) );
 same( 'only with a token', 401, api( 'GET', 'desktop/library' )[0] );
 
 // Cleaning up.

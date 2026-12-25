@@ -155,6 +155,13 @@ function kdx_library_chapter( $id ) {
 }
 
 function kdx_manga_details( $manga ) {
+	// The title alone is in the search too, so that nobody adds it twice.
+	if ( ! kdx_may_copy( $manga ) ) {
+		return array(
+			'id'    => (string) $manga->ID,
+			'title' => kdx_plain( $manga->post_title ),
+		);
+	}
 	$genres = taxonomy_exists( 'genres' ) ? wp_get_post_terms( $manga->ID, 'genres', array( 'fields' => 'names' ) ) : array();
 	return array(
 		'id'          => (string) $manga->ID,

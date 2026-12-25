@@ -8,8 +8,8 @@ use common::{Finalize, Shared};
 use komikdex_core::api::Timing;
 use komikdex_core::auth::TokenStore;
 use komikdex_core::engine::{
-    Account, Command, Config, Delays, Draft, Engine, KeepAwake, MangaMatch, MangaRef, Problem,
-    QueuedState, RealEngine, Snapshot, UpdateState,
+    Account, Command, Config, Delays, Draft, Engine, KOMIKDEX, KeepAwake, MangaMatch, MangaRef,
+    Problem, QueuedState, RealEngine, Snapshot, UpdateState,
 };
 use komikdex_core::process::ProcessOptions;
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
@@ -127,6 +127,7 @@ impl Bench {
             api_base: self.base.clone(),
             data_dir: self.data.path().to_path_buf(),
             token_store: Box::new(self.token.clone()),
+            site_tokens: Arc::new(|_| Box::new(MemoryStore::default())),
             process: ProcessOptions::default(),
             open_browser: Arc::new(|_| {}),
             keep_awake: self.keep_awake(),
@@ -240,7 +241,7 @@ impl Bench {
 }
 
 fn signed_in(s: &Snapshot) -> bool {
-    matches!(s.account, Account::SignedIn { .. }) && !s.groups.is_empty()
+    matches!(s.komikdex().account, Account::SignedIn { .. }) && !s.komikdex().groups.is_empty()
 }
 
 #[test]
@@ -255,13 +256,13 @@ fn a_dropped_series_is_edited_and_uploaded_in_order() {
     assert_eq!(numbers, ["1", "2", "10"]);
     let first: &Draft = &s.drafts[0];
     assert_eq!(
-        first.manga,
+        first.targets[0].manga,
         MangaMatch::Found(MangaRef {
             id: "m1".into(),
             title: "Judul Manga".into()
         })
     );
-    assert_eq!((first.group, first.pages), (Some(5), 2));
+    assert_eq!((first.targets[0].group, first.pages), (Some(5), 2));
     assert_eq!(first.guessed_series, "Judul Manga");
 
     bench.send(Command::SetNumber(s.drafts[2].id, "3,5".into()));
@@ -318,7 +319,7 @@ fn a_failed_title_search_is_tried_again_with_the_next_folder() {
     bench.wait(|s| {
         s.drafts
             .first()
-            .is_some_and(|d| d.manga == MangaMatch::Unsure(Vec::new()))
+            .is_some_and(|d| d.targets[0].manga == MangaMatch::Unsure(Vec::new()))
     });
     bench.set(|w| w.offline = false);
     let second = bench.chapter("Judul Manga/Ch 2", 1);
@@ -368,8 +369,8 @@ fn an_ended_session_keeps_the_queue_until_signing_in_again() {
     let s = bench.drafts(&[1, 2]);
     bench.set(|w| w.revoked = true);
     bench.send(Command::Start(ids(&s)));
-    let s = bench.wait(|s| matches!(s.account, Account::SignedOut { .. }));
-    let Account::SignedOut { reason } = &s.account else {
+    let s = bench.wait(|s| matches!(s.komikdex().account, Account::SignedOut { .. }));
+    let Account::SignedOut { reason } = &s.komikdex().account else {
         unreachable!()
     };
     assert!(
@@ -379,10 +380,11 @@ fn an_ended_session_keeps_the_queue_until_signing_in_again() {
     assert_eq!(state_of(&s), [&QueuedState::Waiting, &QueuedState::Waiting]);
     assert!(bench.token.load().unwrap().is_none());
 
-    bench.send(Command::SignIn);
-    let s =
-        bench.wait(|s| matches!(&s.account, Account::SigningIn { code, .. } if !code.is_empty()));
-    let Account::SigningIn { code, url } = &s.account else {
+    bench.send(Command::SignIn(KOMIKDEX));
+    let s = bench.wait(
+        |s| matches!(&s.komikdex().account, Account::SigningIn { code, .. } if !code.is_empty()),
+    );
+    let Account::SigningIn { code, url } = &s.komikdex().account else {
         unreachable!()
     };
     assert_eq!(
@@ -399,13 +401,18 @@ fn an_ended_session_keeps_the_queue_until_signing_in_again() {
 #[test]
 fn signing_in_can_be_cancelled_and_signing_out_forgets_the_token() {
     let bench = Bench::started();
-    bench.send(Command::SignOut);
-    bench.wait(|s| s.account == Account::SignedOut { reason: None } && s.groups.is_empty());
+    bench.send(Command::SignOut(KOMIKDEX));
+    bench.wait(|s| {
+        s.komikdex().account == Account::SignedOut { reason: None }
+            && s.komikdex().groups.is_empty()
+    });
     assert!(bench.token.load().unwrap().is_none());
-    bench.send(Command::SignIn);
-    bench.wait(|s| matches!(&s.account, Account::SigningIn { code, .. } if !code.is_empty()));
-    bench.send(Command::CancelSignIn);
-    bench.wait(|s| s.account == Account::SignedOut { reason: None });
+    bench.send(Command::SignIn(KOMIKDEX));
+    bench.wait(
+        |s| matches!(&s.komikdex().account, Account::SigningIn { code, .. } if !code.is_empty()),
+    );
+    bench.send(Command::CancelSignIn(KOMIKDEX));
+    bench.wait(|s| s.komikdex().account == Account::SignedOut { reason: None });
     assert_eq!(bench.world.lock().unwrap().logouts, 1);
 }
 
@@ -415,13 +422,13 @@ fn another_account_without_the_group_cannot_upload_the_queue() {
     let s = bench.drafts(&[1]);
     bench.send(Command::Pause);
     bench.send(Command::Start(ids(&s)));
-    bench.send(Command::SignOut);
+    bench.send(Command::SignOut(KOMIKDEX));
     bench.wait(|s| s.queue.len() == 1 && !signed_in(s));
     bench.set(|w| {
         w.groups = vec![(9, "Grup Lain".into())];
         w.approved = true;
     });
-    bench.send(Command::SignIn);
+    bench.send(Command::SignIn(KOMIKDEX));
     bench.send(Command::Resume);
     let s = bench.wait(|s| matches!(s.queue[0].state, QueuedState::Failed { .. }));
     let QueuedState::Failed { message, .. } = &s.queue[0].state else {
@@ -534,22 +541,26 @@ fn a_chosen_title_is_remembered_for_the_series() {
     let s = bench.wait(|s| {
         s.drafts
             .first()
-            .is_some_and(|d| d.manga != MangaMatch::Searching)
+            .is_some_and(|d| d.targets[0].manga != MangaMatch::Searching)
     });
     let suggestion = MangaRef {
         id: "m7".into(),
         title: "Komik Aneh Sekali".into(),
     };
     assert_eq!(
-        s.drafts[0].manga,
+        s.drafts[0].targets[0].manga,
         MangaMatch::Unsure(vec![suggestion.clone()])
     );
     assert_eq!(s.drafts[0].problems, [Problem::NoManga]);
 
-    bench.send(Command::SearchManga("aneh".into()));
+    bench.send(Command::SearchManga(KOMIKDEX, "aneh".into()));
     let s = bench.wait(|s| !s.search.busy && !s.search.results.is_empty());
     assert_eq!(s.search.query, "aneh");
-    bench.send(Command::SetManga(ids(&s), s.search.results[0].clone()));
+    bench.send(Command::SetManga(
+        ids(&s),
+        KOMIKDEX,
+        s.search.results[0].clone(),
+    ));
     bench.wait(ready(1));
 
     bench.restart();
@@ -558,7 +569,7 @@ fn a_chosen_title_is_remembered_for_the_series() {
     let second = bench.chapter("Komik Aneh/Ch 2", 1);
     bench.add(&[&second]);
     let s = bench.wait(ready(2));
-    assert_eq!(s.drafts[1].manga, MangaMatch::Found(suggestion));
+    assert_eq!(s.drafts[1].targets[0].manga, MangaMatch::Found(suggestion));
     assert_eq!(bench.world.lock().unwrap().searches.len(), searches);
 }
 
@@ -578,7 +589,7 @@ fn an_alternative_title_is_a_confident_match() {
     let folder = bench.chapter("Serangan Titan/Ch 1", 1);
     bench.add(&[&folder]);
     let s = bench.wait(ready(1));
-    let MangaMatch::Found(manga) = &s.drafts[0].manga else {
+    let MangaMatch::Found(manga) = &s.drafts[0].targets[0].manga else {
         panic!("{s:?}")
     };
     assert_eq!(manga.id, "b");
@@ -620,12 +631,12 @@ fn starting_offline_stays_signed_in_under_the_last_name() {
     bench.restart();
     let s = bench.wait(|s| s.notice.is_some());
     assert_eq!(
-        s.account,
+        s.komikdex().account,
         Account::SignedIn {
             name: "Budi".into()
         }
     );
-    assert_eq!(s.groups.len(), 1);
+    assert_eq!(s.komikdex().groups.len(), 1);
     bench.set(|w| w.offline = false);
     bench.wait(|s| s.notice.is_none() && signed_in(s));
 }
@@ -643,26 +654,26 @@ fn reaching_the_server_again_ends_an_offline_start_at_once() {
     bench.wait(|s| {
         s.drafts
             .first()
-            .is_some_and(|d| d.manga == MangaMatch::Unsure(Vec::new()))
+            .is_some_and(|d| d.targets[0].manga == MangaMatch::Unsure(Vec::new()))
     });
 
     bench.set(|w| w.offline = false);
-    bench.send(Command::SearchManga("judul".into()));
+    bench.send(Command::SearchManga(KOMIKDEX, "judul".into()));
     let s = bench.wait(|s| s.notice.is_none() && ready(1)(s));
-    assert!(matches!(s.drafts[0].manga, MangaMatch::Found(_)));
+    assert!(matches!(s.drafts[0].targets[0].manga, MangaMatch::Found(_)));
 }
 
 #[test]
 fn a_title_search_lost_with_the_connection_is_repeated() {
     let bench = Bench::started();
     bench.chapter("Judul Manga/Ch 1", 1);
-    bench.wait(|s| s.groups_known);
+    bench.wait(|s| s.komikdex().groups_known);
     bench.set(|w| w.offline = true);
     bench.add(&[&bench.path("Judul Manga")]);
     bench.wait(|s| {
         s.drafts
             .first()
-            .is_some_and(|d| d.manga == MangaMatch::Unsure(Vec::new()))
+            .is_some_and(|d| d.targets[0].manga == MangaMatch::Unsure(Vec::new()))
     });
     bench.set(|w| w.offline = false);
     bench.wait(ready(1));
@@ -671,38 +682,40 @@ fn a_title_search_lost_with_the_connection_is_repeated() {
 #[test]
 fn groups_are_known_only_once_the_website_or_the_cache_said_so() {
     let mut bench = Bench::started();
-    bench.wait(|s| signed_in(s) && s.groups_known);
-    bench.send(Command::SignOut);
-    bench.wait(|s| s.account == Account::SignedOut { reason: None } && !s.groups_known);
+    bench.wait(|s| signed_in(s) && s.komikdex().groups_known);
+    bench.send(Command::SignOut(KOMIKDEX));
+    bench.wait(|s| {
+        s.komikdex().account == Account::SignedOut { reason: None } && !s.komikdex().groups_known
+    });
     bench.set(|w| {
         w.groups = Vec::new();
         w.approved = true;
     });
-    bench.send(Command::SignIn);
-    let s = bench.wait(|s| s.groups_known);
-    assert!(s.groups.is_empty());
+    bench.send(Command::SignIn(KOMIKDEX));
+    let s = bench.wait(|s| s.komikdex().groups_known);
+    assert!(s.komikdex().groups.is_empty());
 
     // An empty list is not kept for later, so offline nothing is known.
     bench.set(|w| w.offline = true);
     bench.restart();
     let s = bench.wait(|s| s.notice.is_some());
-    assert!(!s.groups_known);
+    assert!(!s.komikdex().groups_known);
 }
 
 #[test]
 fn drafts_lose_their_group_when_the_account_has_none() {
     let bench = Bench::started();
     bench.drafts(&[1]);
-    bench.send(Command::SignOut);
-    bench.wait(|s| s.account == Account::SignedOut { reason: None });
+    bench.send(Command::SignOut(KOMIKDEX));
+    bench.wait(|s| s.komikdex().account == Account::SignedOut { reason: None });
     bench.set(|w| {
         w.groups = Vec::new();
         w.approved = true;
     });
-    bench.send(Command::SignIn);
+    bench.send(Command::SignIn(KOMIKDEX));
     bench.wait(|s| {
-        s.groups_known
-            && s.drafts[0].group.is_none()
+        s.komikdex().groups_known
+            && s.drafts[0].targets[0].group.is_none()
             && s.drafts[0].problems.contains(&Problem::NoGroup)
     });
 }
@@ -712,7 +725,12 @@ fn a_rejected_stored_token_signs_out_at_start() {
     let mut bench = Bench::new();
     bench.set(|w| w.revoked = true);
     bench.start();
-    bench.wait(|s| matches!(&s.account, Account::SignedOut { reason: Some(_) }));
+    bench.wait(|s| {
+        matches!(
+            &s.komikdex().account,
+            Account::SignedOut { reason: Some(_) }
+        )
+    });
 }
 
 #[test]
@@ -728,7 +746,8 @@ fn a_damaged_database_does_not_stop_the_app() {
 }
 
 fn refused(s: &Snapshot) -> bool {
-    s.outdated
+    s.komikdex()
+        .outdated
         .as_ref()
         .is_some_and(|o| o.min_version.as_deref() == Some("1.2.0"))
 }
@@ -760,11 +779,11 @@ fn signing_in_with_an_old_version_says_so() {
     bench.token.delete().unwrap();
     bench.set(|w| w.outdated = true);
     bench.start();
-    bench.wait(|s| s.account == Account::SignedOut { reason: None });
-    bench.send(Command::SignIn);
-    let s = bench.wait(|s| refused(s) && matches!(s.account, Account::SignedOut { .. }));
+    bench.wait(|s| s.komikdex().account == Account::SignedOut { reason: None });
+    bench.send(Command::SignIn(KOMIKDEX));
+    let s = bench.wait(|s| refused(s) && matches!(s.komikdex().account, Account::SignedOut { .. }));
     // The banner says it; no second message is needed.
-    assert_eq!(s.account, Account::SignedOut { reason: None });
+    assert_eq!(s.komikdex().account, Account::SignedOut { reason: None });
     assert_eq!(requests(&bench), 1);
 
     // Still too old.
@@ -779,8 +798,8 @@ fn signing_in_with_an_old_version_says_so() {
         w.approved = true;
     });
     bench.send(Command::CheckVersion);
-    bench.wait(|s| s.outdated.is_none());
-    bench.send(Command::SignIn);
+    bench.wait(|s| s.komikdex().outdated.is_none());
+    bench.send(Command::SignIn(KOMIKDEX));
     bench.wait(signed_in);
 }
 
@@ -796,12 +815,12 @@ fn an_old_version_stops_the_queue_without_losing_anything() {
     });
     bench.send(Command::Start(ids(&s)));
     let s = bench.wait(|s| refused(s) && state_of(s) == [&QueuedState::Waiting; 2]);
-    assert!(signed_in(&s), "{:?}", s.account);
+    assert!(signed_in(&s), "{:?}", s.komikdex().account);
     assert!(!s.paused);
     assert_silent(&bench);
     assert!(bench.work_dirs() > 0);
     let sent = bench.world.lock().unwrap().put_count;
-    bench.send(Command::SignIn);
+    bench.send(Command::SignIn(KOMIKDEX));
     bench.send(Command::Resume);
     assert_silent(&bench);
 
@@ -816,7 +835,7 @@ fn an_old_version_stops_the_queue_without_losing_anything() {
     bench.set(|w| w.outdated = false);
     bench.slow_uploads(0);
     bench.send(Command::CheckVersion);
-    bench.wait(|s| s.outdated.is_none() && all_done(s));
+    bench.wait(|s| s.komikdex().outdated.is_none() && all_done(s));
     assert_eq!(bench.published(), [1.0, 2.0]);
     // Five pages had arrived before the refusal.
     assert_eq!(bench.world.lock().unwrap().put_count, 13);
@@ -847,7 +866,7 @@ fn a_title_search_can_find_the_version_too_old() {
     bench.chapter("Judul Manga/Ch 1", 2);
     bench.add(&[&bench.path("Judul Manga")]);
     bench.wait(|s| refused(s) && s.drafts.len() == 1);
-    bench.send(Command::SearchManga("judul".into()));
+    bench.send(Command::SearchManga(KOMIKDEX, "judul".into()));
     bench.wait(|s| s.search.error.is_some() && !s.search.busy);
     assert_silent(&bench);
 
@@ -951,7 +970,7 @@ fn being_refused_as_too_old_looks_for_an_update_at_once() {
     bench.update.as_mut().unwrap().first_check = Duration::from_secs(3600);
     bench.set(|w| w.outdated = true);
     bench.start();
-    bench.wait(|s| s.outdated.is_some() && s.update.is_some());
+    bench.wait(|s| s.komikdex().outdated.is_some() && s.update.is_some());
 }
 
 const HOUR: i64 = 3600;
@@ -1329,8 +1348,29 @@ fn bring_1_0_0(bench: &Bench) {
 
 #[test]
 fn the_queue_of_1_0_0_goes_on_after_the_update() {
-    let mut bench = Bench::new();
+    let bench = Bench::new();
     bring_1_0_0(&bench);
+    old_data_goes_on(bench, 0);
+}
+
+#[test]
+fn the_queue_of_1_1_0_goes_on_after_the_update() {
+    let bench = Bench::new();
+    bring_1_0_0(&bench);
+    // What 1.1.0 changed when it opened that.
+    let db = rusqlite::Connection::open(bench.data.path().join("uploads.db")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE uploads ADD COLUMN publish TEXT; PRAGMA user_version = 2;
+         UPDATE engine_drafts SET data = json_set(data, '$.plan', 'Now', '$.own_time', NULL);
+         UPDATE engine_queue SET data =
+             json_set(data, '$.publish', 'Now', '$.outcome', NULL, '$.exists', json('false'));",
+    )
+    .unwrap();
+    drop(db);
+    old_data_goes_on(bench, 2);
+}
+
+fn old_data_goes_on(mut bench: Bench, version: u32) {
     for n in [1, 2, 4, 5] {
         bench.chapter(&format!("Judul Manga/Ch {n}"), 3);
     }
@@ -1367,7 +1407,14 @@ fn the_queue_of_1_0_0_goes_on_after_the_update() {
     assert_eq!((s.drafts[0].plan, s.drafts[0].own_time), (Plan::Now, false));
     assert_eq!(bench.published(), [1.0, 3.0, 4.0]);
     assert_eq!(bench.world.lock().unwrap().finalize_count, 1);
-    assert!(bench.data.path().join("uploads.db.versi-0").exists());
+    let copy = format!("uploads.db.versi-{version}");
+    assert!(bench.data.path().join(copy).exists());
+    // All of it is about KomikDex, where the person is still signed in.
+    assert!(s.komikdex().signed_in());
+    assert!(s.queue.iter().all(|q| q.site == KOMIKDEX));
+    assert_eq!(s.drafts[0].targets.len(), 1);
+    assert_eq!(s.drafts[0].targets[0].site, KOMIKDEX);
+    assert_eq!(s.drafts[0].targets[0].group, Some(5));
 
     // The rest works like any other, with what is new.
     bench.send(Command::SetPlan(ids(&s), Plan::Draft));

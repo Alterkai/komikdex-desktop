@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView } from "state.slint";
+import { State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView } from "state.slint";
 import { Button, ButtonKind, Surface, Logo, Wordmark, Label, Muted } from "components.slint";
 import { SignInScreen } from "signin.slint";
 import { OutdatedBanner } from "outdated.slint";
@@ -12,8 +12,9 @@ import { SlimPage } from "slim.slint";
 import { AnalysisDialog } from "analysis.slint";
 import { ConfirmDialog, SearchDialog, AboutDialog, Menu } from "dialogs.slint";
 import { WhenDialog } from "when.slint";
+import { SitesDialog } from "sites.slint";
 
-export { State, Actions, Screen, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -177,6 +178,12 @@ export component AppWindow inherits Window {
     public function open-confirm() { confirm.show(); }
     public function open-analysis() { analysis.show(); }
     public function open-about() { about.show(); }
+    public function open-sites() { sites.show(); }
+    // `confirming` when the question that is open is about the library.
+    public function close-library(confirming: bool) {
+        analysis.close();
+        if confirming { confirm.close(); }
+    }
     public function close-popups() {
         menu.close();
         search.close();
@@ -222,12 +229,12 @@ export component AppWindow inherits Window {
                                 name: "Unggah";
                                 badge: State.upload-badge;
                             }
-                            PageTab {
+                            if State.has-library: PageTab {
                                 page: 1;
                                 name: "Cadangan";
                                 badge: State.backup-badge;
                             }
-                            if State.can-optimize: PageTab {
+                            if State.has-library && State.can-optimize: PageTab {
                                 page: 2;
                                 name: "Optimasi";
                                 badge: State.slim-badge;
@@ -238,7 +245,7 @@ export component AppWindow inherits Window {
                             y: 11px;
                             kind: ButtonKind.ghost;
                             text: State.account-name;
-                            label: "Akun " + State.account-name;
+                            label: State.one-site ? "Akun " + State.account-name : "Situs dan akun";
                             trailing-icon: @image-url("icons/chevron.svg");
                             max-width: root.width < 1000px ? 190px : 320px;
                             clicked => {
@@ -358,6 +365,19 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             dismissed => { when.close(); }
+        }
+    }
+
+    sites := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        SitesDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => { sites.close(); }
         }
     }
 

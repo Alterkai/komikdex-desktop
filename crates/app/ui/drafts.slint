@@ -8,7 +8,7 @@ component DraftHeader inherits Rectangle {
     in property <bool> first;
     in property <bool> wanted: State.focus-key == item.key;
     // One line while there is room for it.
-    property <bool> wide: root.width >= (State.has-groups ? 880px : 700px);
+    property <bool> wide: root.item.many || root.width >= (root.item.grouped ? 880px : 700px);
     callback focused;
 
     height: wide ? 46px : 80px;
@@ -65,6 +65,9 @@ component DraftHeader inherits Rectangle {
         alignment: start;
         if root.item.manga-state == MangaState.searching: Muted { text: "Mencari judul…"; }
         manga := Button {
+            visible: !root.item.many;
+            enabled: self.visible;
+            width: root.item.many ? 0px : self.preferred-width;
             height: 32px;
             y: 1px;
             text: root.item.manga-state == MangaState.found ? "Ganti manga"
@@ -74,7 +77,7 @@ component DraftHeader inherits Rectangle {
             clicked => { Actions.pick-manga(root.item.key); }
             focused => { root.focused(); }
         }
-        if State.has-groups: Button {
+        if root.item.grouped: Button {
             height: 32px;
             y: 1px;
             max-width: 190px;
@@ -98,6 +101,93 @@ component DraftHeader inherits Rectangle {
             clicked => {
                 Actions.open-publish-menu(root.item.key,
                     self.absolute-position.x, self.absolute-position.y + self.height);
+            }
+            focused => { root.focused(); }
+        }
+    }
+}
+
+// One of the sites a series can go to.
+component SiteRow inherits Rectangle {
+    in property <DraftItem> item;
+    in property <bool> wanted: State.focus-key == item.key;
+    callback focused;
+
+    height: 36px;
+    accessible-role: groupbox;
+    accessible-label: item.series;
+
+    function take() {
+        if root.wanted {
+            action.take-focus();
+            State.focus-key = "";
+        }
+    }
+    changed wanted => { take(); }
+    init => { take(); }
+
+    HorizontalLayout {
+        x: 12px;
+        y: 1px;
+        width: root.width - 20px;
+        height: 32px;
+        spacing: 8px;
+        CheckBox {
+            checked: root.item.ticked;
+            enabled: root.item.can-tick;
+            fixed: root.item.ticked;
+            label: "Unggah ke " + root.item.series;
+            toggled => { Actions.toggle-site(root.item.key); }
+            focused => { root.focused(); }
+        }
+        Label {
+            width: min(self.preferred-width, root.width * 0.28);
+            text: root.item.series;
+            color: root.item.ticked ? Theme.text : Theme.text-secondary;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Label {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.item.signed-out ? "Belum masuk"
+                : !root.item.ticked ? ""
+                : root.item.manga-state == MangaState.searching ? "Mencari judul…"
+                : root.item.manga;
+            color: root.item.signed-out && root.item.ticked ? Theme.warning : Theme.text-secondary;
+            overflow: elide;
+        }
+        if root.item.grouped && !root.item.signed-out: Button {
+            height: 30px;
+            y: 1px;
+            max-width: 170px;
+            text: "Grup: " + root.item.group;
+            label: "Grup di " + root.item.series + ": " + root.item.group;
+            text-color: root.item.group-unset ? Theme.warning : Theme.text;
+            trailing-icon: @image-url("icons/chevron.svg");
+            clicked => {
+                Actions.open-group-menu(root.item.key,
+                    self.absolute-position.x, self.absolute-position.y + self.height);
+            }
+            focused => { root.focused(); }
+        }
+        action := Button {
+            visible: root.item.ticked || root.item.signed-out;
+            enabled: self.visible;
+            height: 30px;
+            y: 1px;
+            text: root.item.signed-out ? "Masuk"
+                : root.item.manga-state == MangaState.found ? "Ganti manga"
+                : root.item.manga-state == MangaState.searching ? "Pilih sendiri" : "Pilih manga";
+            label: self.text + " di " + root.item.series;
+            text-color: root.item.ticked && (root.item.signed-out
+                || root.item.manga-state == MangaState.choose) ? Theme.warning : Theme.text;
+            clicked => {
+                if root.item.signed-out {
+                    Actions.open-sites();
+                } else {
+                    Actions.pick-manga(root.item.key);
+                }
             }
             focused => { root.focused(); }
         }
@@ -286,7 +376,11 @@ export component DraftsPane inherits VerticalLayout {
                         first: index == 0;
                         focused => { list.reveal(index); }
                     }
-                    if !item.header: DraftRow {
+                    if item.site: SiteRow {
+                        item: item;
+                        focused => { list.reveal(index); }
+                    }
+                    if !item.header && !item.site: DraftRow {
                         item: item;
                         focused => { list.reveal(index); }
                     }
@@ -301,7 +395,7 @@ export component DraftsPane inherits VerticalLayout {
         Button {
             height: 40px;
             kind: ButtonKind.primary;
-            enabled: State.start-count > 0 && !State.outdated;
+            enabled: State.start-count > 0 && !State.blocked;
             text: State.start-count > 0 ? "Unggah " + State.start-count + " chapter" : "Unggah";
             clicked => { Actions.start(); }
         }

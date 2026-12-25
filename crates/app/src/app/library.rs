@@ -59,7 +59,7 @@ impl Controller {
         state.set_library_error(lib.error.clone().unwrap_or_default().into());
 
         let busy = job_running(snapshot);
-        let outdated = snapshot.outdated.is_some();
+        let outdated = snapshot.komikdex().outdated.is_some();
         state.set_job_running(busy);
         let job = lib.job.as_ref();
         let of = |kind| job.filter(move |job| job.kind == kind);
@@ -83,7 +83,9 @@ impl Controller {
             slim_badge = "•".into();
         }
         state.set_slim_badge(slim_badge.into());
-        let (done, left) = view::work(&snapshot.queue);
+        let finished = snapshot.queue.iter();
+        let finished = finished.filter(|c| c.state == komikdex_core::engine::QueuedState::Done);
+        let (done, left) = view::work(view::moving(snapshot).chain(finished));
         state.set_upload_badge(if view::running(snapshot) {
             percent(done as f32 / (done + left).max(1) as f32).into()
         } else {
@@ -201,7 +203,11 @@ impl Controller {
 
     pub(super) fn open_page(&self, page: i32) {
         let state = self.window.global::<State>();
-        let allowed = page != SLIM || self.local.borrow().snapshot.library.can_optimize;
+        let allowed = {
+            let snapshot = &self.local.borrow().snapshot;
+            let library = snapshot.komikdex().signed_in();
+            page == 0 || library && (page != SLIM || snapshot.library.can_optimize)
+        };
         if !allowed || state.get_page() == page {
             return;
         }

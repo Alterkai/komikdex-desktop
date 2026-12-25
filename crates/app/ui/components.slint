@@ -210,6 +210,8 @@ export component TextField inherits Rectangle {
 export component CheckBox inherits Rectangle {
     in property <bool> checked;
     in property <bool> enabled: true;
+    // Checked for good: shown so although it cannot be changed.
+    in property <bool> fixed;
     in property <string> label;
     callback toggled;
     callback focused;
@@ -227,10 +229,11 @@ export component CheckBox inherits Rectangle {
         width: 20px;
         height: 20px;
         border-radius: Theme.radius-badge;
-        border-width: root.checked && root.enabled ? 0px : 1px;
+        border-width: root.checked && (root.enabled || root.fixed) ? 0px : 1px;
         border-color: root.enabled ? Theme.text-muted : Theme.border-strong;
-        background: root.checked && root.enabled ? Theme.blue : transparent;
-        if root.checked && root.enabled: Image {
+        background: root.checked && root.enabled ? Theme.blue
+            : root.checked && root.fixed ? Theme.text-muted : transparent;
+        if root.checked && (root.enabled || root.fixed): Image {
             source: @image-url("icons/check.svg");
             colorize: white;
             width: 14px;

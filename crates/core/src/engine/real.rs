@@ -25,6 +25,8 @@ pub use crate::awake::KeepAwake;
 
 pub type OpenBrowser = Arc<dyn Fn(&Url) + Send + Sync>;
 
+pub type SiteTokens = Arc<dyn Fn(&Url) -> Box<dyn TokenStore> + Send + Sync>;
+
 /// Waits, shortened by tests.
 #[derive(Debug, Clone, Copy)]
 pub struct Delays {
@@ -54,7 +56,10 @@ pub struct Config {
     pub api_base: String,
     /// Holds the database, processed pages and locks.
     pub data_dir: PathBuf,
+    /// Of KomikDex.
     pub token_store: Box<dyn TokenStore>,
+    /// Of every other site, by the address of its API.
+    pub site_tokens: SiteTokens,
     pub process: ProcessOptions,
     pub open_browser: OpenBrowser,
     /// Told when the computer must not go to sleep by itself.
@@ -73,6 +78,10 @@ impl Config {
         Ok(Self {
             api_base: api_base.to_string(),
             token_store: auth::default_token_store(&data_dir, api.base()),
+            site_tokens: {
+                let data_dir = data_dir.clone();
+                Arc::new(move |api| auth::default_token_store(&data_dir, api))
+            },
             data_dir,
             process: ProcessOptions::default(),
             open_browser: Arc::new(auth::open_browser),

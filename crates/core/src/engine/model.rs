@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::names::normalise;
-use crate::engine::{ChapterId, Draft, MangaMatch, MangaRef, Problem, Queued, QueuedState};
+use crate::engine::{
+    ChapterId, Draft, DraftTarget, KOMIKDEX, MangaMatch, MangaRef, Problem, Queued, QueuedState,
+    SiteId,
+};
 use crate::error::PageFailure;
 use crate::schedule::{Plan, Publish};
 use crate::upload::{UploadRequest, Uploaded};
@@ -34,22 +37,62 @@ impl Manga {
     }
 }
 
+/// One site a draft goes to.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct DraftItem {
-    pub id: ChapterId,
-    pub folder: PathBuf,
-    pub key: PathBuf,
-    pub series: String,
+pub(super) struct Destination {
+    pub site: SiteId,
     pub manga: Option<Manga>,
+    pub group: Option<i64>,
     #[serde(skip)]
     pub searching: bool,
     #[serde(skip)]
     pub suggestions: Vec<MangaRef>,
     #[serde(skip)]
     pub search_failed: bool,
+}
+
+impl Destination {
+    pub fn new(site: SiteId, group: Option<i64>) -> Self {
+        Self {
+            site,
+            manga: None,
+            group,
+            searching: false,
+            suggestions: Vec::new(),
+            search_failed: false,
+        }
+    }
+
+    fn view(&self, problems: Vec<Problem>) -> DraftTarget {
+        DraftTarget {
+            site: self.site,
+            manga: match &self.manga {
+                Some(manga) => MangaMatch::Found(manga.to_ref()),
+                None if self.searching => MangaMatch::Searching,
+                None => MangaMatch::Unsure(self.suggestions.clone()),
+            },
+            group: self.group,
+            problems,
+        }
+    }
+}
+
+/// What stands in the way of a draft.
+#[derive(Default)]
+pub(super) struct Checked {
+    pub problems: Vec<Problem>,
+    /// Per destination.
+    pub targets: Vec<Vec<Problem>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct DraftItem {
+    pub id: ChapterId,
+    pub folder: PathBuf,
+    pub key: PathBuf,
+    pub series: String,
     pub number: String,
     pub title: String,
-    pub group: Option<i64>,
     pub pages: usize,
     pub bytes: u64,
     pub no_pages: bool,
@@ -61,41 +104,66 @@ pub(super) struct DraftItem {
     /// Unix seconds, when chosen for this chapter alone.
     #[serde(default)]
     pub own_time: Option<i64>,
+    /// Never empty once [`Self::read`]; not in 1.1.0, which only knew KomikDex
+    /// and kept the two below instead.
+    #[serde(default)]
+    pub targets: Vec<Destination>,
+    #[serde(default, skip_serializing)]
+    pub manga: Option<Manga>,
+    #[serde(default, skip_serializing)]
+    pub group: Option<i64>,
 }
 
 impl DraftItem {
+    pub fn read(row: &str) -> Option<Self> {
+        let mut draft: Self = serde_json::from_str(row).ok()?;
+        let (manga, group) = (draft.manga.take(), draft.group.take());
+        if draft.targets.is_empty() {
+            draft.targets.push(Destination {
+                manga,
+                ..Destination::new(KOMIKDEX, group)
+            });
+        }
+        Some(draft)
+    }
+
+    pub fn to(&self, site: SiteId) -> Option<&Destination> {
+        self.targets.iter().find(|to| to.site == site)
+    }
+
+    pub fn to_mut(&mut self, site: SiteId) -> Option<&mut Destination> {
+        self.targets.iter_mut().find(|to| to.site == site)
+    }
+
     pub fn series_key(&self) -> String {
         normalise(&self.series)
     }
 
     /// What would be uploaded, once manga, number and group are all usable.
-    pub fn target(&self) -> Option<Target> {
+    pub fn target(&self, to: &Destination) -> Option<Target> {
         Some(Target {
-            manga: self.manga.as_ref()?.id.clone(),
+            site: to.site,
+            manga: to.manga.as_ref()?.id.clone(),
             number: parse_number(&self.number)?,
-            group: self.group?,
+            group: to.group?,
         })
     }
 
-    pub fn view(&self, problems: Vec<Problem>, publish: Option<Publish>) -> Draft {
+    pub fn view(&self, checked: Checked, publish: Option<Publish>) -> Draft {
+        let targets = self.targets.iter().zip(checked.targets);
         Draft {
             id: self.id,
             folder: self.folder.clone(),
             guessed_series: self.series.clone(),
-            manga: match &self.manga {
-                Some(manga) => MangaMatch::Found(manga.to_ref()),
-                None if self.searching => MangaMatch::Searching,
-                None => MangaMatch::Unsure(self.suggestions.clone()),
-            },
+            targets: targets.map(|(to, problems)| to.view(problems)).collect(),
             number: self.number.clone(),
             title: self.title.clone(),
-            group: self.group,
             pages: self.pages,
             bytes: self.bytes,
             plan: self.plan,
             publish,
             own_time: self.own_time.is_some(),
-            problems,
+            problems: checked.problems,
             warnings: self.warnings.clone(),
         }
     }
@@ -103,6 +171,7 @@ impl DraftItem {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Target {
+    pub site: SiteId,
     pub manga: String,
     pub number: f64,
     pub group: i64,
@@ -161,11 +230,25 @@ pub(super) struct QueueItem {
     /// It failed because the website has this chapter already.
     #[serde(default)]
     pub exists: bool,
+    // Not in 1.1.0, which only knew KomikDex.
+    #[serde(default)]
+    pub site: SiteId,
+    /// The first item of the same chapter, when that is another one.
+    #[serde(default)]
+    pub first: Option<ChapterId>,
+    /// It went to several sites at once, which share its processed pages.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 impl QueueItem {
+    pub fn chapter(&self) -> ChapterId {
+        self.first.unwrap_or(self.id)
+    }
+
     pub fn target(&self) -> Target {
         Target {
+            site: self.site,
             manga: self.manga.id.clone(),
             number: self.value,
             group: self.group_id,
@@ -180,6 +263,7 @@ impl QueueItem {
             number: self.value,
             title: Some(self.title.clone()).filter(|t| !t.trim().is_empty()),
             publish: self.publish,
+            shared: self.shared,
         }
     }
 
@@ -195,6 +279,8 @@ impl QueueItem {
     pub fn view(&self) -> Queued {
         Queued {
             id: self.id,
+            chapter: self.chapter(),
+            site: self.site,
             folder: self.folder.clone(),
             manga: self.manga.to_ref(),
             number: self.number.clone(),

@@ -97,7 +97,7 @@ function kdx_show_page() {
 	if ( '' !== $code ) {
 		kdx_show_request( $code );
 	}
-	kdx_show_devices();
+	kdx_show_devices( 'terhubung' === $message );
 	if ( current_user_can( 'manage_options' ) ) {
 		kdx_show_settings();
 		kdx_show_checkup();
@@ -124,7 +124,8 @@ function kdx_show_request( $code ) {
 	echo '<p><button class="button button-primary" name="izinkan" value="1">Izinkan</button> <button class="button">Tolak</button></p></form></div>';
 }
 
-function kdx_show_devices() {
+/** `$expected`: the app was just allowed, and gets its token in a few seconds. */
+function kdx_show_devices( $expected ) {
 	global $wpdb;
 	$table = kdx_table( 'tokens' );
 	$all   = current_user_can( 'manage_options' );
@@ -133,7 +134,9 @@ function kdx_show_devices() {
 		: $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $table WHERE user_id = %d ORDER BY used DESC", get_current_user_id() ) );
 	echo '<h2>Komputer yang terhubung</h2>';
 	if ( ! $rows ) {
-		echo '<p>Belum ada. Buka KomikDex Desktop, tambahkan situs ini, lalu izinkan di sini.</p>';
+		echo $expected
+			? '<p>Komputermu muncul di sini begitu aplikasinya selesai masuk.</p>'
+			: '<p>Belum ada. Buka KomikDex Desktop, tambahkan situs ini, lalu izinkan di sini.</p>';
 		return;
 	}
 	echo '<table class="widefat striped" style="max-width:760px"><thead><tr><th scope="col">Komputer</th><th scope="col">Akun</th><th scope="col">Terakhir dipakai</th><td></td></tr></thead><tbody>';

@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::library::manifest::{
-    CHAPTER_FILE, MANGA_FILE, Manifest, TEMP_PREFIX, read_chapter, read_manga,
+    CHAPTER_FILE, MANGA_FILE, Manifest, SITE_FILE, TEMP_PREFIX, read_chapter, read_manga, read_site,
 };
 use crate::library::versions;
+use crate::site;
 
 const MAX_DEPTH: usize = 6;
 
@@ -20,14 +21,34 @@ pub(crate) struct Found {
     pub complete: bool,
 }
 
+/// Everything in a folder. Ids are only unique within one site.
+#[derive(Debug, Default)]
+pub(crate) struct Contents {
+    /// By [`site::home`].
+    pub sites: HashMap<String, Index>,
+    /// Temporary files and folders an interrupted run left.
+    pub leftovers: Vec<PathBuf>,
+}
+
+impl Contents {
+    fn site(&mut self, address: &str) -> &mut Index {
+        self.sites.entry(site::home(address)).or_default()
+    }
+
+    pub fn take(&mut self, home: &str) -> Index {
+        self.sites.remove(home).unwrap_or_default()
+    }
+}
+
+/// What there is of one site.
 #[derive(Debug, Default)]
 pub(crate) struct Index {
     /// By chapter id; more than one when a person copied a folder.
     pub chapters: HashMap<String, Vec<Found>>,
     /// Manga id to its folder.
     pub mangas: HashMap<String, PathBuf>,
-    /// Temporary files and folders an interrupted run left.
-    pub leftovers: Vec<PathBuf>,
+    /// The folder of a WordPress site.
+    pub folder: Option<PathBuf>,
 }
 
 impl Index {
@@ -55,23 +76,23 @@ impl Index {
 }
 
 /// The backup in `root`, without old versions.
-pub(crate) fn scan(root: &Path) -> Index {
-    let mut index = Index::default();
+pub(crate) fn scan(root: &Path) -> Contents {
+    let mut index = Contents::default();
     visit(root, 0, false, &mut index);
     index
 }
 
 /// The same for a folder that a person chose to restore: old versions count when
 /// it is among them.
-pub(crate) fn scan_chosen(root: &Path) -> Index {
+pub(crate) fn scan_chosen(root: &Path) -> Contents {
     let old =
         versions::is_inside(root) || read_chapter(root).is_some_and(|m| m.replaced_at.is_some());
-    let mut index = Index::default();
+    let mut index = Contents::default();
     visit(root, 0, old, &mut index);
     index
 }
 
-fn visit(dir: &Path, depth: usize, old: bool, index: &mut Index) {
+fn visit(dir: &Path, depth: usize, old: bool, index: &mut Contents) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -100,6 +121,7 @@ fn visit(dir: &Path, depth: usize, old: bool, index: &mut Index) {
             }
         }
         index
+            .site(&manifest.site)
             .chapters
             .entry(manifest.chapter_id.clone())
             .or_default()
@@ -114,9 +136,16 @@ fn visit(dir: &Path, depth: usize, old: bool, index: &mut Index) {
         && let Some(manga) = read_manga(dir)
     {
         index
+            .site(&manga.site)
             .mangas
             .entry(manga.id)
             .or_insert_with(|| dir.to_path_buf());
+    }
+    if has(SITE_FILE)
+        && let Some(site) = read_site(dir)
+    {
+        let folder = &mut index.site(&site.site).folder;
+        folder.get_or_insert_with(|| dir.to_path_buf());
     }
     for entry in &entries {
         let name = entry.file_name().to_string_lossy().into_owned();

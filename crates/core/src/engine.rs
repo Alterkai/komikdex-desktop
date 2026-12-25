@@ -9,7 +9,8 @@ use std::sync::Arc;
 use crate::schedule::{Plan, Publish};
 
 pub use crate::library::auto::{
-    AutoBackup, BackupPlan, BackupTrouble, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS,
+    AutoBackup, BackupPlan, BackupTrouble, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS, MangaKey,
+    SiteBackup,
 };
 pub(crate) use queue::is_offline;
 pub use real::{Config, Delays, KeepAwake, OpenBrowser, RealEngine, SiteTokens};
@@ -68,9 +69,9 @@ pub enum Command {
     SetBackupFolder(PathBuf),
     /// When backups start by themselves, and how long old versions stay.
     SetBackupPlan(BackupPlan),
-    /// Manga ids. Copies what the backup folder does not have yet.
-    StartBackup(Vec<String>),
-    /// Manga ids. Replaces heavy pages on the website with smaller ones.
+    /// Copies what the backup folder does not have yet.
+    StartBackup(Vec<MangaKey>),
+    /// Manga ids, as below of KomikDex. Replaces heavy pages on the website with smaller ones.
     StartOptimize(Vec<String>),
     /// How later optimising converts pages; ignored while one runs.
     SetOptimizeSettings(OptimizeSettings),
@@ -89,7 +90,7 @@ pub enum Command {
     },
     /// Stops after the current page; what is done stays done.
     StopLibraryJob,
-    /// Lists chapters of a backup that the website no longer has as drafts.
+    /// Lists chapters of a backup that their websites no longer have as drafts.
     RestoreBackup(PathBuf),
     /// Chapter id. Puts back the pages that an optimisation replaced.
     RestoreImages(String),
@@ -116,7 +117,7 @@ pub struct Snapshot {
     pub scanning: bool,
     /// Something the person should know that belongs to no single chapter.
     pub notice: Option<String>,
-    /// Of KomikDex; no other site has one.
+    /// Of all sites together. Only KomikDex can have smaller pages.
     pub library: Library,
     /// A newer version that was published.
     pub update: Option<Update>,
@@ -157,7 +158,7 @@ pub struct Site {
     pub name: String,
     /// Such as "situs.com".
     pub address: String,
-    /// It has no groups, no library, and chapters are looked after elsewhere.
+    /// It has no groups, and chapters are looked after elsewhere.
     pub wordpress: bool,
     pub account: Account,
     pub groups: Vec<GroupRef>,
@@ -399,7 +400,7 @@ pub struct Library {
     pub loaded: bool,
     pub busy: bool,
     pub error: Option<String>,
-    /// By title.
+    /// Those of one site together, by title.
     pub mangas: Vec<LibraryManga>,
     /// Whether this account may replace pages.
     pub can_optimize: bool,
@@ -511,6 +512,7 @@ pub struct SampleSide {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryManga {
+    pub site: SiteId,
     pub id: String,
     pub title: String,
     pub chapters: usize,
@@ -519,6 +521,15 @@ pub struct LibraryManga {
     pub backed_up: usize,
     /// Pages that may shrink, without those already found not worth it.
     pub heavy_pages: usize,
+}
+
+impl LibraryManga {
+    pub fn key(&self) -> MangaKey {
+        MangaKey {
+            site: self.site,
+            id: self.id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -530,6 +541,7 @@ pub enum LibraryJobKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryJob {
     pub kind: LibraryJobKind,
+    pub sites: Vec<SiteId>,
     pub state: LibraryJobState,
     pub chapters_done: usize,
     pub chapters_total: usize,
@@ -554,6 +566,8 @@ pub enum LibraryJobState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryFailure {
+    /// A whole site was left, and `chapter` is its name.
+    pub site: bool,
     pub chapter: String,
     pub message: String,
 }
@@ -589,6 +603,6 @@ mod publish;
 mod queue;
 pub(crate) mod real;
 mod scan;
-mod sites;
+pub(crate) mod sites;
 mod timing;
 mod updates;

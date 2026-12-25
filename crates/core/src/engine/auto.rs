@@ -1,16 +1,19 @@
 //! The actor's side of backups that start by themselves (see
 //! [`crate::library::auto`]). Without a window [`crate::background`] does this.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::engine::actor::{Actor, Msg as ActorMsg};
 use crate::engine::library::Msg;
 use crate::engine::model::{ItemState, QueueItem};
-use crate::engine::{AutoBackup, BackupPlan, LibraryFailure};
+use crate::engine::sites::Site;
+use crate::engine::{Account, AutoBackup, BackupPlan, SiteBackup, SiteId};
 use crate::error::{Error, Result};
-use crate::library::auto::{Due, Log, Outcome, outcome};
+use crate::library::auto::{Due, Logs, Outcome, outcome};
+use crate::library::backup::Missed;
 use crate::library::store::LibraryStore;
-use crate::schedule::{self, Zone};
+use crate::schedule;
 
 /// Between two looks at the clock. Short, as the clock may be set and the
 /// computer may have slept.
@@ -18,9 +21,11 @@ const LOOK: Duration = Duration::from_secs(30);
 
 pub(super) struct Auto {
     plan: BackupPlan,
-    log: Log,
-    /// What the running backup is for.
-    running: Option<Due>,
+    logs: Logs,
+    /// What the running backup is for, without the sites it is through with.
+    running: HashMap<SiteId, Due>,
+    /// It started by itself.
+    by_itself: bool,
     /// The person stopped it.
     stopped: bool,
 }
@@ -29,27 +34,28 @@ impl Auto {
     pub fn open(store: &LibraryStore) -> Result<Self> {
         Ok(Self {
             plan: store.backup_plan()?,
-            log: store.backup_log()?,
-            running: None,
+            logs: store.backup_log()?,
+            running: HashMap::new(),
+            by_itself: false,
             stopped: false,
         })
-    }
-
-    pub fn view(&self, zone: Zone) -> AutoBackup {
-        AutoBackup {
-            plan: self.plan.clone(),
-            last_ok: self.log.last_ok,
-            next: self.plan.next(schedule::now(), zone),
-            trouble: self.log.trouble.clone(),
-        }
     }
 
     pub fn keep_days(&self) -> Option<u32> {
         self.plan.keep_days
     }
 
+    pub fn lacking(&self, site: SiteId) -> HashSet<String> {
+        let log = self.logs.sites.get(&site);
+        log.map(|log| log.lacking.clone()).unwrap_or_default()
+    }
+
+    pub fn by_itself(&self) -> bool {
+        self.by_itself
+    }
+
     pub fn try_again(&mut self) {
-        self.log.try_again();
+        self.logs.try_again();
     }
 
     pub fn stopped_by_person(&mut self) {
@@ -58,6 +64,31 @@ impl Auto {
 }
 
 impl Actor {
+    pub fn auto_view(&self) -> AutoBackup {
+        let auto = &self.library.auto;
+        let view = |site: &Site| {
+            let log = auto.logs.sites.get(&site.id).cloned().unwrap_or_default();
+            let ended = matches!(site.account, Account::SignedOut { .. });
+            let shown = match site.signed_in() {
+                true => auto.plan.wants(site.id) || log.last_ok.is_some(),
+                false => log.is_used(),
+            };
+            shown.then(|| SiteBackup {
+                site: site.id,
+                name: site.title().to_string(),
+                last_ok: log.last_ok,
+                trouble: log.trouble,
+                lacking: log.lacking.len(),
+                signed_out: ended,
+            })
+        };
+        AutoBackup {
+            plan: auto.plan.clone(),
+            next: auto.plan.next(schedule::now(), self.zone),
+            sites: self.sites.iter().filter_map(view).collect(),
+        }
+    }
+
     pub fn look_for_backup_later(&self) {
         self.after(LOOK, ActorMsg::Library(Msg::BackupCheck));
     }
@@ -67,21 +98,36 @@ impl Actor {
     pub fn start_due_backup(&mut self) {
         let waiting = |q: &QueueItem| matches!(q.state, ItemState::Waiting);
         let uploads = self.running.is_some() || (!self.paused && self.queue.iter().any(waiting));
-        let ready = self.komikdex().signed_in()
-            && !self.stopping
-            && self.komikdex().outdated.is_none()
-            && !uploads
-            && !self.library_busy();
-        let auto = &self.library.auto;
-        let due = auto.log.due(&auto.plan, schedule::now(), self.zone);
-        let Some(due) = due.filter(|_| ready) else {
+        if self.stopping || uploads || self.library_busy() {
             return;
-        };
-        let mangas = auto.plan.mangas.clone();
-        if self.run_backup(mangas, Some(self.uploading.subscribe())) {
-            self.library.auto.running = Some(due);
-            self.library.auto.stopped = false;
         }
+        let (auto, now) = (&self.library.auto, schedule::now());
+        let ready = self.sites.iter().filter(|site| site.can_copy());
+        let due: HashMap<SiteId, Due> = ready
+            .filter_map(|site| {
+                let due = auto.logs.due(site.id, &auto.plan, now, self.zone)?;
+                Some((site.id, due))
+            })
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        let ids = self.sites.iter().map(|site| site.id);
+        let sites = ids.filter(|id| due.contains_key(id));
+        let sites = sites.map(|id| (id, auto.plan.mangas_of(id))).collect();
+        if self.run_backup(sites, Some(self.uploading.subscribe())) {
+            let auto = &mut self.library.auto;
+            auto.running = due;
+            auto.by_itself = true;
+        }
+    }
+
+    /// To be told of every backup, whoever starts it.
+    pub(super) fn backup_starts(&mut self) {
+        let auto = &mut self.library.auto;
+        auto.running.clear();
+        auto.by_itself = false;
+        auto.stopped = false;
     }
 
     pub fn set_backup_plan(&mut self, plan: BackupPlan) {
@@ -89,35 +135,84 @@ impl Actor {
         if !plan.is_valid() || plan == auto.plan {
             return;
         }
-        let mut log = auto.log.clone();
-        log.plan_changed(&auto.plan, &plan, schedule::now());
+        let mut logs = auto.logs.clone();
+        logs.plan_changed(&auto.plan, &plan, schedule::now());
         let store = self.library.store();
-        let saved = store.set_backup_log(&log);
+        let saved = store.set_backup_log(&logs);
         if let Err(error) = saved.and_then(|()| store.set_backup_plan(&plan)) {
             self.notice = Some(error.message());
             return;
         }
         let auto = &mut self.library.auto;
-        (auto.plan, auto.log) = (plan, log);
+        (auto.plan, auto.logs) = (plan, logs);
     }
 
-    /// To be told of every backup, whoever started it.
-    pub(super) fn backup_ended(&mut self, result: &Result<()>, failures: &[LibraryFailure]) {
-        let auto = &mut self.library.auto;
-        let due = auto.running.take();
-        let stopped = std::mem::take(&mut auto.stopped);
-        let failures: Vec<_> = failures
-            .iter()
-            .map(|f| (f.chapter.clone(), f.message.clone()))
-            .collect();
-        let outcome = match result {
-            Err(Error::Cancelled) if stopped => Outcome::Stopped,
-            result => outcome(result, &failures),
-        };
-        auto.log.ended(due, outcome, schedule::now());
-        let log = auto.log.clone();
-        if let Err(error) = self.library.store().set_backup_log(&log) {
+    fn save_backup_log(&mut self) {
+        let logs = self.library.auto.logs.clone();
+        if let Err(error) = self.library.store().set_backup_log(&logs) {
             self.notice = Some(error.message());
         }
+    }
+
+    /// A backup is through with this site.
+    pub(super) fn site_backed_up(&mut self, id: SiteId, result: &Result<()>, missed: &Missed) {
+        let auto = &mut self.library.auto;
+        let due = auto.running.remove(&id);
+        if !self.sites.iter().any(|site| site.id == id) {
+            return;
+        }
+        let log = auto.logs.site(id);
+        if result.is_ok() {
+            log.went_through(due, missed);
+        }
+        log.ended(due, outcome(result, missed), schedule::now());
+        self.save_backup_log();
+    }
+
+    /// `result` is that of the sites the backup did not get through.
+    pub(super) fn backup_ended(&mut self, result: &Result<()>) {
+        let auto = &mut self.library.auto;
+        let stopped = std::mem::take(&mut auto.stopped);
+        let outcome = match result {
+            Err(Error::Cancelled) if stopped => Outcome::Stopped,
+            // Only a site that is gone is left out of a backup that went on.
+            Ok(()) => Outcome::Interrupted,
+            result => outcome(result, &Missed::default()),
+        };
+        for (site, due) in std::mem::take(&mut auto.running) {
+            let log = auto.logs.site(site);
+            log.ended(Some(due), outcome.clone(), schedule::now());
+        }
+        self.save_backup_log();
+    }
+
+    /// Its first backup is at the next time of the plan.
+    pub fn backup_site_added(&mut self, id: SiteId) {
+        self.library.auto.logs.site(id).settle(schedule::now());
+        self.save_backup_log();
+    }
+
+    pub fn backup_site_entered(&mut self, id: SiteId) {
+        if let Some(log) = self.library.auto.logs.sites.get_mut(&id) {
+            log.left = false;
+            log.try_again();
+        }
+    }
+
+    /// The person signed out.
+    pub fn backup_site_left(&mut self, id: SiteId) {
+        self.library.auto.logs.site(id).left = true;
+        self.save_backup_log();
+    }
+
+    /// The copies stay where they are.
+    pub fn backup_site_removed(&mut self, id: SiteId) {
+        self.library.auto.logs.sites.remove(&id);
+        self.save_backup_log();
+        let mut plan = self.library.auto.plan.clone();
+        if let Some(mangas) = &mut plan.mangas {
+            mangas.retain(|manga| manga.site != id);
+        }
+        self.set_backup_plan(plan);
     }
 }

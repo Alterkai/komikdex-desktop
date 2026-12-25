@@ -1,9 +1,13 @@
 //! Backups that start by themselves: when, and what became of the last ones.
 //! Kept as two small JSON texts among the library's settings.
 
+use std::collections::{BTreeMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
+use crate::engine::SiteId;
 use crate::error::{Error, Result};
+use crate::library::backup::Missed;
 use crate::library::store::LibraryStore;
 use crate::library::{self, is_disk_full};
 use crate::schedule::{WallTime, Zone};
@@ -31,7 +35,14 @@ pub enum Every {
     Week(u8),
 }
 
-/// When backups start by themselves, and how long old versions stay after any.
+/// A manga of one site; another may have the same id.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct MangaKey {
+    pub site: SiteId,
+    pub id: String,
+}
+
+/// When backups start by themselves, for all sites at once, and how long old versions stay after any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BackupPlan {
@@ -39,8 +50,8 @@ pub struct BackupPlan {
     /// By the clock on the wall.
     pub hour: u8,
     pub minute: u8,
-    /// Manga ids; `None` is all of them, also those that come later.
-    pub mangas: Option<Vec<String>>,
+    /// `None` is all of them, also those and the sites that come later.
+    pub mangas: Option<Vec<MangaKey>>,
     /// `None` is for good.
     pub keep_days: Option<u32>,
 }
@@ -98,6 +109,17 @@ impl BackupPlan {
             .find(|at| *at > now)
     }
 
+    pub fn wants(&self, site: SiteId) -> bool {
+        let mangas = self.mangas.as_ref();
+        mangas.is_none_or(|mangas| mangas.iter().any(|manga| manga.site == site))
+    }
+
+    pub(crate) fn mangas_of(&self, site: SiteId) -> Option<Vec<String>> {
+        let of = |manga: &&MangaKey| manga.site == site;
+        let mangas = self.mangas.as_ref()?.iter().filter(of);
+        Some(mangas.map(|manga| manga.id.clone()).collect())
+    }
+
     fn same_times(&self, other: &Self) -> bool {
         (self.every, self.hour, self.minute) == (other.every, other.hour, other.minute)
     }
@@ -116,11 +138,66 @@ pub struct BackupTrouble {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AutoBackup {
     pub plan: BackupPlan,
+    pub next: Option<i64>,
+    /// Those that are backed up, in the order of the sites.
+    pub sites: Vec<SiteBackup>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SiteBackup {
+    pub site: SiteId,
+    pub name: String,
     /// When a backup last saved everything it was asked to, also by hand.
     pub last_ok: Option<i64>,
-    pub next: Option<i64>,
     /// Gone after the next backup that succeeds.
     pub trouble: Option<BackupTrouble>,
+    /// Chapters that cannot be complete, as the website lacks some pages.
+    pub lacking: usize,
+    /// The session ended, so nothing is saved until the person signs in again.
+    pub signed_out: bool,
+}
+
+/// What became of the backups of every site.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Logs {
+    /// When the times of the plan were chosen; earlier ones do not count.
+    since: Option<i64>,
+    pub sites: BTreeMap<SiteId, Log>,
+}
+
+impl Logs {
+    pub fn site(&mut self, site: SiteId) -> &mut Log {
+        self.sites.entry(site).or_default()
+    }
+
+    /// The time of the plan that a site has to be backed up for now.
+    pub fn due(&self, site: SiteId, plan: &BackupPlan, now: i64, zone: Zone) -> Option<Due> {
+        let new = Log::default();
+        let log = self.sites.get(&site).unwrap_or(&new);
+        let due = log.due(plan, now, zone).filter(|_| plan.wants(site))?;
+        // What lies ahead was written while the clock was wrong.
+        let since = self.since.filter(|since| *since <= now);
+        since.is_none_or(|since| due.time > since).then_some(due)
+    }
+
+    /// Times that came before the plan was made are not caught up on.
+    pub fn plan_changed(&mut self, old: &BackupPlan, new: &BackupPlan, now: i64) {
+        if !old.same_times(new) {
+            self.since = Some(now);
+            for log in self.sites.values_mut() {
+                log.settle(now);
+                log.trouble = None;
+            }
+        }
+    }
+
+    /// Something is different, so failed backups may be tried again at once.
+    pub fn try_again(&mut self) {
+        for log in self.sites.values_mut() {
+            log.try_again();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -133,9 +210,13 @@ pub(crate) struct Log {
     tries: u8,
     pub last_ok: Option<i64>,
     pub trouble: Option<BackupTrouble>,
+    /// See [`crate::library::backup::Miss::lacks_pages`].
+    pub lacking: HashSet<String>,
+    /// The person signed out, which is no trouble.
+    pub left: bool,
 }
 
-/// How a backup ended.
+/// How the backup of a site ended.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Outcome {
     Done,
@@ -167,23 +248,31 @@ impl Log {
         (!settled && !waits).then_some(Due { time, started: now })
     }
 
-    /// Times that came before the plan was made are not caught up on.
-    pub fn plan_changed(&mut self, old: &BackupPlan, new: &BackupPlan, now: i64) {
-        if !old.same_times(new) {
-            self.settle(now);
-            self.trouble = None;
-        }
+    /// The site was backed up before, or should have been.
+    pub fn is_used(&self) -> bool {
+        !self.left && (self.last_ok.is_some() || self.trouble.is_some())
     }
 
-    /// Something is different, so a failed backup may be tried again at once.
     pub fn try_again(&mut self) {
         self.tried = None;
     }
 
-    fn settle(&mut self, time: i64) {
+    pub fn settle(&mut self, time: i64) {
         self.settled = Some(time);
         self.tried = None;
         self.tries = 0;
+    }
+
+    /// Remembers which chapters lack pages, after a backup that went through.
+    /// One of a schedule covers all that matter.
+    pub fn went_through(&mut self, due: Option<Due>, missed: &Missed) {
+        if due.is_some() {
+            self.lacking.clear();
+        }
+        let id = |lacks: &str| lacks.rsplit_once('@').map_or("", |(id, _)| id).to_string();
+        self.lacking.retain(|l| !missed.tried.contains(&id(l)));
+        let lacks = missed.chapters.iter().filter_map(|m| m.lacks_pages.clone());
+        self.lacking.extend(lacks);
     }
 
     /// `due` is what the backup started for, unless a person started it.
@@ -213,12 +302,17 @@ impl Log {
 }
 
 /// The outcome of a backup that ran to its end or failed, but was not stopped.
-pub(crate) fn outcome(result: &Result<()>, failures: &[(String, String)]) -> Outcome {
-    match (result, failures) {
-        (Ok(()), []) => Outcome::Done,
-        (Ok(()), [(chapter, message), more @ ..]) => Outcome::Partly(match more.len() {
-            0 => format!("{chapter} belum tersimpan. {message}"),
-            more => format!("{chapter} dan {more} chapter lain belum tersimpan. {message}"),
+/// Pages that were gone the last time already are no news.
+pub(crate) fn outcome(result: &Result<()>, missed: &Missed) -> Outcome {
+    let mut news = missed.chapters.iter().filter(|miss| !miss.known);
+    match (result, news.next()) {
+        (Ok(()), None) => Outcome::Done,
+        (Ok(()), Some(miss)) => Outcome::Partly(match news.count() {
+            0 => format!("{} belum tersimpan. {}", miss.name, miss.message),
+            more => format!(
+                "{} dan {more} chapter lain belum tersimpan. {}",
+                miss.name, miss.message
+            ),
         }),
         (Err(Error::Cancelled), _) => Outcome::Interrupted,
         (Err(error), _) => Outcome::Failed(message(error)),
@@ -259,12 +353,12 @@ impl LibraryStore {
         self.set_setting(PLAN, &serde_json::to_string(plan).unwrap_or_default())
     }
 
-    pub fn backup_log(&self) -> Result<Log> {
+    pub fn backup_log(&self) -> Result<Logs> {
         let text = self.setting(LOG)?.unwrap_or_default();
         Ok(serde_json::from_str(&text).unwrap_or_default())
     }
 
-    pub fn set_backup_log(&self, log: &Log) -> Result<()> {
+    pub fn set_backup_log(&self, log: &Logs) -> Result<()> {
         self.set_setting(LOG, &serde_json::to_string(log).unwrap_or_default())
     }
 }

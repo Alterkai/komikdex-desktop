@@ -19,7 +19,7 @@ use crate::engine::names::{self, normalise};
 use crate::engine::publish::Publisher;
 use crate::engine::queue::{Running, is_offline};
 use crate::engine::scan::{self, Scanned};
-use crate::engine::sites::{Kept, Site, SiteMsg};
+use crate::engine::sites::{KOMIKDEX_NAME, Kept, Site, SiteMsg};
 use crate::engine::updates::{self, Updates};
 use crate::engine::{
     Account, Adding, ChapterId, Command, Config, Delays, KOMIKDEX, MangaRef, OpenBrowser, Problem,
@@ -182,7 +182,7 @@ impl Actor {
         let api = actor.client(KOMIKDEX, &config.api_base)?;
         actor.sites.push(Site::new(
             KOMIKDEX,
-            "KomikDex".into(),
+            KOMIKDEX_NAME.into(),
             api,
             config.token_store,
             meta.komikdex,
@@ -333,7 +333,7 @@ impl Actor {
             Command::ClearFinished => self.clear_finished(),
             Command::LoadLibrary => self.want_library(),
             Command::SetBackupFolder(folder) => self.set_backup_folder(folder),
-            Command::StartBackup(mangas) => self.start_backup(mangas),
+            Command::StartBackup(mangas) => self.start_backup(&mangas),
             Command::StartOptimize(mangas) => self.start_optimize(mangas),
             Command::SetOptimizeSettings(settings) => self.set_optimize_settings(settings),
             Command::PreviewOptimize {
@@ -458,43 +458,50 @@ impl Actor {
                 group: None,
             });
             if let Some(backup) = chapter.backup {
-                backed_mangas.insert(backup.manga_id.clone());
-                self.describe_from_backup(self.drafts.len() - 1, *backup);
+                let home = self.site_of_backup(&backup.site);
+                if let Some(home) = home {
+                    backed_mangas.insert((home, backup.manga_id.clone()));
+                }
+                self.describe_from_backup(self.drafts.len() - 1, home, *backup);
             }
             self.find_mangas(self.drafts.len() - 1);
         }
-        for manga in backed_mangas {
-            self.check_manga(manga);
+        for (site, manga) in backed_mangas {
+            self.check_manga(site, manga);
         }
     }
 
     /// A backup says what the chapter is, so nothing is read from the names.
-    fn describe_from_backup(&mut self, index: usize, backup: Manifest) {
-        let site = self.komikdex();
+    /// `home` is the site it was made of, if that is still listed.
+    fn describe_from_backup(&mut self, index: usize, home: Option<SiteId>, backup: Manifest) {
+        let draft = &mut self.drafts[index];
+        draft.series = backup.manga_title.clone();
+        draft.number = backup.number.to_string();
+        draft.title = backup.title;
+        let Some((id, site)) = home.and_then(|id| Some((id, self.site(id)?))) else {
+            return;
+        };
         let default = site.default_group();
         let known = site.groups_fetched || !site.groups.is_empty();
         let group = backup
             .group_id
             .filter(|id| !known || site.groups.iter().any(|g| g.id == *id));
         let draft = &mut self.drafts[index];
-        let listed = draft.to(KOMIKDEX).is_some();
+        let listed = draft.to(id).is_some();
         if listed && backup.group_id.is_some() && group.is_none() {
             let name = backup.group_name.as_deref().unwrap_or("lain");
             draft.warnings.push(format!(
                 "Di cadangan, chapter ini dari grup {name}, tapi akun ini bukan anggotanya. Cek grupnya sebelum mengunggah."
             ));
         }
-        draft.series = backup.manga_title.clone();
-        draft.number = backup.number.to_string();
-        draft.title = backup.title;
         // Other sites have the title under another id.
-        if let Some(to) = draft.to_mut(KOMIKDEX) {
+        if let Some(to) = draft.to_mut(id) {
             to.group = group.or(default);
             to.manga = Some(Manga {
                 id: backup.manga_id.clone(),
                 title: backup.manga_title,
             });
-            self.need_chapters(KOMIKDEX, &backup.manga_id);
+            self.need_chapters(id, &backup.manga_id);
         }
     }
 

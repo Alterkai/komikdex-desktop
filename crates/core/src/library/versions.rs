@@ -11,6 +11,7 @@ use crate::library::index;
 use crate::library::manifest::{self, CHAPTER_FILE, FORMAT, Manifest};
 use crate::library::names;
 use crate::schedule::Zone;
+use crate::site;
 
 const FOLDER: &str = "Versi lama";
 /// Says what the folder is, whatever a person calls it.
@@ -74,7 +75,7 @@ fn find_or_make(root: &Path) -> io::Result<PathBuf> {
 }
 
 /// Moves `old`, whose place `new` has taken at `now`, to the old versions of
-/// the backup in `root`.
+/// `root`, the folder of its site.
 pub(crate) fn keep(
     root: &Path,
     old: &Path,
@@ -107,18 +108,22 @@ pub(crate) fn keep(
     )
 }
 
-/// Removes old versions that were replaced more than `days` ago, as long as the
-/// chapter has a complete copy outside of them. `now` has to be a time that can
+/// Removes old versions of one site that were replaced more than `days` ago, as
+/// long as the chapter has a complete copy outside of them. `now` has to be a time that can
 /// be trusted: by a clock that runs years ahead, everything is old.
-pub(crate) fn purge(root: &Path, days: u32, now: i64) {
-    let Some(store) = find(root) else { return };
-    let current = index::scan(root).versions();
+pub(crate) fn purge(root: &Path, home: &str, days: u32, now: i64) {
+    let index = index::scan(root).take(home);
+    let current = index.versions();
     let expired = |m: &Manifest| {
         m.replaced_at
             .is_some_and(|at| now.saturating_sub(at) > i64::from(days) * DAY)
+            && site::home(&m.site) == home
             && current.contains_key(&m.chapter_id)
     };
-    visit(&store, 0, &expired);
+    let own = index.folder.as_deref().filter(|folder| *folder != root);
+    for store in [Some(root), own].into_iter().flatten().filter_map(find) {
+        visit(&store, 0, &expired);
+    }
 }
 
 fn visit(dir: &Path, depth: usize, expired: &dyn Fn(&Manifest) -> bool) {

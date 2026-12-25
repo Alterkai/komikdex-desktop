@@ -1,5 +1,7 @@
 //! Several sites in the real window.
 
+use komikdex_core::engine::{LibraryJob, LibraryJobKind, LibraryJobState};
+
 use super::*;
 
 const BLOG: SiteId = 1;
@@ -157,27 +159,60 @@ fn the_box_of_a_site_keeps_the_keyboard() {
 }
 
 #[test]
-fn the_library_belongs_to_komikdex_alone() {
+fn any_site_can_be_backed_up_but_only_komikdex_has_smaller_images() {
     let mut snapshot = two(Vec::new(), inside());
-    snapshot.sites[0].account = Account::SignedOut { reason: None };
+    let komikdex = std::mem::replace(
+        &mut snapshot.sites[0].account,
+        Account::SignedOut { reason: None },
+    );
     let harness = Harness::new(snapshot.clone());
-    assert_eq!(state(&harness).get_screen(), Screen::Main);
-    assert!(!state(&harness).get_has_library());
-    actions(&harness).invoke_open_page(1);
-    harness.controller.shortcut(1);
+    assert!(state(&harness).get_has_library() && !state(&harness).get_can_optimize());
+    harness.take();
+    actions(&harness).invoke_open_page(2);
     assert_eq!(state(&harness).get_page(), 0);
-    assert!(harness.take().is_empty(), "nothing to load");
-
-    // Signing out of KomikDex leaves its pages, but not the window.
-    snapshot.sites[0].account = inside();
-    harness.apply(snapshot.clone());
-    assert_eq!(harness.take(), [Command::LoadLibrary]);
     actions(&harness).invoke_open_page(1);
     assert_eq!(state(&harness).get_page(), 1);
+    assert_eq!(harness.take(), [Command::LoadLibrary]);
+
+    // Signing out of KomikDex leaves the images, but not the backups.
+    snapshot.sites[0].account = komikdex;
+    snapshot.library.can_optimize = true;
+    harness.apply(snapshot.clone());
+    actions(&harness).invoke_open_page(2);
+    assert_eq!(state(&harness).get_page(), 2);
     snapshot.sites[0].account = Account::SignedOut { reason: None };
+    snapshot.library.can_optimize = false;
+    harness.apply(snapshot.clone());
+    assert_eq!(state(&harness).get_page(), 0);
+    actions(&harness).invoke_open_page(1);
+    snapshot.sites[1].account = Account::SignedOut { reason: None };
     harness.apply(snapshot);
     assert_eq!(state(&harness).get_page(), 0);
-    assert_eq!(state(&harness).get_screen(), Screen::Main);
+    assert!(!state(&harness).get_has_library());
+}
+
+#[test]
+fn leaving_a_site_asks_only_about_its_own_backup() {
+    let mut snapshot = two(Vec::new(), inside());
+    snapshot.library.job = Some(LibraryJob {
+        kind: LibraryJobKind::Backup,
+        sites: vec![BLOG],
+        state: LibraryJobState::Running,
+        chapters_done: 0,
+        chapters_total: 1,
+        current: String::new(),
+        pages_done: 0,
+        pages_total: 0,
+        bytes: 0,
+        failures: Vec::new(),
+    });
+    let harness = Harness::new(snapshot);
+    harness.take();
+    harness.controller.sign_out("1", false);
+    assert_eq!(harness.take(), []);
+    assert_eq!(state(&harness).get_confirm_title(), "Keluar dari Blogku?");
+    harness.controller.sign_out("0", false);
+    assert_eq!(harness.take(), [Command::SignOut(KOMIKDEX)]);
 }
 
 #[test]

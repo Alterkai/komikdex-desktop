@@ -228,12 +228,12 @@ impl Controller {
     /// Draws `snapshot`; `now` feeds the time estimate.
     pub fn apply(&self, snapshot: Snapshot, now: Instant) {
         let was_ready = self.update_state() == Some(UpdateState::Ready);
-        let (signed_out, no_library);
+        let (signed_out, no_images);
         {
             let mut local = self.local.borrow_mut();
             let was_in = site_actions::signed_in(&local.snapshot);
             signed_out = was_in && !site_actions::signed_in(&snapshot);
-            no_library = local.snapshot.komikdex().signed_in() && !snapshot.komikdex().signed_in();
+            no_images = local.snapshot.komikdex().signed_in() && !snapshot.komikdex().signed_in();
             local.snapshot = snapshot;
 
             let busy = !local.snapshot.paused && view::moving(&local.snapshot).next().is_some();
@@ -255,17 +255,17 @@ impl Controller {
             local.picking = None;
             local.planning = None;
             local.confirm = None;
+            local.choices = Choices::default();
+            local.asked_library = false;
+            self.window.global::<State>().set_page(0);
         }
-        if no_library {
+        if no_images {
             let restoring = {
                 let mut local = self.local.borrow_mut();
-                local.choices = Choices::default();
-                local.asked_library = false;
                 let images = |confirm: &mut Confirm| matches!(confirm, Confirm::RestoreImages(_));
                 local.confirm.take_if(images).is_some()
             };
             self.window.invoke_close_library(restoring);
-            self.window.global::<State>().set_page(0);
         }
         self.refresh();
 
@@ -273,7 +273,7 @@ impl Controller {
             let mut local = self.local.borrow_mut();
             let ask = !local.asked_library
                 && !local.snapshot.library.loaded
-                && local.snapshot.komikdex().signed_in();
+                && site_actions::signed_in(&local.snapshot);
             local.asked_library |= ask;
             ask
         };

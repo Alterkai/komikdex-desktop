@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use crate::api::{self, Api, Chapter, Group, Me, User};
 use crate::auth::{self, LoginPrompt, TokenStore};
 use crate::engine::actor::{Actor, Msg};
+use crate::engine::db::Db;
 use crate::engine::model::Destination;
 use crate::engine::queue::Stop;
 use crate::engine::{
@@ -157,6 +158,15 @@ impl Site {
             && self.reconnect.is_none()
     }
 
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Its chapters can be copied now.
+    pub fn can_copy(&self) -> bool {
+        self.signed_in() && self.outdated.is_none()
+    }
+
     pub fn kept(&self) -> Kept {
         Kept {
             last_group: self.last_group,
@@ -227,6 +237,19 @@ impl Site {
         }
     }
 }
+
+/// Every site as the app left it: id, address and name.
+pub(crate) fn listed(data_dir: &std::path::Path, api_base: &str) -> Result<Vec<Listed>> {
+    let rows = Db::open(data_dir)?.0.load()?.sites;
+    let saved = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+    let komikdex = (KOMIKDEX, api_base.to_string(), KOMIKDEX_NAME.to_string());
+    let others = saved.map(|s: SavedSite| (s.id, s.api, s.title));
+    Ok(std::iter::once(komikdex).chain(others).collect())
+}
+
+pub(crate) type Listed = (SiteId, String, String);
+
+pub(super) const KOMIKDEX_NAME: &str = "KomikDex";
 
 impl Actor {
     /// The saved sites, without rows that cannot be read.
@@ -344,18 +367,14 @@ impl Actor {
         site.offline_start = false;
         site.planned_check += 1;
         self.stop_running_on(id);
-        if id == KOMIKDEX {
-            self.stop_library_job();
-        }
+        self.stop_library_job_on(id);
         self.check_update();
     }
 
     pub fn check_version(&mut self) {
         let held = self.sites.iter().filter(|site| site.outdated.is_some());
         for id in held.map(|site| site.id).collect::<Vec<_>>() {
-            if id == KOMIKDEX {
-                self.library.clear_error();
-            }
+            self.library.clear_error(id);
             let Some(site) = self.site_mut(id) else {
                 continue;
             };
@@ -456,9 +475,7 @@ impl Actor {
         });
         self.search_again(id);
         self.need_all_chapters(id);
-        if id == KOMIKDEX {
-            self.library_signed_in();
-        }
+        self.library_signed_in(id);
     }
 
     fn groups(&mut self, id: SiteId, result: Result<Vec<Group>>) {
@@ -608,9 +625,7 @@ impl Actor {
         site.groups_fetched = false;
         self.forget_token(id);
         self.stop_running_on(id);
-        if id == KOMIKDEX {
-            self.library_signed_out();
-        }
+        self.library_signed_out(id);
     }
 
     pub fn sign_out(&mut self, id: SiteId) {
@@ -619,6 +634,7 @@ impl Actor {
         };
         site.log_out(&self.delays);
         self.end_session(id, None);
+        self.backup_site_left(id);
         if let Some(site) = self.site_mut(id) {
             site.name = None;
         }
@@ -673,6 +689,7 @@ impl Actor {
         let id = self.next_site;
         let api = self.client(id, found.api.as_str())?;
         self.open_site(id, found.name, api, Kept::default());
+        self.backup_site_added(id);
         // Someone who adds a site wants chapters on it.
         if let Some(chosen) = &mut self.last_sites {
             chosen.push(id);
@@ -688,6 +705,7 @@ impl Actor {
         let items: Vec<_> = items.map(|item| item.id).collect();
         self.remove(&items);
         self.sign_out(id);
+        self.backup_site_removed(id);
         if let Err(error) = self.db.forget_site(id) {
             self.notice = Some(error.message());
         }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::library::backup::Miss;
 
 const HOUR: i64 = 60 * 60;
 const DAY: i64 = 24 * HOUR;
@@ -224,21 +225,79 @@ fn a_backup_by_hand_says_nothing_about_the_plan() {
     assert!(log.due(&plan, now, WIB).is_some());
 }
 
+fn key(site: SiteId) -> MangaKey {
+    MangaKey {
+        site,
+        id: "a".into(),
+    }
+}
+
 #[test]
 fn a_new_time_starts_with_the_next_one() {
-    let (old, mut log) = (BackupPlan::default(), Log::default());
+    let (old, mut logs) = (BackupPlan::default(), Logs::default());
     let now = at(4, 21, 0, WIB);
-    log.plan_changed(&old, &daily(), now);
-    assert_eq!(log.due(&daily(), now, WIB), None);
-    assert!(log.due(&daily(), now + DAY, WIB).is_some());
+    logs.site(1).last_ok = Some(now);
+    logs.plan_changed(&old, &daily(), now);
+    // Whether the site was backed up before or not.
+    for site in [0, 1] {
+        assert_eq!(logs.due(site, &daily(), now, WIB), None);
+        assert!(logs.due(site, &daily(), now + DAY, WIB).is_some());
+    }
     // Only the mangas or the days to keep: what was due still is.
     let other = BackupPlan {
-        mangas: Some(vec!["a".into()]),
+        mangas: Some(vec![key(0)]),
         keep_days: None,
         ..daily()
     };
-    log.plan_changed(&daily(), &other, now + DAY);
-    assert!(log.due(&other, now + DAY, WIB).is_some());
+    logs.plan_changed(&daily(), &other, now + DAY);
+    assert!(logs.due(0, &other, now + DAY, WIB).is_some());
+    assert_eq!(logs.due(1, &other, now + DAY, WIB), None, "none of its own");
+    assert_eq!(other.mangas_of(0), Some(vec!["a".to_string()]));
+}
+
+#[test]
+fn one_site_that_fails_does_not_repeat_the_others() {
+    let (plan, mut logs) = (daily(), Logs::default());
+    let time = at(4, 20, 0, WIB);
+    let due = logs.due(0, &plan, time, WIB);
+    logs.site(0).ended(due, Outcome::Done, time);
+    logs.site(1).ended(due, Outcome::Failed("x".into()), time);
+    assert_eq!(logs.due(0, &plan, time + HOUR, WIB), None);
+    assert!(logs.due(1, &plan, time + HOUR, WIB).is_some());
+}
+
+#[test]
+fn pages_that_stay_gone_are_a_failure_only_once() {
+    let missed = |known, chapter: &str| Missed {
+        chapters: vec![Miss {
+            name: "A chapter 1".into(),
+            message: "x".into(),
+            lacks_pages: Some(format!("{chapter}@v1")),
+            known,
+        }],
+        tried: [chapter.to_string()].into(),
+    };
+    let news = outcome(&Ok(()), &missed(false, "a"));
+    assert!(matches!(news, Outcome::Partly(_)));
+    assert_eq!(outcome(&Ok(()), &missed(true, "a")), Outcome::Done);
+
+    let due = Some(Due {
+        time: 5,
+        started: 5,
+    });
+    let mut log = Log::default();
+    log.went_through(due, &missed(false, "a"));
+    // By hand, of another manga.
+    log.went_through(None, &missed(false, "b"));
+    assert_eq!(log.lacking.len(), 2);
+    let whole = Missed {
+        chapters: Vec::new(),
+        tried: ["a".to_string()].into(),
+    };
+    log.went_through(None, &whole);
+    assert_eq!(log.lacking, ["b@v1".to_string()].into());
+    log.went_through(due, &Missed::default());
+    assert!(log.lacking.is_empty());
 }
 
 #[test]
@@ -250,12 +309,16 @@ fn what_is_kept_on_disk_comes_back_and_damage_deletes_nothing() {
         every: Every::Week(6),
         hour: 3,
         minute: 15,
-        mangas: Some(vec!["a".into()]),
+        mangas: Some(vec![MangaKey {
+            site: 0,
+            id: "a".into(),
+        }]),
         keep_days: None,
     };
     store.set_backup_plan(&plan).unwrap();
     assert_eq!(store.backup_plan().unwrap(), plan);
-    let log = settled(5);
+    let mut log = Logs::default();
+    *log.site(3) = settled(5);
     store.set_backup_log(&log).unwrap();
     assert_eq!(store.backup_log().unwrap(), log);
 

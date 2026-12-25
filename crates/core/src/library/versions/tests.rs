@@ -60,7 +60,7 @@ impl Backup {
     }
 
     fn purge(&self, days: u32) {
-        purge(self.0.path(), days, NOW);
+        purge(self.0.path(), "", days, NOW);
     }
 }
 
@@ -212,24 +212,32 @@ fn old_versions_do_not_count_unless_they_were_chosen() {
     let first = backup.with_old("a", 20);
     let second = backup.old("a", 10, &backup.path("Judul/a"));
     let root = backup.0.path();
-    for index in [index::scan(root), index::scan_chosen(root)] {
+    for mut contents in [index::scan(root), index::scan_chosen(root)] {
+        let index = contents.take("");
         assert_eq!(index.chapters["a"].len(), 1);
         assert_eq!(index.chapter("a").unwrap().dir, backup.path("Judul/a"));
     }
     // Nor when someone moves one out of its folder.
     std::fs::rename(&first, backup.path("Judul/a lama")).unwrap();
-    assert_eq!(index::scan(root).chapters["a"].len(), 1);
+    assert_eq!(index::scan(root).take("").chapters["a"].len(), 1);
     std::fs::rename(backup.path("Judul/a lama"), &first).unwrap();
     std::fs::remove_dir_all(backup.path("Judul/a")).unwrap();
-    assert!(index::scan(root).chapters.is_empty());
+    assert!(index::scan(root).take("").chapters.is_empty());
 
     let store = backup.path("Versi lama");
-    assert!(index::scan(&store).chapters.is_empty());
-    let chosen = index::scan_chosen(&store);
+    assert!(index::scan(&store).take("").chapters.is_empty());
+    let chosen = index::scan_chosen(&store).take("");
     assert_eq!(
         chosen.chapter("a").unwrap().dir,
         second,
         "the newest of them"
     );
-    assert_eq!(index::scan_chosen(&first).chapter("a").unwrap().dir, first);
+    assert_eq!(
+        index::scan_chosen(&first)
+            .take("")
+            .chapter("a")
+            .unwrap()
+            .dir,
+        first
+    );
 }

@@ -62,7 +62,8 @@ impl Bench {
     fn log(&self) -> Value {
         let sql = "SELECT value FROM library_settings WHERE key = 'backup_log'";
         let text: String = self.db().query_row(sql, [], |r| r.get(0)).unwrap();
-        serde_json::from_str(&text).unwrap()
+        let logs: Value = serde_json::from_str(&text).unwrap();
+        logs["sites"]["0"].clone()
     }
 
     fn trouble(&self) -> String {
@@ -219,8 +220,9 @@ fn the_open_app_does_what_is_due_once() {
     bench.start();
     let s = bench.wait(|s| over(s) && settled(s));
     assert_eq!(job(&s).chapters_done, 2, "without opening the library page");
-    let auto = &s.library.auto;
-    assert!(auto.last_ok.is_some() && auto.next.is_some() && auto.trouble.is_none());
+    let site = &s.library.auto.sites[0];
+    assert!(site.last_ok.is_some() && site.trouble.is_none());
+    assert!(s.library.auto.next.is_some());
 
     // The task of the system finds the app at work.
     assert!(matches!(bench.without_window(), Ran::Elsewhere));
@@ -261,7 +263,7 @@ fn a_backup_without_a_window_saves_what_was_chosen() {
     bench.set(|w| w.manga.push(("m2".into(), "Lain".into(), json!({}))));
     bench.set(|w| w.library.chapters[1].manga = "m2".into());
     let chosen = BackupPlan {
-        mangas: Some(vec!["m2".into()]),
+        mangas: Some(vec![komikdex("m2")]),
         ..midnight()
     };
     bench.close_with(&chosen);
@@ -315,7 +317,7 @@ fn a_drive_that_is_unplugged_is_said_and_not_made_up_for() {
     bench.start();
     bench.send(Command::LoadLibrary);
     let s = bench.wait(|s| settled(s) && over(s));
-    assert!(s.library.auto.trouble.is_some());
+    assert!(s.library.auto.sites[0].trouble.is_some());
     assert!(!drive.exists());
 }
 
@@ -349,7 +351,7 @@ fn a_session_that_ended_is_said() {
     bench.send(Command::SignIn(KOMIKDEX));
     let s = bench.wait(|s| over(s) && settled(s));
     assert_eq!(job(&s).chapters_done, 2);
-    assert!(s.library.auto.trouble.is_none());
+    assert!(s.library.auto.sites[0].trouble.is_none());
 }
 
 #[test]
@@ -387,7 +389,7 @@ fn an_app_that_opens_goes_on_with_the_backup() {
     assert!(matches!(ran, Ran::GaveWay), "{ran:?}");
     let s = bench.wait(|s| over(s) && settled(s));
     assert_eq!(job(&s).state, LibraryJobState::Finished);
-    assert!(s.library.auto.last_ok.is_some());
+    assert!(s.library.auto.sites[0].last_ok.is_some());
     assert_eq!(entries(&bench.path(FIRST)).len(), 3);
     assert!(!bench.data.path().join("background.leave").exists());
 }

@@ -8,9 +8,9 @@ use komikdex_core::PageFailure;
 use komikdex_core::engine::{
     Account, Adding, AutoBackup, BackupPlan, BackupTrouble, ChapterId, Command, Draft, DraftTarget,
     Engine, Estimate, Every, GroupRef, KOMIKDEX, Library, LibraryFailure, LibraryJob,
-    LibraryJobKind, LibraryJobState, LibraryManga, MangaMatch, MangaRef, OnChange,
+    LibraryJobKind, LibraryJobState, LibraryManga, MangaKey, MangaMatch, MangaRef, OnChange,
     OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Sample, SampleSide,
-    Site, SiteId, Snapshot, Update, UpdateState,
+    Site, SiteBackup, SiteId, Snapshot, Update, UpdateState,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -310,6 +310,7 @@ fn sample_library() -> Library {
         .iter()
         .zip(counts)
         .map(|(title, (chapters, missing, heavy_pages))| LibraryManga {
+            site: KOMIKDEX,
             id: manga(title).id,
             title: (*title).into(),
             chapters,
@@ -366,6 +367,7 @@ fn sample(settings: OptimizeSettings) -> Sample {
 fn library_job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
     LibraryJob {
         kind,
+        sites: vec![KOMIKDEX],
         state,
         chapters_done: 4,
         chapters_total: 17,
@@ -411,25 +413,50 @@ fn auto_backup(name: &str) -> AutoBackup {
         every: Every::Day,
         ..BackupPlan::default()
     };
-    if name == "backup-settings" {
+    if name.ends_with("-settings") {
         plan.every = Every::Week(6);
         let some = [
             "Blue Lock",
             "Dungeon Meshi",
             "Frieren: Beyond Journey's End",
         ];
-        plan.mangas = Some(some.map(|title| manga(title).id).into());
+        plan.mangas = Some(
+            some.map(|title| MangaKey {
+                site: KOMIKDEX,
+                id: manga(title).id,
+            })
+            .into(),
+        );
     }
     let failed = name == "backup-auto-failed";
-    AutoBackup {
+    let mut sites = vec![SiteBackup {
+        site: KOMIKDEX,
+        name: "KomikDex".into(),
         last_ok: Some(ago(if failed { 3 } else { 1 })),
-        next: plan.next(schedule::now(), zone),
         trouble: failed.then(|| BackupTrouble {
             at: ago(1),
             message:
                 "Folder cadangan tidak ditemukan. Sambungkan drivenya atau pilih foldernya lagi."
                     .into(),
         }),
+        ..SiteBackup::default()
+    }];
+    if name.starts_with("backup-sites") {
+        sites[0].lacking = 2;
+        sites.push(SiteBackup {
+            site: BLOG,
+            name: "Baca Malam".into(),
+            last_ok: Some(ago(2)),
+            trouble: Some(BackupTrouble {
+                at: ago(1),
+                message: "Tidak bisa terhubung ke server. Periksa internet kamu.".into(),
+            }),
+            ..SiteBackup::default()
+        });
+    }
+    AutoBackup {
+        next: plan.next(schedule::now(), zone),
+        sites,
         plan,
     }
 }
@@ -440,6 +467,19 @@ fn library_scene(name: &str) -> Library {
         "backup-empty" => library.backup_folder = None,
         "backup-auto" | "backup-auto-failed" | "backup-settings" => {
             library.auto = auto_backup(name);
+        }
+        "backup-sites" | "backup-sites-settings" => {
+            library.auto = auto_backup(name);
+            let titles = ["Frieren: Beyond Journey's End", "Vinland Saga"];
+            library.mangas.extend(titles.map(|title| LibraryManga {
+                site: BLOG,
+                id: manga(title).id,
+                title: title.into(),
+                chapters: 14,
+                pages: 420,
+                backed_up: 9,
+                heavy_pages: 0,
+            }));
         }
         "backup-running" => {
             library.auto = auto_backup(name);
@@ -453,17 +493,19 @@ fn library_scene(name: &str) -> Library {
             job.chapters_done = 15;
             job.failures = vec![
                 LibraryFailure {
+                    site: false,
                     chapter: "Blue Lock chapter 12".into(),
                     message: "Ada halaman yang tidak bisa diunduh.".into(),
                 },
                 LibraryFailure {
+                    site: false,
                     chapter: "Dungeon Meshi chapter 7".into(),
                     message: "Ruang di komputer tidak cukup.".into(),
                 },
             ];
             library.job = Some(job);
             library.auto = auto_backup(name);
-            library.auto.trouble = Some(BackupTrouble {
+            library.auto.sites[0].trouble = Some(BackupTrouble {
                 at: schedule::now(),
                 message: "Blue Lock chapter 12 dan 1 chapter lain belum tersimpan. \
                           Ada halaman yang tidak bisa diunduh."
@@ -625,6 +667,9 @@ pub fn scene(name: &str) -> Snapshot {
     }
     if name.starts_with("backup") || name.starts_with("slim") || name == "drafts-many" {
         snapshot.library = library_scene(name);
+        if name.starts_with("backup-sites") {
+            snapshot.sites.push(blog(rani()));
+        }
     }
     snapshot
 }
@@ -1064,7 +1109,7 @@ impl Demo {
                 snapshot.library.preview.sample = Some(Arc::new(sample(settings)));
             }
             Command::EstimateOptimize { mangas, tries } => {
-                let heavy = |m: &&LibraryManga| mangas.contains(&m.id);
+                let heavy = |m: &&LibraryManga| m.site == KOMIKDEX && mangas.contains(&m.id);
                 let library = &mut snapshot.library;
                 let pages = library.mangas.iter().filter(heavy);
                 let heavy_pages = pages.map(|m| m.heavy_pages).sum::<usize>();

@@ -24,14 +24,14 @@ component Restore inherits VerticalLayout {
         }
         Button {
             text: "Pulihkan dari cadangan";
-            enabled: !State.job-running && !State.outdated;
+            enabled: !State.job-running && !State.blocked;
             clicked => { Actions.restore-backup(false); }
         }
         if State.backup-folder != "": Button {
             kind: ButtonKind.ghost;
             text: "Folder lain…";
             label: "Pulihkan dari cadangan di folder lain";
-            enabled: !State.job-running && !State.outdated;
+            enabled: !State.job-running && !State.blocked;
             clicked => { Actions.restore-backup(true); }
         }
     }

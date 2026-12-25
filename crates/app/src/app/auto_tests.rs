@@ -1,6 +1,6 @@
 //! The settings of backups that start by themselves, in the real window.
 
-use komikdex_core::engine::{BackupPlan, Every, Library, LibraryManga};
+use komikdex_core::engine::{BackupPlan, Every, Library, LibraryManga, MangaKey};
 
 use super::*;
 use crate::Auto;
@@ -12,6 +12,7 @@ fn with(plan: BackupPlan) -> Snapshot {
         backup_folder: Some("/cadangan".into()),
         mangas: ["Apel", "Belimbing", "Ceri"]
             .map(|title| LibraryManga {
+                site: KOMIKDEX,
                 id: title.to_lowercase(),
                 title: title.into(),
                 chapters: 3,
@@ -59,9 +60,9 @@ fn a_schedule_is_chosen_and_kept() {
     assert!(!auto.get_ready() && auto.get_warning(), "no manga yet");
     auto.invoke_save();
     assert_eq!(harness.take(), []);
-    auto.invoke_tick("ceri".into());
-    auto.invoke_tick("apel".into());
-    auto.invoke_tick("apel".into());
+    auto.invoke_tick("0/ceri".into());
+    auto.invoke_tick("0/apel".into());
+    auto.invoke_tick("0/apel".into());
     auto.set_search("BEL".into());
     auto.invoke_edited();
     assert_eq!(auto.get_mangas().row_count(), 1);
@@ -74,7 +75,10 @@ fn a_schedule_is_chosen_and_kept() {
         every: Every::Week(1),
         hour: 7,
         minute: 0,
-        mangas: Some(vec!["ceri".into()]),
+        mangas: Some(vec![MangaKey {
+            site: KOMIKDEX,
+            id: "ceri".into(),
+        }]),
         keep_days: Some(90),
     };
     assert_eq!(harness.take(), [Command::SetBackupPlan(plan.clone())]);

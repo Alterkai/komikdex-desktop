@@ -51,6 +51,14 @@ fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (root, target, temp)
 }
 
+fn clean_these(root: &Path, leftovers: &[PathBuf]) {
+    let contents = Contents {
+        leftovers: leftovers.to_vec(),
+        ..Contents::default()
+    };
+    clean(root, &contents, NOW);
+}
+
 #[test]
 fn a_failed_rename_leaves_the_old_copy() {
     let (_root, target, temp) = folders();
@@ -98,7 +106,7 @@ fn a_copy_beside_one_that_cannot_be_read_is_not_removed() {
     std::fs::write(target.join(CHAPTER_FILE), "{").unwrap();
     let aside = root.path().join(format!("{ASIDE}Chapter 1"));
     std::fs::rename(&temp, &aside).unwrap();
-    clean(root.path(), &[aside], NOW);
+    clean_these(root.path(), &[aside]);
     assert_eq!(version(&root.path().join("Chapter 1 (lama)")), "new");
 }
 
@@ -109,7 +117,7 @@ fn an_old_version_that_was_not_put_away_yet_is_later() {
     // Stopped after the second rename.
     std::fs::rename(&target, &aside).unwrap();
     std::fs::rename(&temp, &target).unwrap();
-    clean(root.path(), std::slice::from_ref(&aside), NOW);
+    clean_these(root.path(), std::slice::from_ref(&aside));
     assert!(!aside.exists());
     assert_eq!(entries(&root.path().join("Versi lama/M")).len(), 1);
 
@@ -121,8 +129,8 @@ fn an_old_version_that_was_not_put_away_yet_is_later() {
     manifest::write_json(&target.join(CHAPTER_FILE), &manifest).unwrap();
     std::fs::rename(&target, &aside).unwrap();
     std::fs::remove_dir_all(&temp).unwrap();
-    clean(root.path(), &[aside], NOW);
-    assert_eq!(index::scan(root.path()).chapters["c"].len(), 1);
+    clean_these(root.path(), &[aside]);
+    assert_eq!(index::scan(root.path()).take("").chapters["c"].len(), 1);
 }
 
 #[test]
@@ -142,7 +150,7 @@ fn leftovers_are_cleaned_without_losing_the_only_copy() {
     let mine = root.path().join(".kdx-tmp-punyaku");
     std::fs::create_dir(&mine).unwrap();
     let aside = root.path().join(format!("{ASIDE}Chapter 1"));
-    clean(root.path(), &[temp.clone(), aside, mine], NOW);
+    clean_these(root.path(), &[temp.clone(), aside, mine]);
     assert_eq!(version(&target), "old");
     assert_eq!(entries(root.path()), [".kdx-tmp-punyaku", "Chapter 1"]);
 }

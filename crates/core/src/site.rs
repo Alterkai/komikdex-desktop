@@ -44,6 +44,14 @@ pub fn label(api: &Url) -> String {
     format!("{}{port}{folder}", bare(api))
 }
 
+/// Tells the backups of one site from those of another, by the address they name.
+/// Empty for KomikDex, whichever address it had.
+pub(crate) fn home(api: &str) -> String {
+    let url = Url::parse(api).ok();
+    url.filter(|url| url.path().ends_with(WORDPRESS))
+        .map_or_else(String::new, |url| label(&url))
+}
+
 /// The host without a leading "www.".
 fn bare(url: &Url) -> &str {
     let host = url.host_str().unwrap_or_default();

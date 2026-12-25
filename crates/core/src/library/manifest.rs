@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) const FORMAT: u32 = 1;
 pub(crate) const CHAPTER_FILE: &str = "chapter.json";
 pub(crate) const MANGA_FILE: &str = "manga.json";
+/// In the folder that holds the mangas of one WordPress site.
+pub(crate) const SITE_FILE: &str = "situs.json";
 /// Names of everything the app creates before it is complete.
 pub(crate) const TEMP_PREFIX: &str = ".kdx-tmp-";
 const MAX_JSON: u64 = 8 * 1024 * 1024;
@@ -52,6 +54,13 @@ pub(crate) struct MangaManifest {
     pub details: Option<serde_json::Value>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SiteManifest {
+    pub format: u32,
+    pub site: String,
+    pub name: String,
+}
+
 /// A file name that stays inside its folder.
 fn is_plain(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
@@ -74,6 +83,10 @@ pub(crate) fn read_chapter(dir: &Path) -> Option<Manifest> {
 
 pub(crate) fn read_manga(dir: &Path) -> Option<MangaManifest> {
     read_json::<MangaManifest>(&dir.join(MANGA_FILE)).filter(|m| m.format == FORMAT)
+}
+
+pub(crate) fn read_site(dir: &Path) -> Option<SiteManifest> {
+    read_json::<SiteManifest>(&dir.join(SITE_FILE)).filter(|m| m.format == FORMAT)
 }
 
 pub(crate) fn temp_name() -> String {

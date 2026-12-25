@@ -1,8 +1,8 @@
 //! The two library pages, driven through the real window.
 
 use komikdex_core::engine::{
-    Estimate, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, OptimizeFormat,
-    OptimizeSettings, OptimizedChapter, Outdated, Queued, Sample, SampleSide,
+    Estimate, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, MangaKey,
+    OptimizeFormat, OptimizeSettings, OptimizedChapter, Outdated, Queued, Sample, SampleSide,
 };
 
 use super::*;
@@ -13,6 +13,7 @@ fn library() -> Library {
         can_optimize: true,
         backup_folder: Some("/cadangan".into()),
         mangas: vec![LibraryManga {
+            site: KOMIKDEX,
             id: "a".into(),
             title: "A".into(),
             chapters: 3,
@@ -34,6 +35,7 @@ fn with(library: Library) -> Snapshot {
 fn job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
     LibraryJob {
         kind,
+        sites: vec![KOMIKDEX],
         state,
         chapters_done: 1,
         chapters_total: 2,
@@ -116,12 +118,19 @@ fn a_backup_can_be_tried_again_with_the_same_mangas() {
     harness.controller.shortcut(1);
     harness.take();
     actions(&harness).invoke_start_job(1);
-    assert_eq!(harness.take(), [Command::StartBackup(vec!["a".into()])]);
+    assert_eq!(
+        harness.take(),
+        [Command::StartBackup(vec![MangaKey {
+            site: KOMIKDEX,
+            id: "a".into(),
+        }])]
+    );
 
     let mut failed = library();
     failed.mangas[0].backed_up = 3;
     let mut done = job(LibraryJobKind::Backup, LibraryJobState::Finished);
     done.failures = vec![komikdex_core::engine::LibraryFailure {
+        site: false,
         chapter: "A chapter 2".into(),
         message: "Gagal.".into(),
     }];
@@ -129,7 +138,13 @@ fn a_backup_can_be_tried_again_with_the_same_mangas() {
     harness.apply(with(failed));
     assert!(state(&harness).get_backup_job().can_retry);
     actions(&harness).invoke_retry_job(1);
-    assert_eq!(harness.take(), [Command::StartBackup(vec!["a".into()])]);
+    assert_eq!(
+        harness.take(),
+        [Command::StartBackup(vec![MangaKey {
+            site: KOMIKDEX,
+            id: "a".into(),
+        }])]
+    );
 }
 
 #[test]
@@ -209,6 +224,7 @@ fn a_thousand_mangas_are_listed_and_ticked_by_keyboard() {
     let mut lib = library();
     lib.mangas = (0..1000)
         .map(|n| LibraryManga {
+            site: KOMIKDEX,
             id: format!("m{n:04}"),
             title: format!("Manga {n:04}"),
             chapters: 2,
@@ -274,7 +290,7 @@ fn preview(settings: OptimizeSettings, nth: usize) -> Command {
 fn analysing() -> Harness {
     let harness = Harness::new(with(library()));
     harness.controller.shortcut(2);
-    actions(&harness).invoke_tick_manga(2, "a".into());
+    actions(&harness).invoke_tick_manga(2, "0/a".into());
     harness.take();
     actions(&harness).invoke_start_job(2);
     harness
@@ -440,7 +456,7 @@ fn an_old_version_shows_on_every_page_and_holds_what_needs_the_website() {
     let mut snapshot = with(library);
     snapshot.queue = vec![queued(1, QueuedState::Waiting)];
     let harness = Harness::new(snapshot.clone());
-    actions(&harness).invoke_tick_manga(2, "a".into());
+    actions(&harness).invoke_tick_manga(2, "0/a".into());
     harness.draw();
     let state = state(&harness);
     assert!(!state.get_outdated());

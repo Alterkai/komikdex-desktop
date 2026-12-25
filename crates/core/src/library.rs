@@ -22,20 +22,36 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::Api;
-use crate::engine::is_offline;
+use crate::engine::{SiteId, is_offline};
 use crate::error::{Error, Result};
 
 #[derive(Debug)]
 pub(crate) enum Report {
-    Totals { chapters: usize, pages: usize },
+    /// On top of what was told before.
+    Totals {
+        chapters: usize,
+        pages: usize,
+    },
     Current(String),
     Page,
     Bytes(u64),
     ChapterDone,
-    Failure { chapter: String, message: String },
+    Failure {
+        chapter: String,
+        message: String,
+        /// The same as the last time.
+        known: bool,
+    },
     Waiting(String),
     Running,
-    BackedUp { chapter: String, version: String },
+    BackedUp {
+        /// See [`crate::site::home`].
+        home: String,
+        chapter: String,
+        version: String,
+    },
+    /// A backup is through with one of its sites.
+    SiteDone(SiteId, Result<()>, backup::Missed),
 }
 
 pub(crate) type Reporter = Arc<dyn Fn(Report) + Send + Sync>;
@@ -49,7 +65,7 @@ pub(crate) struct Job {
     delays: (Duration, Duration),
     delay: Mutex<Duration>,
     /// How long a lost connection is waited for; without it, for as long as it takes.
-    patience: Option<Duration>,
+    patience: Mutex<Option<Duration>>,
     lost: Mutex<Option<Instant>>,
 }
 
@@ -66,15 +82,15 @@ impl Job {
             report,
             delays,
             delay: Mutex::new(delays.0),
-            patience: None,
+            patience: Mutex::default(),
             lost: Mutex::default(),
         }
     }
 
     /// Fails instead of waiting longer than this for a connection.
-    pub fn with_patience(mut self, patience: Duration) -> Self {
-        self.patience = Some(patience);
-        self
+    pub fn set_patience(&self, patience: Option<Duration>) {
+        *self.patience.lock().unwrap_or_else(|e| e.into_inner()) = patience;
+        *self.lost() = None;
     }
 
     pub fn report(&self, report: Report) {
@@ -103,7 +119,8 @@ impl Job {
     /// Whether the connection was waited for in vain.
     pub fn gave_up(&self) -> bool {
         let since = *self.lost();
-        let waited = since.zip(self.patience);
+        let patience = *self.patience.lock().unwrap_or_else(|e| e.into_inner());
+        let waited = since.zip(patience);
         waited.is_some_and(|(since, patience)| since.elapsed() >= patience)
     }
 

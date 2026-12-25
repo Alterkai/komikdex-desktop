@@ -7,6 +7,7 @@ use super::*;
 
 fn manga(id: &str, chapters: usize, backed_up: usize, heavy_pages: usize) -> LibraryManga {
     LibraryManga {
+        site: KOMIKDEX,
         id: id.into(),
         title: format!("Judul {id}"),
         chapters,
@@ -25,7 +26,13 @@ fn library(mangas: Vec<LibraryManga>) -> Library {
 }
 
 fn keys(rows: &[MangaRow]) -> Vec<&str> {
-    rows.iter().map(|row| row.key.as_str()).collect()
+    rows.iter()
+        .map(|row| row.key.strip_prefix("0/").unwrap())
+        .collect()
+}
+
+fn ids(view: &PageView) -> Vec<&str> {
+    view.start.iter().map(|manga| manga.id.as_str()).collect()
 }
 
 #[test]
@@ -35,7 +42,7 @@ fn incomplete_mangas_come_first_with_their_state_in_words() {
         manga("b", 5, 2, 0),
         manga("c", 4, 0, 0),
     ]);
-    let view = backup(&lib, &Choices::default());
+    let view = backup(&lib, &Choices::default(), &[]);
     assert_eq!(keys(&view.rows), ["b", "c", "a"]);
     let notes: Vec<_> = view.rows.iter().map(|row| row.note.as_str()).collect();
     assert_eq!(
@@ -45,7 +52,7 @@ fn incomplete_mangas_come_first_with_their_state_in_words() {
     assert!(view.rows.iter().all(|row| row.ticked));
     assert_eq!(view.summary, "12 dari 19 chapter sudah tersimpan");
     assert_eq!(view.button, "Simpan 7 chapter");
-    assert_eq!(view.start, ["b", "c"]);
+    assert_eq!(ids(&view), ["b", "c"]);
     assert!(view.all && !view.searchable);
 }
 
@@ -53,25 +60,29 @@ fn incomplete_mangas_come_first_with_their_state_in_words() {
 fn unticked_mangas_are_not_saved() {
     let lib = library(vec![manga("a", 10, 0, 0), manga("b", 5, 2, 0)]);
     let mut choices = Choices::default();
-    choices.toggle(1, "a");
-    let view = backup(&lib, &choices);
+    choices.toggle(1, "0/a");
+    let view = backup(&lib, &choices, &[]);
     assert_eq!(view.button, "Simpan 3 chapter");
-    assert_eq!(view.start, ["b"]);
+    assert_eq!(ids(&view), ["b"]);
     assert!(!view.all);
 
-    choices.toggle(1, "b");
-    let view = backup(&lib, &choices);
+    choices.toggle(1, "0/b");
+    let view = backup(&lib, &choices, &[]);
     assert_eq!((view.button.as_str(), view.start.len()), ("Simpan", 0));
     assert_eq!(view.hint, "Centang dulu manga yang mau disimpan.");
 }
 
 #[test]
 fn a_complete_backup_has_nothing_to_do() {
-    let view = backup(&library(vec![manga("a", 3, 3, 0)]), &Choices::default());
+    let view = backup(
+        &library(vec![manga("a", 3, 3, 0)]),
+        &Choices::default(),
+        &[],
+    );
     assert_eq!(view.button, "Semua sudah tersimpan");
     assert!(view.start.is_empty());
 
-    let view = backup(&library(Vec::new()), &Choices::default());
+    let view = backup(&library(Vec::new()), &Choices::default(), &[]);
     assert_eq!(view.empty, "Belum ada chapter di situs.");
 }
 
@@ -79,21 +90,21 @@ fn a_complete_backup_has_nothing_to_do() {
 fn a_long_list_can_be_searched_and_ticking_all_applies_to_what_shows() {
     let lib = library((0..13).map(|n| manga(&n.to_string(), 1, 0, 0)).collect());
     let mut choices = Choices::default();
-    assert!(backup(&lib, &choices).searchable);
+    assert!(backup(&lib, &choices, &[]).searchable);
 
     choices.search[0] = " judul 1".into();
-    let view = backup(&lib, &choices);
+    let view = backup(&lib, &choices, &[]);
     assert_eq!(keys(&view.rows), ["1", "10", "11", "12"]);
     choices.toggle_all(1, &view.rows);
-    let view = backup(&lib, &choices);
+    let view = backup(&lib, &choices, &[]);
     assert!(view.rows.iter().all(|row| !row.ticked));
     // What the search hides stays ticked.
     assert_eq!(view.button, "Simpan 9 chapter");
     choices.toggle_all(1, &view.rows);
-    assert!(backup(&lib, &choices).all);
+    assert!(backup(&lib, &choices, &[]).all);
 
     choices.search[0] = "zzz".into();
-    let view = backup(&lib, &choices);
+    let view = backup(&lib, &choices, &[]);
     assert_eq!(view.empty, "Tidak ketemu. Coba kata lain.");
     assert!(view.searchable && !view.all);
 }
@@ -116,10 +127,10 @@ fn heavy_mangas_are_listed_most_first_and_none_is_ticked() {
     assert_eq!(view.button, "Analisis gambar");
     assert!(view.start.is_empty() && !view.all);
 
-    choices.toggle(2, "c");
+    choices.toggle(2, "0/c");
     let view = slim(&lib, &choices);
     assert_eq!(view.button, "Analisis 812 gambar");
-    assert_eq!((view.images, view.start), (812, vec!["c".to_string()]));
+    assert_eq!((view.images, ids(&view)), (812, vec!["c"]));
 
     let view = slim(&library(vec![manga("b", 1, 0, 0)]), &choices);
     assert_eq!(
@@ -131,6 +142,7 @@ fn heavy_mangas_are_listed_most_first_and_none_is_ticked() {
 
 fn job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
     LibraryJob {
+        sites: vec![KOMIKDEX],
         kind,
         state,
         chapters_done: 4,
@@ -170,6 +182,7 @@ fn a_finished_job_counts_successes_and_keeps_the_failures_folded() {
     let mut done = job(LibraryJobKind::Backup, LibraryJobState::Finished);
     done.chapters_done = 14;
     done.failures = vec![LibraryFailure {
+        site: false,
         chapter: "Judul A chapter 3".into(),
         message: "Halaman tidak bisa diunduh.".into(),
     }];
@@ -380,4 +393,64 @@ fn an_analysis_of_other_mangas_does_not_count() {
         "Judul a, 60 gambar"
     );
     assert_eq!(subject(&library, &[a, b]), "2 manga, 100 gambar");
+}
+
+#[test]
+fn mangas_of_two_sites_say_whose_they_are() {
+    let mut lib = library(vec![manga("a", 3, 0, 10), manga("a", 5, 5, 0)]);
+    (lib.mangas[1].site, lib.mangas[1].backed_up) = (1, 1);
+    let blog = Site {
+        id: 1,
+        name: "Blogku".into(),
+        ..Site::komikdex()
+    };
+    let mut sites = [Site::komikdex(), blog];
+    let mut choices = Choices::default();
+    let view = backup(&lib, &choices, &sites);
+    assert_eq!(view.rows[0].note, "KomikDex · Belum tersimpan");
+    assert_eq!(view.rows[1].note, "Blogku · 4 chapter belum tersimpan");
+    choices.toggle(BACKUP, "0/a");
+    assert_eq!(
+        backup(&lib, &choices, &sites).start,
+        [MangaKey {
+            site: 1,
+            id: "a".into()
+        }]
+    );
+    sites[1].outdated = Some(Default::default());
+    assert!(backup(&lib, &choices, &sites).start.is_empty());
+    // Images are made smaller on KomikDex only.
+    let view = slim(&lib, &choices);
+    assert_eq!((view.rows.len(), view.light.as_str()), (1, ""));
+}
+
+#[test]
+fn a_site_that_failed_is_not_counted_as_a_chapter() {
+    let mut done = LibraryJob {
+        sites: vec![0, 1],
+        kind: LibraryJobKind::Backup,
+        state: LibraryJobState::Finished,
+        chapters_done: 2,
+        chapters_total: 2,
+        current: String::new(),
+        pages_done: 0,
+        pages_total: 0,
+        bytes: 0,
+        failures: vec![LibraryFailure {
+            site: true,
+            chapter: "Blogku".into(),
+            message: "Gagal.".into(),
+        }],
+    };
+    let view = job_view(&done, false, true);
+    assert_eq!(view.title, "Selesai. 2 chapter tersimpan.");
+    assert_eq!(view.failed, "1 situs gagal");
+    done.failures.push(LibraryFailure {
+        site: false,
+        chapter: "A chapter 1".into(),
+        message: "Gagal.".into(),
+    });
+    let view = job_view(&done, false, true);
+    assert_eq!(view.title, "Selesai. 1 chapter tersimpan.");
+    assert_eq!(view.failed, "1 chapter dan 1 situs gagal");
 }

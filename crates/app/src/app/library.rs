@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use komikdex_core::engine::{
-    Command, LibraryJobKind, OptimizeFormat, OptimizeSettings, Sample, SampleSide, Snapshot,
+    Command, KOMIKDEX, LibraryJobKind, MangaKey, OptimizeFormat, OptimizeSettings, Sample,
+    SampleSide, Snapshot,
 };
 use slint::{
     ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
@@ -39,6 +40,11 @@ fn place<T: PartialEq>(list: &[T], value: &T) -> i32 {
     list.iter().position(|v| v == value).unwrap_or(0) as i32
 }
 
+/// Only KomikDex has smaller images, so its site is not said.
+fn ids(mangas: Vec<MangaKey>) -> Vec<String> {
+    mangas.into_iter().map(|manga| manga.id).collect()
+}
+
 fn job_running(snapshot: &Snapshot) -> bool {
     snapshot.library.job.as_ref().is_some_and(library::running)
 }
@@ -63,10 +69,12 @@ impl Controller {
         state.set_job_running(busy);
         let job = lib.job.as_ref();
         let of = |kind| job.filter(move |job| job.kind == kind);
+        let blocked = state.get_blocked();
         let panel = |kind, page: i32| {
             let at = library::index(page);
             of(kind).map_or_else(JobView::default, |job| {
-                let can_retry = !outdated && !choices.last[at].is_empty();
+                let stopped = if page == SLIM { outdated } else { blocked };
+                let can_retry = !stopped && !choices.last[at].is_empty();
                 library::job_view(job, choices.failures_open[at], can_retry)
             })
         };
@@ -100,14 +108,14 @@ impl Controller {
         state.set_backup_folder(library::middle(&folder, PATH_LENGTH).into());
         state.set_backup_folder_full(folder.into());
 
-        let backup = library::backup(lib, choices);
+        let backup = library::backup(lib, choices, &snapshot.sites);
         state.set_backup_summary(backup.summary.into());
         state.set_backup_searchable(backup.searchable);
         state.set_backup_search(choices.search[library::index(BACKUP)].as_str().into());
         state.set_backup_all(backup.all);
         state.set_backup_empty(backup.empty.into());
         state.set_backup_button(backup.button.into());
-        state.set_backup_ready(!busy && !outdated && !backup.start.is_empty());
+        state.set_backup_ready(!busy && !blocked && !backup.start.is_empty());
         state.set_backup_hint(match of(LibraryJobKind::Optimize) {
             Some(_) if busy => "Tunggu sampai optimasi selesai.".into(),
             _ => backup.hint.into(),
@@ -205,7 +213,7 @@ impl Controller {
         let state = self.window.global::<State>();
         let allowed = {
             let snapshot = &self.local.borrow().snapshot;
-            let library = snapshot.komikdex().signed_in();
+            let library = super::site_actions::signed_in(snapshot);
             page == 0 || library && (page != SLIM || snapshot.library.can_optimize)
         };
         if !allowed || state.get_page() == page {
@@ -239,7 +247,7 @@ impl Controller {
             let local = &mut *self.local.borrow_mut();
             let lib = &local.snapshot.library;
             let shown = if page == BACKUP {
-                library::backup(lib, &local.choices)
+                library::backup(lib, &local.choices, &local.snapshot.sites)
             } else {
                 library::slim(lib, &local.choices)
             };
@@ -248,16 +256,16 @@ impl Controller {
         self.refresh();
     }
 
-    fn start(&self, page: i32, ids: Vec<String>) {
+    fn start(&self, page: i32, mangas: Vec<MangaKey>) {
         {
             let choices = &mut self.local.borrow_mut().choices;
-            choices.last[library::index(page)].clone_from(&ids);
+            choices.last[library::index(page)].clone_from(&mangas);
             choices.failures_open = [false; 2];
         }
         self.send(if page == BACKUP {
-            Command::StartBackup(ids)
+            Command::StartBackup(mangas)
         } else {
-            Command::StartOptimize(ids)
+            Command::StartOptimize(ids(mangas))
         });
     }
 
@@ -270,7 +278,7 @@ impl Controller {
             }
             let lib = &local.snapshot.library;
             if page == BACKUP {
-                library::backup(lib, &local.choices).start
+                library::backup(lib, &local.choices, &local.snapshot.sites).start
             } else {
                 library::slim(lib, &local.choices).start
             }
@@ -279,7 +287,7 @@ impl Controller {
             return;
         }
         if page == SLIM {
-            self.analyse(start);
+            self.analyse(ids(start));
         } else {
             self.start(page, start);
         }
@@ -399,7 +407,8 @@ impl Controller {
         }
         self.close_analysis();
         self.send(Command::SetOptimizeSettings(dialog_settings(&state)));
-        self.start(SLIM, mangas);
+        let key = |id| MangaKey { site: KOMIKDEX, id };
+        self.start(SLIM, mangas.into_iter().map(key).collect());
     }
 
     /// Lists the pages that the last method left alone once more.
@@ -423,15 +432,15 @@ impl Controller {
     }
 
     pub(super) fn retry_job(&self, page: i32) {
-        let ids = {
+        let mangas = {
             let local = self.local.borrow();
             if job_running(&local.snapshot) {
                 return;
             }
             local.choices.last[library::index(page)].clone()
         };
-        if !ids.is_empty() {
-            self.start(page, ids);
+        if !mangas.is_empty() {
+            self.start(page, mangas);
         }
     }
 

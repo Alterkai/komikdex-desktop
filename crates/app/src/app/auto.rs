@@ -49,10 +49,10 @@ impl Controller {
         let weak = Rc::downgrade(self);
         global.on_tick(move |key| {
             if let Some(this) = weak.upgrade() {
-                {
+                if let Some(key) = library::manga_key(&key) {
                     let chosen = &mut this.local.borrow_mut().auto.form.chosen;
-                    if !chosen.remove(key.as_str()) {
-                        chosen.insert(key.into());
+                    if !chosen.remove(&key) {
+                        chosen.insert(key);
                     }
                 }
                 this.refresh_auto_dialog();
@@ -114,16 +114,21 @@ impl Controller {
         let local = self.local.borrow();
         let lib = &local.snapshot.library;
         let typed = global.get_search().trim().to_lowercase();
+        let sites = &local.snapshot.sites;
+        let title = |manga| match library::site_of(manga, sites) {
+            Some(site) => format!("{} ({site})", manga.title),
+            None => manga.title.clone(),
+        };
         let rows = lib
             .mangas
             .iter()
-            .filter(|manga| manga.title.to_lowercase().contains(&typed))
             .map(|manga| MangaRow {
-                key: manga.id.as_str().into(),
-                title: manga.title.as_str().into(),
-                ticked: form.chosen.contains(&manga.id),
+                key: library::row_key(manga).into(),
+                title: title(manga).into(),
+                ticked: form.chosen.contains(&manga.key()),
                 ..Default::default()
             })
+            .filter(|row| row.title.to_lowercase().contains(&typed))
             .collect();
         sync::sync(&*self.auto_rows, rows, |row| &row.key);
         global.set_searchable(lib.mangas.len() > SEARCHABLE);

@@ -4,20 +4,25 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
 use image::{ImageFormat, ImageReader};
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use crate::api::{ChapterPages, LibraryChapter, LibraryData, RemotePage};
+use crate::engine::SiteId;
 use crate::error::{Error, Result};
-use crate::library::index::{self, Found, Index};
+use crate::library::index::{self, Contents, Found, Index};
 use crate::library::manifest::{
-    self, CHAPTER_FILE, FORMAT, MANGA_FILE, MangaManifest, Manifest, ManifestPage, TEMP_PREFIX,
+    self, CHAPTER_FILE, FORMAT, MANGA_FILE, MangaManifest, Manifest, ManifestPage, SITE_FILE,
+    SiteManifest, TEMP_PREFIX,
 };
-use crate::library::{Failed, Job, Report, label, names, versions};
+use crate::library::{Failed, Job, Report, is_disk_full, label, names, versions};
 use crate::schedule;
 use crate::secret::Secret;
+use crate::site;
 
 const PARALLEL: usize = 4;
 /// Times the addresses of one chapter are asked for again after they expire.
@@ -45,12 +50,66 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 }
 
 pub(crate) struct Order {
-    /// Manga ids; `None` is all of them.
-    pub mangas: Option<Vec<String>>,
+    pub sites: Vec<SiteOrder>,
     /// How long old versions stay; `None` is for good.
     pub keep_days: Option<u32>,
     /// While this says so, the next chapter waits.
     pub uploading: Option<watch::Receiver<bool>>,
+    /// How long one site that cannot be reached is waited for.
+    pub patience: Option<Duration>,
+}
+
+pub(crate) struct SiteOrder {
+    pub site: SiteId,
+    pub name: String,
+    pub job: Job,
+    /// Manga ids; `None` is all of them.
+    pub mangas: Option<Vec<String>>,
+    /// Chapters that lacked pages the last time, as in [`Miss::lacks_pages`].
+    pub known: HashSet<String>,
+}
+
+/// What a backup could not save of one site.
+#[derive(Debug, Default)]
+pub(crate) struct Missed {
+    pub chapters: Vec<Miss>,
+    /// Ids of the chapters that were not there yet.
+    pub tried: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Miss {
+    pub name: String,
+    pub message: String,
+    /// Names this version of the chapter, when all that went wrong is that the
+    /// website has no such pages any more.
+    pub lacks_pages: Option<String>,
+    /// So it was the last time.
+    pub known: bool,
+}
+
+/// Why a chapter is not completely saved.
+enum Lack {
+    Failed(Failed),
+    Pages { message: String, version: String },
+}
+
+impl From<Failed> for Lack {
+    fn from(failed: Failed) -> Self {
+        Self::Failed(failed)
+    }
+}
+
+impl From<Error> for Lack {
+    fn from(error: Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl From<io::Error> for Lack {
+    fn from(error: io::Error) -> Self {
+        Self::Failed(error.into())
+    }
 }
 
 fn check_folder(root: &Path) -> Result<()> {
@@ -70,82 +129,198 @@ fn trusted_now(server: Option<i64>, here: i64) -> Option<i64> {
     server.filter(|server| (server - here).abs() <= CLOCK_ERROR)
 }
 
-pub(crate) async fn run(job: &Job, root: &Path, mut order: Order) -> Result<()> {
-    check_folder(root)?;
-    let library = job.online(|| job.api.library()).await?;
-    let (folder, at) = (root.to_path_buf(), now(job));
-    let index = blocking(move || {
-        let index = index::scan(&folder);
-        if index.leftovers.is_empty() {
-            return index;
-        }
-        clean(&folder, &index.leftovers, at);
-        index::scan(&folder)
-    })
-    .await?;
+/// Whether the other sites have the same trouble.
+fn ends_all(error: &Error) -> bool {
+    is_disk_full(error) || matches!(error, Error::Folder(_) | Error::Database(_))
+}
 
-    let versions = index.versions();
-    let (current, todo): (Vec<&LibraryChapter>, Vec<&LibraryChapter>) = library
-        .chapters
-        .iter()
-        .filter(|c| {
-            let wanted = order.mangas.as_ref();
-            wanted.is_none_or(|w| w.contains(&c.manga_id))
-        })
-        .partition(|c| versions.get(&c.id).is_some_and(|v| v.contains(&c.version)));
-    job.report(Report::Totals {
-        chapters: todo.len(),
-        pages: todo.iter().map(|c| c.pages).sum(),
-    });
-    let mut writer = Writer {
-        job,
+/// Backs up one site after the other. Fails only where that ends all of them,
+/// with nothing said of the sites it did not get through; what became of each
+/// other one is reported.
+pub(crate) async fn run(root: &Path, order: Order, cancel: &CancellationToken) -> Result<()> {
+    check_folder(root)?;
+    let several = order.sites.len() > 1;
+    let run = Run {
         root,
-        library: &library,
-        index,
-        folders: HashMap::new(),
+        several,
+        keep_days: order.keep_days,
+        uploading: order.uploading,
+        cancel,
     };
-    for chapter in current {
-        writer.describe_again(chapter);
-    }
-    let mut failed = false;
-    for chapter in todo {
-        job.check()?;
-        if let Some(uploading) = &mut order.uploading {
-            job.wait_for_uploads(uploading).await?;
+    let (mut ready, mut later) = (Vec::new(), Vec::new());
+    for site in order.sites {
+        // One that does not answer must not keep the others waiting.
+        site.job
+            .set_patience(several.then_some(Duration::ZERO).or(order.patience));
+        match site.job.online(|| site.job.api.library()).await {
+            Ok(library) => ready.push((site, library)),
+            Err(Error::Network(_)) if several => later.push(site),
+            Err(error) => run.done(&site, Err(error), Missed::default())?,
         }
-        let name = label(writer.title(&chapter.manga_id), chapter.number);
-        job.report(Report::Current(name.clone()));
-        match writer.chapter(chapter).await {
-            Ok(()) => {}
-            Err(Failed::Chapter(message)) => {
-                // Such as a drive that was unplugged.
-                check_folder(root)?;
-                if job.gave_up() {
-                    return Err(Error::Network(message.into()));
+    }
+    for (site, _) in &ready {
+        site.job.set_patience(order.patience);
+    }
+    run.copy(ready).await?;
+    let mut patience = order.patience;
+    for site in later {
+        site.job.set_patience(patience);
+        match site.job.online(|| site.job.api.library()).await {
+            Ok(library) => run.copy(vec![(site, library)]).await?,
+            Err(error) => {
+                if matches!(error, Error::Network(_)) {
+                    // Waited long enough for the next one as well.
+                    patience = Some(Duration::ZERO);
                 }
-                failed = true;
-                job.report(Report::Failure {
-                    chapter: name,
-                    message,
-                });
+                run.done(&site, Err(error), Missed::default())?;
             }
-            Err(Failed::Job(error)) => return Err(error),
         }
-        job.connected();
-        job.report(Report::ChapterDone);
-    }
-    if let Some(days) = order.keep_days
-        && !failed
-        && let Some(now) = trusted_now(job.api.server_now(), schedule::now())
-    {
-        let folder = root.to_path_buf();
-        blocking(move || versions::purge(&folder, days, now)).await?;
     }
     Ok(())
 }
 
+struct Run<'a> {
+    root: &'a Path,
+    several: bool,
+    keep_days: Option<u32>,
+    uploading: Option<watch::Receiver<bool>>,
+    /// Of all sites; each job has its own too.
+    cancel: &'a CancellationToken,
+}
+
+impl Run<'_> {
+    fn done(&self, site: &SiteOrder, result: Result<()>, missed: Missed) -> Result<()> {
+        match result {
+            Err(Error::Cancelled) if self.cancel.is_cancelled() => Err(Error::Cancelled),
+            Err(error) if ends_all(&error) => Err(error),
+            result => {
+                site.job.report(Report::SiteDone(site.site, result, missed));
+                Ok(())
+            }
+        }
+    }
+
+    async fn copy(&self, sites: Vec<(SiteOrder, LibraryData)>) -> Result<()> {
+        let Some((first, _)) = sites.first() else {
+            return Ok(());
+        };
+        let (folder, at) = (self.root.to_path_buf(), now(&first.job));
+        let mut contents = blocking(move || {
+            let contents = index::scan(&folder);
+            if contents.leftovers.is_empty() {
+                return contents;
+            }
+            clean(&folder, &contents, at);
+            index::scan(&folder)
+        })
+        .await?;
+        let mut writers = Vec::new();
+        for (site, library) in &sites {
+            let home = site::home(site.job.api.base().as_str());
+            let index = contents.take(&home);
+            let versions = index.versions();
+            let (current, todo): (Vec<&LibraryChapter>, Vec<&LibraryChapter>) = library
+                .chapters
+                .iter()
+                .filter(|c| {
+                    let wanted = site.mangas.as_ref();
+                    wanted.is_none_or(|w| w.contains(&c.manga_id))
+                })
+                .partition(|c| versions.get(&c.id).is_some_and(|v| v.contains(&c.version)));
+            site.job.report(Report::Totals {
+                chapters: todo.len(),
+                pages: todo.iter().map(|c| c.pages).sum(),
+            });
+            let writer = Writer {
+                job: &site.job,
+                name: &site.name,
+                root: self.root,
+                home,
+                library,
+                index,
+                folders: HashMap::new(),
+            };
+            for chapter in current {
+                writer.describe_again(chapter);
+            }
+            writers.push((site, writer, todo));
+        }
+        for (site, mut writer, todo) in writers {
+            let mut missed = Missed {
+                tried: todo.iter().map(|c| c.id.clone()).collect(),
+                ..Missed::default()
+            };
+            let result = self.site(site, &mut writer, todo, &mut missed).await;
+            self.done(site, result, missed)?;
+        }
+        Ok(())
+    }
+
+    async fn site(
+        &self,
+        site: &SiteOrder,
+        writer: &mut Writer<'_>,
+        todo: Vec<&LibraryChapter>,
+        missed: &mut Missed,
+    ) -> Result<()> {
+        let job = &site.job;
+        for chapter in todo {
+            job.check()?;
+            if let Some(uploading) = &self.uploading {
+                job.wait_for_uploads(&mut uploading.clone()).await?;
+            }
+            let mut name = label(writer.title(&chapter.manga_id), chapter.number);
+            if self.several {
+                name = format!("{name} ({})", site.name);
+            }
+            job.report(Report::Current(name.clone()));
+            let (message, lacks_pages) = match writer.chapter(chapter).await {
+                Ok(()) => (None, None),
+                Err(Lack::Failed(Failed::Job(error))) => return Err(error),
+                Err(Lack::Failed(Failed::Chapter(message))) => (Some(message), None),
+                Err(Lack::Pages { message, version }) => {
+                    (Some(message), Some(format!("{}@{version}", chapter.id)))
+                }
+            };
+            if let Some(message) = message {
+                // Such as a drive that was unplugged.
+                check_folder(self.root)?;
+                if job.gave_up() {
+                    return Err(Error::Network(message.into()));
+                }
+                let known = lacks_pages.as_ref().is_some_and(|l| site.known.contains(l));
+                job.report(Report::Failure {
+                    chapter: name.clone(),
+                    message: message.clone(),
+                    known,
+                });
+                missed.chapters.push(Miss {
+                    name,
+                    message,
+                    lacks_pages,
+                    known,
+                });
+            }
+            job.connected();
+            job.report(Report::ChapterDone);
+        }
+        if let Some(days) = self.keep_days
+            && missed.chapters.iter().all(|miss| miss.known)
+            && let Some(now) = trusted_now(job.api.server_now(), schedule::now())
+        {
+            let (folder, home) = (self.root.to_path_buf(), writer.home.clone());
+            blocking(move || versions::purge(&folder, &home, days, now)).await?;
+        }
+        Ok(())
+    }
+}
+
 struct Writer<'a> {
     job: &'a Job,
+    /// Of the site.
+    name: &'a str,
+    /// See [`site::home`].
+    home: String,
     root: &'a Path,
     library: &'a LibraryData,
     index: Index,
@@ -188,6 +363,30 @@ impl Writer<'_> {
         }
     }
 
+    /// Where new mangas go: a WordPress site has a folder of its own.
+    fn site_folder(&mut self) -> io::Result<PathBuf> {
+        if self.home.is_empty() {
+            return Ok(self.root.to_path_buf());
+        }
+        if let Some(folder) = self.index.folder.as_ref().filter(|d| d.is_dir()) {
+            return Ok(folder.clone());
+        }
+        let name = names::unique(&names::safe(self.name), &names::taken_in(self.root));
+        let folder = self.root.join(name);
+        std::fs::create_dir(&folder)?;
+        let site = SiteManifest {
+            format: FORMAT,
+            site: self.job.api.base().to_string(),
+            name: self.name.to_string(),
+        };
+        if let Err(error) = manifest::write_json(&folder.join(SITE_FILE), &site) {
+            let _ = std::fs::remove_dir(&folder);
+            return Err(error);
+        }
+        self.index.folder = Some(folder.clone());
+        Ok(folder)
+    }
+
     async fn manga_folder(&mut self, id: &str) -> std::result::Result<PathBuf, Failed> {
         if let Some(folder) = self.folders.get(id) {
             return Ok(folder.clone());
@@ -197,8 +396,9 @@ impl Writer<'_> {
         let folder = match found.or_else(|| self.folder_without_manga_json(id, &title)) {
             Some(folder) => folder,
             None => {
-                let name = names::unique(&names::safe(&title), &names::taken_in(self.root));
-                let folder = self.root.join(name);
+                let home = self.site_folder()?;
+                let name = names::unique(&names::safe(&title), &names::taken_in(&home));
+                let folder = home.join(name);
                 std::fs::create_dir(&folder)?;
                 folder
             }
@@ -233,13 +433,14 @@ impl Writer<'_> {
             .filter_map(|f| f.dir.parent())
             .find(|d| {
                 *d != self.root
+                    && Some(*d) != self.index.folder.as_deref()
                     && d.file_name()
                         .is_some_and(|n| n.to_string_lossy().to_lowercase() == wanted)
             })
             .map(Path::to_path_buf)
     }
 
-    async fn chapter(&mut self, chapter: &LibraryChapter) -> std::result::Result<(), Failed> {
+    async fn chapter(&mut self, chapter: &LibraryChapter) -> std::result::Result<(), Lack> {
         let manga = self.manga_folder(&chapter.manga_id).await?;
         // The chosen folder itself cannot be replaced from inside.
         let old = self.index.chapter(&chapter.id).cloned();
@@ -256,14 +457,36 @@ impl Writer<'_> {
         let complete = pages.len() == total;
         let missing = total - pages.len();
         if pages.is_empty() {
-            return Err(Failed::Chapter(
-                "Halaman chapter ini tidak bisa diambil dari situs.".into(),
-            ));
+            return Err(Lack::Pages {
+                message: "Halaman chapter ini tidak bisa diambil dari situs.".into(),
+                version: detail.version,
+            });
         }
         if !complete && old.as_ref().is_some_and(|o| o.complete) {
-            return Err(Failed::Chapter(format!(
-                "{missing} halaman tidak bisa diambil, jadi cadangan lama dibiarkan. Dicoba lagi pada pencadangan berikutnya."
-            )));
+            return Err(Lack::Pages {
+                message: format!(
+                    "{missing} halaman tidak bisa diambil, jadi cadangan lama dibiarkan. Dicoba lagi pada pencadangan berikutnya."
+                ),
+                version: detail.version,
+            });
+        }
+        let incomplete = Lack::Pages {
+            message: format!(
+                "{missing} halaman tidak bisa diambil, jadi cadangannya belum lengkap. Dicoba lagi pada pencadangan berikutnya."
+            ),
+            version: detail.version.clone(),
+        };
+        let entries = |pages: &[ManifestPage]| -> Vec<_> {
+            pages.iter().map(|p| (p.entry.clone(), p.bytes)).collect()
+        };
+        let pages: Vec<ManifestPage> = pages.into_values().collect();
+        if let Some(old) = old.as_ref().filter(|_| !complete)
+            && old.manifest.version == detail.version
+            && entries(&old.manifest.pages) == entries(&pages)
+        {
+            // Just as little as the last time.
+            self.describe_again(chapter);
+            return Err(incomplete);
         }
         let manifest = Manifest {
             format: FORMAT,
@@ -277,7 +500,7 @@ impl Writer<'_> {
             group_name: self.group_name(detail.group_id),
             version: detail.version.clone(),
             complete,
-            pages: pages.into_values().collect(),
+            pages,
             replaced_at: None,
         };
         manifest::write_json(&temp.0.join(CHAPTER_FILE), &manifest)?;
@@ -291,19 +514,19 @@ impl Writer<'_> {
         };
         let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
         if let Some(aside) = swap(&temp.0, &target, &rename)? {
-            put_away(self.root, &aside, &target, now(self.job));
+            let home = self.site_folder().unwrap_or(self.root.to_path_buf());
+            put_away(&home, &aside, &target, now(self.job));
         }
 
         if complete {
             self.job.report(Report::BackedUp {
+                home: self.home.clone(),
                 chapter: detail.id,
                 version: detail.version,
             });
             return Ok(());
         }
-        Err(Failed::Chapter(format!(
-            "{missing} halaman tidak bisa diambil, jadi cadangannya belum lengkap. Dicoba lagi pada pencadangan berikutnya."
-        )))
+        Err(incomplete)
     }
 
     /// Fills `temp` with every page that can be had, keyed by reading position.
@@ -531,14 +754,20 @@ fn put_back(aside: &Path, original: &Path) {
     let _ = std::fs::rename(aside, original);
 }
 
-/// What an interrupted run left behind.
-fn clean(root: &Path, leftovers: &[PathBuf], now: i64) {
-    for path in leftovers {
+/// What an interrupted run left behind, of any site.
+fn clean(root: &Path, contents: &Contents, now: i64) {
+    for path in &contents.leftovers {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if let Some(original) = name.strip_prefix(ASIDE) {
             let original = path.with_file_name(original);
             match original.exists() {
-                true => put_away(root, path, &original, now),
+                true => {
+                    let manifest = manifest::read_chapter(path);
+                    let site = manifest.map(|m| site::home(&m.site));
+                    let index = site.and_then(|home| contents.sites.get(&home));
+                    let folder = index.and_then(|index| index.folder.as_deref());
+                    put_away(folder.unwrap_or(root), path, &original, now);
+                }
                 false => put_back(path, &original),
             }
             continue;

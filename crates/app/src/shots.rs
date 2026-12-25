@@ -86,7 +86,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let actions = window.global::<Actions>();
     match name.as_str() {
-        "backup-settings" => window.global::<Auto>().invoke_open(),
+        "backup-settings" | "backup-sites-settings" => window.global::<Auto>().invoke_open(),
         "backup-auto-failed" => {
             controller.follow_task(|_| Registered::Failed);
             // It answers from another thread.
@@ -103,10 +103,16 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         "slim-list" | "slim-recent" => {
-            actions.invoke_tick_manga(2, demo::manga("Frieren: Beyond Journey's End").id.into());
+            actions.invoke_tick_manga(
+                2,
+                format!("0/{}", demo::manga("Frieren: Beyond Journey's End").id).into(),
+            );
         }
         "slim-analysing" | "slim-analysis" | "slim-manual" => {
-            actions.invoke_tick_manga(2, demo::manga("Frieren: Beyond Journey's End").id.into());
+            actions.invoke_tick_manga(
+                2,
+                format!("0/{}", demo::manga("Frieren: Beyond Journey's End").id).into(),
+            );
             actions.invoke_start_job(2);
             if name != "slim-analysing" {
                 controller.apply(engine.snapshot(), Instant::now());

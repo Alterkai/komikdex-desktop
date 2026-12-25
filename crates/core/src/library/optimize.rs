@@ -414,6 +414,7 @@ impl Optimize<'_> {
                 job.report(Report::Failure {
                     chapter: name,
                     message: chapter.failures.join("\n"),
+                    known: false,
                 });
             }
             if let Err(error) = done {

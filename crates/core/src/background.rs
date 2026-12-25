@@ -2,6 +2,7 @@
 //! this never work at once: whoever holds the lock on the data folder does it,
 //! and the app may ask this to stop, after which it goes on with the backup.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -11,8 +12,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::api::Api;
 use crate::engine::real::{self, Config};
+use crate::engine::{KOMIKDEX, SiteId, sites};
 use crate::error::{Error, Result};
-use crate::library::auto::{Outcome, outcome};
+use crate::library::auto::{Due, Outcome, outcome};
+use crate::library::backup::{Missed, SiteOrder};
 use crate::library::store::LibraryStore;
 use crate::library::{Job, Report, Reporter, backup};
 use crate::{database, schedule};
@@ -24,6 +27,8 @@ const LEAVE: &str = "background.leave";
 const LOOK: Duration = Duration::from_millis(100);
 /// How long the app waits for that.
 const LEAVE_LIMIT: Duration = Duration::from_secs(20);
+
+type SiteEnd = (SiteId, Result<()>, Missed);
 
 #[derive(Debug)]
 pub enum Ran {
@@ -63,33 +68,74 @@ pub fn run(config: Config, leave: impl Fn() -> bool + Send + Sync + 'static) -> 
     if plan.every == crate::engine::Every::Never {
         return Ok(Ran::Off);
     }
-    let mut log = store.backup_log()?;
-    let due = log.due(&plan, schedule::now(), config.zone);
-    let (Some(due), Some(folder)) = (due, store.backup_folder()?) else {
+    let mut logs = store.backup_log()?;
+    let now = schedule::now();
+    let sites = sites::listed(&data_dir, &config.api_base)?;
+    let due = |site: SiteId| logs.due(site, &plan, now, config.zone);
+    let due: HashMap<SiteId, Due> = sites
+        .iter()
+        .filter_map(|(id, ..)| Some((*id, due(*id)?)))
+        .collect();
+    let Some(folder) = store.backup_folder()?.filter(|_| !due.is_empty()) else {
         return Ok(Ran::NotDue);
     };
 
     let cancel = CancellationToken::new();
-    let failures: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let done: Arc<Mutex<Vec<SiteEnd>>> = Arc::default();
     let report: Reporter = Arc::new({
-        let failures = failures.clone();
+        let done = done.clone();
         move |report| {
-            if let Report::Failure { chapter, message } = report {
-                let mut failures = failures.lock().unwrap_or_else(|e| e.into_inner());
-                failures.push((chapter, message));
+            if let Report::SiteDone(site, result, missed) = report {
+                let mut done = done.lock().unwrap_or_else(|e| e.into_inner());
+                done.push((site, result, missed));
             }
         }
     });
+    let delays = config.delays;
+    let waits = (delays.reconnect_min, delays.reconnect_max);
+    let (mut ready, mut signed_out) = (Vec::new(), Vec::new());
+    for (site, base, name) in sites.iter().filter(|(id, ..)| due.contains_key(id)) {
+        let api = Api::new(base, None)?.with_timing(delays.api);
+        let token = match *site {
+            KOMIKDEX => config.token_store.load(),
+            _ => (config.site_tokens)(api.base()).load(),
+        };
+        match token {
+            Ok(Some(token)) => api.set_token(Some(token)),
+            Ok(None) => {
+                signed_out.push(*site);
+                continue;
+            }
+            Err(error) => {
+                report(Report::SiteDone(*site, Err(error), Missed::default()));
+                continue;
+            }
+        }
+        ready.push(SiteOrder {
+            site: *site,
+            name: name.clone(),
+            job: Job::new(Arc::new(api), cancel.child_token(), report.clone(), waits),
+            mangas: plan.mangas_of(*site),
+            known: logs.site(*site).lacking.clone(),
+        });
+    }
+    // A site nobody uses is no trouble, unless there is no other.
+    let mut missed: Vec<SiteId> = signed_out.clone();
+    missed.retain(|site| logs.site(*site).is_used());
+    if ready.is_empty() && missed.is_empty() {
+        missed.extend(signed_out.first());
+    }
+    for site in missed {
+        let error = Err(Error::NotSignedIn);
+        report(Report::SiteDone(site, error, Missed::default()));
+    }
     let order = backup::Order {
-        mangas: plan.mangas,
+        sites: ready,
         keep_days: plan.keep_days,
         uploading: None,
+        patience: Some(delays.reconnect_max * 2),
     };
-    let delays = config.delays;
-    let api = config.token_store.load().and_then(|token| {
-        let token = token.ok_or(Error::NotSignedIn)?;
-        Ok(Api::new(&config.api_base, Some(token))?.with_timing(delays.api))
-    });
+    let started: Vec<SiteId> = order.sites.iter().map(|order| order.site).collect();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -98,29 +144,45 @@ pub fn run(config: Config, leave: impl Fn() -> bool + Send + Sync + 'static) -> 
     // From this thread, which outlives the work, as Windows ties it to one.
     (config.keep_awake)(true);
     let result = runtime.block_on(async {
-        let waits = (delays.reconnect_min, delays.reconnect_max);
-        let job = Job::new(Arc::new(api?), cancel.clone(), report, waits)
-            .with_patience(delays.reconnect_max * 2);
+        let all = cancel.clone();
         tokio::spawn(async move {
             while !request.exists() && !leave() {
                 tokio::time::sleep(LOOK).await;
             }
             cancel.cancel();
         });
-        backup::run(&job, &folder, order).await
+        backup::run(&folder, order, &all).await
     });
     (config.keep_awake)(false);
     runtime.shutdown_timeout(Duration::from_secs(2));
 
-    let failures = failures.lock().unwrap_or_else(|e| e.into_inner());
-    let outcome = outcome(&result, &failures);
-    log.ended(Some(due), outcome.clone(), schedule::now());
-    store.set_backup_log(&log)?;
-    Ok(match (outcome, result) {
-        (Outcome::Interrupted, _) => Ran::GaveWay,
-        (_, Err(error)) => Ran::Failed(error),
-        (Outcome::Partly(_), _) => Ran::Partly,
-        _ => Ran::Done,
+    let done = std::mem::take(&mut *done.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut ends = Vec::new();
+    for site in started {
+        if !done.iter().any(|(id, ..)| *id == site) {
+            let outcome = outcome(&result, &Missed::default());
+            logs.site(site)
+                .ended(due.get(&site).copied(), outcome.clone(), schedule::now());
+            ends.push(outcome);
+        }
+    }
+    let mut error = result.err();
+    for (site, result, missed) in done {
+        let (log, due) = (logs.site(site), due.get(&site).copied());
+        if result.is_ok() {
+            log.went_through(due, &missed);
+        }
+        let outcome = outcome(&result, &missed);
+        log.ended(due, outcome.clone(), schedule::now());
+        ends.push(outcome);
+        error = error.or(result.err());
+    }
+    store.set_backup_log(&logs)?;
+    Ok(match error {
+        _ if ends.contains(&Outcome::Interrupted) => Ran::GaveWay,
+        Some(error) => Ran::Failed(error),
+        None if ends.iter().any(|end| matches!(end, Outcome::Partly(_))) => Ran::Partly,
+        None => Ran::Done,
     })
 }
 

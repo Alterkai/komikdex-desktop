@@ -1,5 +1,7 @@
 //! KomikDex and a WordPress site together.
 
+#[path = "sites/backup.rs"]
+mod backup;
 mod common;
 
 use std::collections::HashMap;
@@ -96,9 +98,9 @@ impl Bench {
         Store(self.tokens.clone(), "komikdex".into())
     }
 
-    fn start(&mut self) {
-        let (seen, tokens) = (self.seen.clone(), self.tokens.clone());
-        let config = Config {
+    fn config(&self) -> Config {
+        let tokens = self.tokens.clone();
+        Config {
             api_base: self.bases[0].clone(),
             data_dir: self.data.path().to_path_buf(),
             token_store: Box::new(self.komikdex_store()),
@@ -117,12 +119,16 @@ impl Bench {
                 reconnect_max: Duration::from_millis(80),
                 notify: Duration::from_millis(2),
             },
-        };
+        }
+    }
+
+    fn start(&mut self) {
+        let seen = self.seen.clone();
         let on_change = Arc::new(move |snapshot| {
             seen.0.lock().unwrap().push(snapshot);
             seen.1.notify_all();
         });
-        self.engine = Some(RealEngine::start(config, on_change).unwrap());
+        self.engine = Some(RealEngine::start(self.config(), on_change).unwrap());
     }
 
     fn restart(&mut self) {

@@ -1,6 +1,6 @@
 //! The list of sites: signing in and out of each, adding one and removing it.
 
-use komikdex_core::engine::{KOMIKDEX, SiteId};
+use komikdex_core::engine::SiteId;
 
 use super::*;
 
@@ -43,7 +43,7 @@ impl Controller {
             _ => format!("{} situs", sites.len()).into(),
         });
         state.set_one_site(alone);
-        state.set_has_library(komikdex.signed_in());
+        state.set_has_library(signed_in(snapshot));
 
         let outdated = sites.iter().find_map(|site| site.outdated.as_ref());
         state.set_outdated(outdated.is_some());
@@ -102,7 +102,7 @@ impl Controller {
         let (left, job, name) = {
             let local = self.local.borrow();
             let snapshot = &local.snapshot;
-            let job = library::at_work(&snapshot.library).filter(|_| id == KOMIKDEX);
+            let job = library::at_work_on(&snapshot.library, id);
             let name = snapshot.site(id).filter(|_| snapshot.sites.len() > 1);
             let name = name.map(|site| site.name.clone());
             (view::uploads_left(snapshot, id), job, name)

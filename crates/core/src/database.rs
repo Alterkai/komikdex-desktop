@@ -52,6 +52,15 @@ const MIGRATIONS: &[&str] = &[
      );",
     // 1.1.0: what the last finalize request asked for, as JSON; null is "now".
     "ALTER TABLE uploads ADD COLUMN publish TEXT;",
+    // More than one site. What was remembered so far is about KomikDex, site 0, as
+    // is every older row of the drafts and the queue.
+    "CREATE TABLE engine_sites (pos INTEGER PRIMARY KEY, data TEXT NOT NULL);
+     CREATE TABLE engine_titles (
+         site INTEGER NOT NULL, series TEXT NOT NULL, manga_id TEXT NOT NULL,
+         title TEXT NOT NULL, PRIMARY KEY (site, series)
+     );
+     INSERT INTO engine_titles SELECT 0, series, manga_id, title FROM engine_remembered;
+     DROP TABLE engine_remembered;",
 ];
 
 fn version(db: &Connection) -> Result<usize> {
@@ -180,6 +189,15 @@ mod tests {
         };
         assert_eq!(counts(&db), [1, 4, 2, 3]);
 
+        let remembered: Vec<(i64, String, String)> = db
+            .prepare("SELECT site, series, manga_id FROM engine_titles")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert_eq!(remembered, [(0, "judulmanga".into(), "m1".into())]);
+
         // The copy is what was there before.
         let copy = Connection::open(dir.path().join("uploads.db.versi-0")).unwrap();
         assert_eq!(version(&copy).unwrap(), 0);
@@ -191,6 +209,39 @@ mod tests {
         std::fs::remove_file(dir.path().join("uploads.db.versi-0")).unwrap();
         open(dir.path()).unwrap();
         assert_eq!(files(dir.path()), [FILE]);
+    }
+
+    /// The next steps start from here, not from 1.0.0.
+    #[test]
+    fn the_database_of_1_1_0_keeps_everything_too() {
+        let (dir, fresh) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        old(dir.path());
+        let db = Connection::open(dir.path().join(FILE)).unwrap();
+        db.execute_batch(MIGRATIONS[1]).unwrap();
+        db.execute_batch(
+            "UPDATE uploads SET publish = '\"Draft\"'; PRAGMA user_version = 2;
+             INSERT OR REPLACE INTO engine_remembered VALUES ('lain', 'm2', 'Lain');",
+        )
+        .unwrap();
+        drop(db);
+        let db = open(dir.path()).unwrap();
+        assert_eq!(tables(&db), tables(&open(fresh.path()).unwrap()));
+        let drafts: i64 = db
+            .query_row(
+                "SELECT count(*) FROM uploads WHERE publish = '\"Draft\"'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let title: String = db
+            .query_row(
+                "SELECT title FROM engine_titles WHERE site = 0 AND series = 'lain'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!((drafts, title.as_str()), (2, "Lain"));
+        assert!(dir.path().join("uploads.db.versi-2").exists());
     }
 
     #[test]

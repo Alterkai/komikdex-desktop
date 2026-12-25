@@ -1,9 +1,11 @@
 //! Upload progress kept on disk so an interrupted run can continue.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::database;
 use crate::error::Result;
@@ -55,6 +57,28 @@ impl Record {
     /// A finalize request went out that may have made the chapter.
     pub fn was_sent(&self) -> bool {
         matches!(self.state, State::Finalizing | State::Polling)
+    }
+}
+
+/// A page ready to be sent.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Processed {
+    pub source: String,
+    /// Name in the work directory.
+    pub file: String,
+    pub content_type: String,
+    pub size: u64,
+}
+
+impl From<&OutputPage> for Processed {
+    fn from(page: &OutputPage) -> Self {
+        let file = page.path.file_name().unwrap_or_default();
+        Self {
+            source: page.source.clone(),
+            file: file.to_string_lossy().into_owned(),
+            content_type: page.content_type.to_string(),
+            size: page.size,
+        }
     }
 }
 
@@ -123,18 +147,17 @@ impl Store {
     }
 
     /// Records every processed page at once and moves on to uploading.
-    pub fn set_pages(&self, id: &str, pages: &[OutputPage]) -> Result<()> {
+    pub fn set_pages(&self, id: &str, pages: &[Processed]) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
         for (index, page) in pages.iter().enumerate() {
-            let file = page.path.file_name().unwrap_or_default().to_string_lossy();
             tx.execute(
                 "INSERT INTO pages VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL)",
                 params![
                     id,
                     index as i64,
                     page.source,
-                    file,
+                    page.file,
                     page.content_type,
                     page.size as i64
                 ],
@@ -200,6 +223,21 @@ impl Store {
             [id],
         )?;
         self.set_state(id, State::Uploading, None)
+    }
+
+    /// The processed pages are given up, but not what was sent.
+    pub fn forget_work(&self, id: &str) -> Result<()> {
+        self.db()
+            .execute("UPDATE uploads SET work = '' WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Work directories that unfinished uploads use.
+    pub fn works(&self) -> Result<HashSet<String>> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT work FROM uploads")?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {

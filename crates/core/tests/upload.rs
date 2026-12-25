@@ -61,6 +61,7 @@ impl Bench {
                 number: 12.0,
                 title: Some("  Judul  ".into()),
                 publish: self.publish,
+                shared: false,
             })
             .await
     }

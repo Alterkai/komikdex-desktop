@@ -21,7 +21,7 @@ use crate::pages::{PageFile, list_pages};
 use crate::process::{ProcessOptions, keep_pages, process_pages};
 use crate::rules::{ImageRules, WEBP};
 use crate::schedule::{self, Publish};
-use store::{PageRow, Record, State, Store};
+use store::{PageRow, Processed, Record, State, Store};
 
 const BATCH: usize = 50;
 const PARALLEL_PUTS: usize = 4;
@@ -40,6 +40,9 @@ pub struct UploadRequest {
     pub number: f64,
     pub title: Option<String>,
     pub publish: Publish,
+    /// Other sites get this chapter too, so its processed pages stay until
+    /// [`release`]; a site with the same image rules then uses them as they are.
+    pub shared: bool,
 }
 
 /// What became of a chapter that is on the website now.
@@ -116,9 +119,83 @@ fn lock(data_dir: &Path, id: &str) -> Result<File> {
     }
 }
 
-/// Cleans up after a chapter the person gave up on. The processed pages go; the
-/// progress record stays if a finalize may have reached the server, so adding
-/// the chapter again cannot create it twice.
+/// The list of processed pages beside them, written once all are there.
+const LIST: &str = "pages.json";
+
+/// Start of the directory names that uploads of this folder share.
+fn shared_prefix(folder: &Path) -> String {
+    format!("{}-", &hash_hex(&[&folder.to_string_lossy()])[..16])
+}
+
+/// Named after what decides how the pages come out, so not after the version of
+/// the rules, which every site has its own words for.
+fn shared_work(folder: &Path, fingerprint: &str, rules: &ImageRules, backup: bool) -> String {
+    let rules = ImageRules {
+        version: String::new(),
+        ..rules.clone()
+    };
+    let rules = serde_json::to_string(&rules).unwrap_or_default();
+    let how = if backup { "backup" } else { "" };
+    let name = hash_hex(&[fingerprint, &rules, how]);
+    format!("{}{}", shared_prefix(folder), &name[..40])
+}
+
+fn is_shared(work: &str) -> bool {
+    work.contains('-')
+}
+
+/// Leftover files only cost disk space, so failing to delete them is fine.
+fn delete_work(data_dir: &Path, work: &str) {
+    if !work.is_empty() && !is_shared(work) {
+        let _ = std::fs::remove_dir_all(data_dir.join("work").join(work));
+    }
+}
+
+/// Deletes processed pages that sites shared, but not those of the folders in
+/// `keep` or of an unfinished upload.
+pub(crate) fn release(data_dir: &Path, keep: &[&Path]) -> Result<()> {
+    let Ok(entries) = std::fs::read_dir(data_dir.join("work")) else {
+        return Ok(());
+    };
+    let keep: Vec<String> = keep.iter().map(|folder| shared_prefix(folder)).collect();
+    let mut left: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            )
+        })
+        .filter(|(name, _)| is_shared(name) && !keep.iter().any(|p| name.starts_with(p)))
+        .collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    let used = Store::open(data_dir)?.works()?;
+    left.retain(|(name, _)| !used.contains(name));
+    for (_, path) in left {
+        let _ = std::fs::remove_dir_all(path);
+    }
+    Ok(())
+}
+
+/// The pages another upload left here, if they are complete.
+fn processed(work: &Path) -> Option<Vec<Processed>> {
+    let pages: Vec<Processed> =
+        serde_json::from_slice(&std::fs::read(work.join(LIST)).ok()?).ok()?;
+    let whole = pages
+        .iter()
+        .all(|page| is_whole(work, &page.file, page.size));
+    (whole && !pages.is_empty()).then_some(pages)
+}
+
+fn is_whole(work: &Path, file: &str, size: u64) -> bool {
+    std::fs::metadata(work.join(file)).is_ok_and(|m| m.len() == size)
+}
+
+/// Cleans up after a chapter the person gave up on. The processed pages go,
+/// unless they are shared; the progress record stays if a finalize may have
+/// reached the server, so adding the chapter again cannot create it twice.
 pub fn abandon(data_dir: &Path, api_base: &Url, request: &UploadRequest) -> Result<()> {
     let id = upload_id(api_base, request);
     let _lock = lock(data_dir, &id)?;
@@ -126,10 +203,10 @@ pub fn abandon(data_dir: &Path, api_base: &Url, request: &UploadRequest) -> Resu
     let Some(record) = store.load(&id)? else {
         return Ok(());
     };
-    let _ = std::fs::remove_dir_all(data_dir.join("work").join(&record.work));
+    delete_work(data_dir, &record.work);
     match record.state {
         State::Processing | State::Uploading => store.remove(&id),
-        State::Finalizing | State::Polling => Ok(()),
+        State::Finalizing | State::Polling => store.forget_work(&id),
     }
 }
 
@@ -334,8 +411,7 @@ impl Uploader<'_> {
     }
 
     fn discard(&self, run: &Run<'_>, record: &Record) -> Result<()> {
-        // Leftover files only cost disk space, so failing to delete them is fine.
-        let _ = std::fs::remove_dir_all(self.work_root().join(&record.work));
+        delete_work(&self.data_dir, &record.work);
         run.store.remove(&run.id)
     }
 
@@ -352,50 +428,71 @@ impl Uploader<'_> {
             let reusable = record.fingerprint == fingerprint
                 && record.rules_version == rules.version
                 && record.state != State::Processing
-                && run.store.pages(&run.id)?.iter().all(|p| {
-                    std::fs::metadata(work.join(&p.file)).is_ok_and(|m| m.len() == p.size)
-                });
+                && !record.work.is_empty()
+                && run
+                    .store
+                    .pages(&run.id)?
+                    .iter()
+                    .all(|p| is_whole(&work, &p.file, p.size));
             if reusable {
                 return Ok(record);
             }
             self.discard(run, &record)?;
         }
 
+        let request = run.request;
+        let backup = read_chapter(&request.folder).is_some();
         let record = Record {
             state: State::Processing,
             job_id: None,
             publish: Publish::Now,
             fingerprint: fingerprint.to_string(),
             rules_version: rules.version.clone(),
-            work: hash_hex(&[&run.id, fingerprint, &rules.version]),
+            work: match request.shared {
+                true => shared_work(&request.folder, fingerprint, rules, backup),
+                false => hash_hex(&[&run.id, fingerprint, &rules.version]),
+            },
         };
         let work = self.work_root().join(&record.work);
+        // From here on nobody else deletes the directory.
+        run.store.begin(&run.id, &record)?;
+        let ready = Record {
+            state: State::Uploading,
+            ..record
+        };
+        if request.shared
+            && let Some(pages) = processed(&work)
+        {
+            run.store.set_pages(&run.id, &pages)?;
+            return Ok(ready);
+        }
         if work.exists() {
             std::fs::remove_dir_all(&work)?;
         }
         std::fs::create_dir_all(&work)?;
-        run.store.begin(&run.id, &record)?;
 
         let (sources, rules, options) = (sources.to_vec(), rules.clone(), self.options.clone());
         let (cancel, events) = (self.cancel.clone(), self.events.clone());
-        let backup = read_chapter(&run.request.folder).is_some();
+        let out = work.clone();
         let pages = tokio::task::spawn_blocking(move || {
             let kept = match backup {
-                true => keep_pages(&sources, &rules, &work, &cancel, &events)?,
+                true => keep_pages(&sources, &rules, &out, &cancel, &events)?,
                 false => None,
             };
             match kept {
                 Some(pages) => Ok(pages),
-                None => process_pages(&sources, &rules, &work, &options, &cancel, &events),
+                None => process_pages(&sources, &rules, &out, &options, &cancel, &events),
             }
         })
         .await
         .map_err(|e| Error::Io(std::io::Error::other(e)))??;
+        let pages: Vec<Processed> = pages.iter().map(Processed::from).collect();
+        if request.shared {
+            let list = serde_json::to_vec(&pages).map_err(|e| Error::Io(e.into()))?;
+            std::fs::write(work.join(LIST), list)?;
+        }
         run.store.set_pages(&run.id, &pages)?;
-        Ok(Record {
-            state: State::Uploading,
-            ..record
-        })
+        Ok(ready)
     }
 
     async fn upload_missing(

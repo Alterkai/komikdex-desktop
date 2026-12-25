@@ -15,6 +15,8 @@ fn update(state: UpdateState) -> Option<Update> {
 fn chapter(state: QueuedState) -> Queued {
     Queued {
         id: 9,
+        chapter: 9,
+        site: KOMIKDEX,
         folder: PathBuf::from("/a/9"),
         manga: MangaRef {
             id: "a".into(),
@@ -137,7 +139,7 @@ fn later_hides_the_bar_but_not_the_button_of_an_outdated_app() {
     assert!(!state.get_update_bar());
 
     let mut outdated = with(UpdateState::Available, Vec::new());
-    outdated.outdated = Some(Outdated { min_version: None });
+    outdated.sites[0].outdated = Some(Outdated { min_version: None });
     harness.apply(outdated.clone());
     assert_eq!(state.get_update_action(), "Perbarui");
     // Nothing published yet, nothing to press.

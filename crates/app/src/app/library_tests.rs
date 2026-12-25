@@ -48,6 +48,8 @@ fn job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
 fn queued(id: ChapterId, state: QueuedState) -> Queued {
     Queued {
         id,
+        chapter: id,
+        site: KOMIKDEX,
         folder: "/x".into(),
         manga: MangaRef {
             id: "a".into(),
@@ -182,11 +184,11 @@ fn leaving_during_a_library_job_asks_first() {
     assert!(window.window().is_visible());
     assert_eq!(state(&harness).get_confirm_title(), "Tutup aplikasi?");
 
-    harness.controller.sign_out();
+    harness.controller.sign_out("0", false);
     assert_eq!(harness.take(), []);
     assert_eq!(state(&harness).get_confirm_title(), "Keluar dari akun?");
     actions(&harness).invoke_confirmed();
-    assert_eq!(harness.take(), [Command::SignOut]);
+    assert_eq!(harness.take(), [Command::SignOut(KOMIKDEX)]);
 }
 
 #[test]
@@ -444,7 +446,7 @@ fn an_old_version_shows_on_every_page_and_holds_what_needs_the_website() {
     assert!(!state.get_outdated());
     assert!(state.get_backup_ready() && state.get_slim_ready());
 
-    snapshot.outdated = Some(Outdated {
+    snapshot.sites[0].outdated = Some(Outdated {
         min_version: Some("1.2.0".into()),
     });
     harness.apply(snapshot.clone());
@@ -462,13 +464,13 @@ fn an_old_version_shows_on_every_page_and_holds_what_needs_the_website() {
         "Menunggu pembaruan"
     );
 
-    snapshot.account = Account::SignedOut { reason: None };
+    snapshot.sites[0].account = Account::SignedOut { reason: None };
     harness.apply(snapshot.clone());
     assert!(state.get_outdated());
 
     actions(&harness).invoke_check_version();
     assert_eq!(harness.take(), [Command::CheckVersion]);
-    snapshot.outdated = None;
+    snapshot.sites[0].outdated = None;
     harness.apply(snapshot);
     assert!(!state.get_outdated());
 }

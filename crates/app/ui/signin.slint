@@ -59,9 +59,18 @@ export component SignInScreen inherits Rectangle {
                 kind: ButtonKind.primary;
                 height: 46px;
                 font-size: 16px;
-                enabled: !State.outdated;
-                clicked => { Actions.sign-in(); }
+                enabled: !State.blocked;
+                clicked => { Actions.sign-in("0"); }
                 init => { self.take-focus(); }
+            }
+            if State.screen == Screen.signed-out: HorizontalLayout {
+                alignment: center;
+                Button {
+                    text: State.one-site ? "Punya situs WordPress?" : "Masuk ke situs lain";
+                    kind: ButtonKind.ghost;
+                    text-color: Theme.text-secondary;
+                    clicked => { Actions.open-sites(); }
+                }
             }
 
             if State.screen == Screen.signing-in && State.code == "": Centered {
@@ -85,7 +94,7 @@ export component SignInScreen inherits Rectangle {
                     text: "Buka browser lagi";
                     kind: ButtonKind.primary;
                     enabled: State.url != "";
-                    clicked => { Actions.open-browser(); }
+                    clicked => { Actions.open-browser("0"); }
                     // Only once it can be pressed: until then nothing has the keyboard.
                     property <bool> ready: State.code != "" && State.url != "";
                     function take() { if self.ready { self.take-focus(); } }
@@ -94,7 +103,7 @@ export component SignInScreen inherits Rectangle {
                 }
                 Button {
                     text: "Batal";
-                    clicked => { Actions.cancel-sign-in(); }
+                    clicked => { Actions.cancel-sign-in("0"); }
                 }
             }
             if State.screen == Screen.signing-in && State.url != "": VerticalLayout {

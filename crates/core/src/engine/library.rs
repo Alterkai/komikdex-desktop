@@ -540,6 +540,12 @@ impl Actor {
                 .is_some_and(|j| j.kind == LibraryJobKind::Optimize),
             _ => false,
         };
+        match &report {
+            // Waiting for the uploads is not being stuck.
+            Report::Waiting(_) if self.running.is_none() => self.awake.stuck(),
+            Report::Page | Report::Bytes(_) | Report::ChapterDone => self.awake.moving(),
+            _ => {}
+        }
         if let Some(job) = &mut self.library.job {
             match report {
                 Report::Totals { chapters, pages } => {

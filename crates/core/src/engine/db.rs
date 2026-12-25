@@ -1,10 +1,10 @@
 //! What must survive a restart, kept next to the upload progress.
 
 use std::path::Path;
-use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::database;
 use crate::engine::MangaRef;
 use crate::error::Result;
 
@@ -19,25 +19,10 @@ pub(super) struct Saved {
 }
 
 impl Db {
-    fn try_open(path: &Path) -> Result<Self> {
-        let db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_secs(10))?;
-        db.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS engine_drafts (pos INTEGER PRIMARY KEY, data TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS engine_queue (pos INTEGER PRIMARY KEY, data TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS engine_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS engine_remembered (
-                 series TEXT PRIMARY KEY, manga_id TEXT NOT NULL, title TEXT NOT NULL
-             );",
-        )?;
-        Ok(Self(db))
-    }
-
     /// A damaged database is set aside so the app still opens; `true` then.
     pub fn open(data_dir: &Path) -> Result<(Self, bool)> {
-        let path = data_dir.join("uploads.db");
-        match Self::try_open(&path) {
+        let path = data_dir.join(database::FILE);
+        match database::open(data_dir).map(Self) {
             Ok(db) => Ok((db, false)),
             Err(error) => {
                 use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
@@ -50,7 +35,7 @@ impl Db {
                 for suffix in ["-wal", "-shm"] {
                     let _ = std::fs::remove_file(data_dir.join(format!("uploads.db{suffix}")));
                 }
-                Ok((Self::try_open(&path)?, true))
+                Ok((database::open(data_dir).map(Self)?, true))
             }
         }
     }

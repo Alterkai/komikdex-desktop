@@ -11,6 +11,7 @@ use komikdex_core::engine::{
     Account, ChapterId, Command, Engine, MangaMatch, MangaRef, OnChange, QueuedState, Snapshot,
     UpdateState,
 };
+use komikdex_core::schedule;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
@@ -30,6 +31,24 @@ const DROP_SETTLES: Duration = Duration::from_millis(100);
 mod library_actions;
 #[path = "app/update.rs"]
 mod update_actions;
+#[path = "app/when.rs"]
+mod when_actions;
+
+/// Why there is no engine, shown in place of the app.
+pub struct Failure {
+    pub message: String,
+    /// A newer version of the app helps.
+    pub needs_newer: bool,
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.into(),
+            needs_newer: false,
+        }
+    }
+}
 
 enum Confirm {
     SignOut,
@@ -43,6 +62,8 @@ enum Confirm {
 enum Menu {
     Account,
     Group(Vec<ChapterId>),
+    /// Key of the header row.
+    Publish(String),
 }
 
 /// The manga search that is open.
@@ -65,6 +86,7 @@ struct Local {
     estimator: Estimator,
     dismissed_notice: Option<String>,
     picking: Option<Picking>,
+    planning: Option<when_actions::Planning>,
     menu: Option<Menu>,
     confirm: Option<Confirm>,
     choosing_folder: bool,
@@ -113,7 +135,7 @@ pub struct Controller {
 impl Controller {
     /// `create` makes the engine; its error is shown in place of the app.
     pub fn new(
-        create: impl FnOnce(OnChange) -> Result<Arc<dyn Engine>, String>,
+        create: impl FnOnce(OnChange) -> Result<Arc<dyn Engine>, Failure>,
     ) -> Result<Rc<Self>, slint::PlatformError> {
         let window = AppWindow::new()?;
         let inbox: Arc<Mutex<Option<Snapshot>>> = Arc::default();
@@ -137,8 +159,8 @@ impl Controller {
             })
         };
         let (engine, failure) = match create(on_change) {
-            Ok(engine) => (Some(engine), String::new()),
-            Err(message) => (None, message),
+            Ok(engine) => (Some(engine), None),
+            Err(failure) => (None, Some(failure)),
         };
         let controller = Rc::new(Self {
             engine,
@@ -166,10 +188,13 @@ impl Controller {
             state.set_font("Segoe UI".into());
         }
         controller.bind();
-        match &controller.engine {
-            Some(engine) => controller.apply(engine.snapshot(), Instant::now()),
-            None => {
-                state.set_reason(failure.into());
+        match (&controller.engine, failure) {
+            (Some(engine), _) => controller.apply(engine.snapshot(), Instant::now()),
+            (None, failure) => {
+                if let Some(failure) = failure {
+                    state.set_needs_newer(failure.needs_newer);
+                    state.set_reason(failure.message.into());
+                }
                 state.set_screen(Screen::Broken);
             }
         }
@@ -215,6 +240,7 @@ impl Controller {
             local.memory = Memory::default();
             local.editing = None;
             local.picking = None;
+            local.planning = None;
             local.choices = Choices::default();
             local.asked_library = false;
             local.confirm = None;
@@ -283,6 +309,7 @@ impl Controller {
             local.editing = None;
         }
         local.memory.editing = local.editing.is_some();
+        local.memory.clock.now = schedule::now();
         let list = view::drafts(snapshot, &mut local.memory);
         state.set_draft_count(snapshot.drafts.len() as i32);
         state.set_start_count(list.start.len() as i32);
@@ -305,6 +332,7 @@ impl Controller {
                 &snapshot.queue,
                 snapshot.paused,
                 local.estimator.remaining(left),
+                local.memory.clock.now,
             ),
         };
         state.set_overall(overall.into());
@@ -478,6 +506,7 @@ impl Controller {
                     self.send(Command::SetGroup(ids, group));
                 }
             }
+            (Some(Menu::Publish(key)), Some(index)) => self.publish_chosen(&key, index),
             _ => {}
         }
     }
@@ -721,6 +750,15 @@ impl Controller {
         });
         on!(on_open_group_menu, |this, key, x, y| this
             .open_group_menu(&key, x, y));
+        on!(on_open_publish_menu, |this, key, x, y| this
+            .open_publish_menu(&key, x, y));
+        on!(on_edit_time, |this, key| this.edit_time(&key));
+        on!(on_when_edited, |this| this.refresh_when());
+        on!(on_when_step, |this, days| this.when_step(days));
+        on!(on_save_when, |this| this.save_when());
+        on!(on_follow_plan, |this| this.follow_plan());
+        on!(on_open_uploads, |this| this.open_uploads());
+        on!(on_open_download, |this| this.open_download());
         on!(on_open_account_menu, |this, x, y| this.open_menu(
             Menu::Account,
             vec!["Keluar".into(), "Tentang".into()],

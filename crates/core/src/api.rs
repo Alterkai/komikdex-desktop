@@ -210,6 +210,12 @@ pub struct FinalizeRequest<'a> {
     pub compress_images: bool,
     pub pipeline: &'a str,
     pub rules_version: &'a str,
+    /// Without this and `publish_at` the chapter is published at once.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
+    /// ISO 8601 with a zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publish_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

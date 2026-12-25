@@ -15,6 +15,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
+use komikdex_core::schedule;
 use serde_json::{Value, json};
 
 /// How the next finalize request behaves; `Normal` once the queue is empty.
@@ -40,6 +41,8 @@ struct Job {
     number: f64,
     group: i64,
     keys: Vec<String>,
+    /// "draft" or a time; `None` publishes at once.
+    publish: Option<String>,
     reject: Vec<usize>,
     result: Option<Result<(), (String, Vec<usize>)>>,
 }
@@ -49,6 +52,9 @@ pub struct World {
     pub rules_version: u32,
     /// (group, number, page keys)
     pub chapters: Vec<(i64, f64, Vec<String>)>,
+    /// Drafts and scheduled chapters, which the website does not list: also
+    /// "draft" or the time.
+    pub unpublished: Vec<(i64, f64, Vec<String>, String)>,
     pub objects: HashMap<String, Vec<u8>>,
     pub put_count: usize,
     pub presign_sizes: Vec<usize>,
@@ -88,12 +94,28 @@ pub struct World {
     pub library: LibraryWorld,
     /// `compressImages` of every finalize request.
     pub finalize_compressed: Vec<bool>,
+    /// What every finalize request asked for: "draft", a time or nothing.
+    pub finalize_publish: Vec<Option<String>>,
     presigned: HashMap<String, (u64, String)>,
     next_key: usize,
     pub base: String,
 }
 
 impl World {
+    /// Counts what is not published yet too, as the real check does.
+    fn has(&self, group: i64, number: f64) -> bool {
+        let published = self.chapters.iter().map(|c| (c.0, c.1));
+        let others = self.unpublished.iter().map(|c| (c.0, c.1));
+        published.chain(others).any(|c| c == (group, number))
+    }
+
+    /// Forgets the finalize jobs, as the server does after a while.
+    #[allow(dead_code)]
+    pub fn forget_jobs(&mut self) {
+        self.run_jobs();
+        self.jobs.clear();
+    }
+
     /// Runs queued jobs in order, like the server's job runner.
     fn run_jobs(&mut self) {
         for i in 0..self.jobs.len() {
@@ -106,17 +128,16 @@ impl World {
                     "halaman tidak memenuhi aturan".to_string(),
                     job.reject.clone(),
                 ))
-            } else if self
-                .chapters
-                .iter()
-                .any(|c| c.0 == job.group && c.1 == job.number)
-            {
+            } else if self.has(job.group, job.number) {
                 Err(("Chapter dari grup ini sudah ada".to_string(), Vec::new()))
             } else if job.keys.iter().any(|k| !self.objects.contains_key(k)) {
                 Err(("File staging hilang".to_string(), Vec::new()))
             } else {
-                self.chapters
-                    .push((job.group, job.number, job.keys.clone()));
+                let (group, number, keys) = (job.group, job.number, job.keys.clone());
+                match job.publish.clone() {
+                    None => self.chapters.push((group, number, keys)),
+                    Some(when) => self.unpublished.push((group, number, keys, when)),
+                }
                 Ok(())
             };
             // The real handler deletes staged files either way; keep the published
@@ -270,7 +291,29 @@ async fn finalize(
         world
             .finalize_compressed
             .push(body["compressImages"].as_bool().unwrap());
+        let publish = match (body.get("draft"), body.get("publishAt")) {
+            (Some(_), Some(_)) => return fail(400, "Pilih draf atau jadwal"),
+            (Some(draft), None) => {
+                assert_eq!(draft, true);
+                Some("draft".to_string())
+            }
+            (None, Some(at)) => {
+                let at = at.as_str().unwrap().to_string();
+                let now = schedule::now();
+                // Written alike, so they compare like the times themselves.
+                if at < schedule::iso(now + 5 * 60) || at > schedule::iso(now + 90 * 86_400) {
+                    return fail(
+                        400,
+                        "Waktu terbit harus 5 menit sampai 90 hari dari sekarang",
+                    );
+                }
+                Some(at)
+            }
+            (None, None) => None,
+        };
+        world.finalize_publish.push(publish.clone());
         let job = Job {
+            publish,
             number: body["number"].as_f64().unwrap(),
             group: body["groupId"].as_i64().unwrap(),
             keys: serde_json::from_value(body["stagingKeys"].clone()).unwrap(),
@@ -284,11 +327,7 @@ async fn finalize(
             job.keys.iter().collect::<HashSet<_>>().len(),
             job.keys.len()
         );
-        if world
-            .chapters
-            .iter()
-            .any(|c| c.0 == job.group && c.1 == job.number)
-        {
+        if world.has(job.group, job.number) {
             return fail(409, "Chapter dari grup ini sudah ada");
         }
         world.jobs.push(job);

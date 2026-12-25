@@ -11,6 +11,7 @@ use komikdex_core::auth::{self, TokenStore};
 use komikdex_core::pages::list_pages;
 use komikdex_core::process::{ProcessOptions, process_pages};
 use komikdex_core::rules::ImageRules;
+use komikdex_core::schedule::{self, Publish};
 use komikdex_core::upload::{UploadRequest, Uploader};
 use komikdex_core::{CancellationToken, Error, Event, Events};
 
@@ -261,16 +262,24 @@ async fn run(cli: Cli, cancel: CancellationToken) -> Result<(), Failure> {
                 events: progress(),
                 cancel,
             };
-            uploader
+            let done = uploader
                 .upload_chapter(&UploadRequest {
                     folder,
                     manga_id: manga,
                     group_id,
                     number: nomor,
                     title: judul,
+                    publish: Publish::Now,
                 })
                 .await?;
-            println!("Selesai. Chapter {nomor} sudah tayang.");
+            // An upload the app had begun may have been asked for differently.
+            match done.publish {
+                Publish::Now => println!("Selesai. Chapter {nomor} sudah tayang."),
+                Publish::Draft => println!("Selesai. Chapter {nomor} tersimpan sebagai draf."),
+                Publish::At(at) => {
+                    println!("Selesai. Chapter {nomor} terjadwal, {}.", schedule::iso(at));
+                }
+            }
         }
         Command::Proses {
             folder,

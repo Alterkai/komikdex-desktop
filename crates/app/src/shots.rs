@@ -36,10 +36,17 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let engine_name = match name.as_str() {
         "drop" | "problems" => "drafts",
         "about" | "menu" | "signout" => "both",
+        "schedule-menu" | "schedule-dialog" | "schedule-one" => "schedule",
         other => other,
     };
     let engine = Arc::new(demo::DemoEngine::new(engine_name, Arc::new(|_| {})));
-    let controller = app::Controller::new(|_| Ok(engine.clone() as Arc<dyn Engine>))?;
+    let controller = app::Controller::new(|_| match name.as_str() {
+        "newer" => Err(app::Failure {
+            message: komikdex_core::Error::NewerData.message(),
+            needs_newer: true,
+        }),
+        _ => Ok(engine.clone() as Arc<dyn Engine>),
+    })?;
     let window = controller.window();
     window.set_scheme(if light { 2 } else { 1 });
     let state = window.global::<State>();
@@ -61,7 +68,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             *done += 7;
         }
     }
-    controller.apply(snapshot, Instant::now() + Duration::from_secs(20));
+    if name != "newer" {
+        controller.apply(snapshot, Instant::now() + Duration::from_secs(20));
+    }
     settle();
 
     if name.starts_with("backup") {
@@ -132,6 +141,20 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(failed) = state.get_queue().iter().find(|row| row.has_pages) {
                 actions.invoke_toggle_pages(failed.key);
             }
+        }
+        "schedule-menu" | "schedule-dialog" => {
+            let header = state.get_drafts().row_data(0).ok_or("no series")?;
+            actions.invoke_open_publish_menu(header.key, 400.0, 200.0);
+            if name == "schedule-dialog" {
+                window.invoke_close_popups();
+                actions.invoke_menu_chosen(2);
+            }
+        }
+        "schedule-one" => {
+            let rows = state.get_drafts();
+            let own = rows.iter().find(|row| row.own_time);
+            let row = own.ok_or("no time of its own")?;
+            actions.invoke_edit_time(row.key);
         }
         "problems" => actions.invoke_jump_to_problem(),
         "drop" => state.set_drop_hover(true),

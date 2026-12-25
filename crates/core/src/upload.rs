@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -19,6 +20,7 @@ use crate::library::manifest::read_chapter;
 use crate::pages::{PageFile, list_pages};
 use crate::process::{ProcessOptions, keep_pages, process_pages};
 use crate::rules::{ImageRules, WEBP};
+use crate::schedule::{self, Publish};
 use store::{PageRow, Record, State, Store};
 
 const BATCH: usize = 50;
@@ -37,6 +39,30 @@ pub struct UploadRequest {
     pub group_id: i64,
     pub number: f64,
     pub title: Option<String>,
+    pub publish: Publish,
+}
+
+/// What became of a chapter that is on the website now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Uploaded {
+    /// May differ from the request, when an earlier one had already made the chapter.
+    pub publish: Publish,
+    /// Published at once because its time had come, or nearly, before it was sent.
+    pub late: bool,
+}
+
+impl Uploaded {
+    fn new(request: &UploadRequest, publish: Publish) -> Self {
+        let now = schedule::now();
+        let scheduled = matches!(request.publish, Publish::At(_));
+        Self {
+            publish: match publish {
+                Publish::At(at) if at <= now => Publish::Now,
+                other => other,
+            },
+            late: scheduled && publish == Publish::Now && request.publish.due(now) == Publish::Now,
+        }
+    }
 }
 
 pub struct Uploader<'a> {
@@ -53,6 +79,9 @@ struct Run<'r> {
     request: &'r UploadRequest,
     id: String,
     store: Store,
+    /// What a finalize for these same pages asked for, if one may have made the
+    /// chapter already.
+    sent: Option<Publish>,
 }
 
 enum Waited {
@@ -126,42 +155,53 @@ fn compressed(pages: &[PageRow], rules: &ImageRules) -> bool {
         .all(|p| p.content_type == WEBP && p.size <= rules.max_bytes.compressed)
 }
 
+/// The website does not list chapters that are not published yet, so whether such
+/// a chapter was made only shows when asking for it again is refused as a repeat.
+fn unlisted(publish: Publish) -> bool {
+    publish != Publish::Now
+}
+
+/// The pages were fine, so the job may have failed because the chapter exists.
+fn may_be_a_repeat(job: &Job) -> bool {
+    job.validation_errors.iter().flatten().next().is_none()
+}
+
 fn is_rules_conflict(error: &Error) -> bool {
     matches!(error, Error::Server { status: 409, message, .. }
         if message.to_lowercase().contains("aturan upload"))
 }
 
 impl Uploader<'_> {
-    pub async fn upload_chapter(&self, request: &UploadRequest) -> Result<()> {
+    pub async fn upload_chapter(&self, request: &UploadRequest) -> Result<Uploaded> {
         if !request.number.is_finite() || request.number < 0.0 {
             return Err(Error::BadNumber);
         }
         let id = upload_id(self.api.base(), request);
         let _lock = lock(&self.data_dir, &id)?;
         self.sweep_work();
-        let run = Run {
+        let mut run = Run {
             request,
             id,
             store: Store::open(&self.data_dir)?,
+            sent: None,
         };
 
         let record = run.store.load(&run.id)?;
         if self.guard(self.chapter_exists(request)).await? {
             // Ours, if a finalize had already been sent for these same pages.
-            let sent = record
-                .as_ref()
-                .filter(|r| matches!(r.state, State::Finalizing | State::Polling));
+            let sent = record.as_ref().filter(|r| r.was_sent());
             // A folder that can no longer be read cannot have been changed for a retry.
             let ours = sent.is_some_and(|r| {
                 list_pages(&request.folder)
                     .map_or(true, |list| fingerprint(&list.pages) == r.fingerprint)
             });
+            let sent = sent.map(|r| r.publish);
             if let Some(record) = &record {
                 self.discard(&run, record)?;
             }
-            return match ours {
-                true => Ok(()),
-                false => Err(Error::DuplicateChapter(request.number.to_string())),
+            return match sent {
+                Some(publish) if ours => Ok(Uploaded::new(request, publish)),
+                _ => Err(Error::DuplicateChapter(request.number.to_string())),
             };
         }
 
@@ -170,6 +210,10 @@ impl Uploader<'_> {
             (self.events)(Event::Warning(warning));
         }
         let fingerprint = fingerprint(&listed.pages);
+        run.sent = record
+            .as_ref()
+            .filter(|r| r.was_sent() && r.fingerprint == fingerprint)
+            .map(|r| r.publish);
 
         if let Some(record) = &record
             && record.state == State::Polling
@@ -180,24 +224,35 @@ impl Uploader<'_> {
                 Waited::Done => {
                     self.discard(&run, record)?;
                     return match same {
-                        true => Ok(()),
+                        true => Ok(Uploaded::new(request, record.publish)),
                         false => Err(Error::DuplicateChapter(request.number.to_string())),
                     };
+                }
+                // Asked for once more below, which tells whether it is there.
+                Waited::Gone if unlisted(record.publish) => {
+                    run.store.set_state(&run.id, State::Finalizing, None)?;
+                }
+                Waited::Failed(job) if unlisted(record.publish) && may_be_a_repeat(&job) => {
+                    run.store.set_state(&run.id, State::Finalizing, None)?;
                 }
                 Waited::Failed(job) => {
                     let error = job_failed(&job, &run.store.pages(&run.id)?);
                     run.store.reset_uploads(&run.id)?;
+                    run.sent = None;
                     if same {
                         return Err(error);
                     }
                 }
-                Waited::Gone => run.store.reset_uploads(&run.id)?,
+                Waited::Gone => {
+                    run.store.reset_uploads(&run.id)?;
+                    run.sent = None;
+                }
             }
         }
 
         let mut rules_changed = false;
         loop {
-            match self.attempt(&run, &listed.pages, &fingerprint).await {
+            match self.attempt(&mut run, &listed.pages, &fingerprint).await {
                 Err(error) if is_rules_conflict(&error) => {
                     if rules_changed {
                         return Err(Error::RulesChanged);
@@ -211,7 +266,12 @@ impl Uploader<'_> {
     }
 
     /// Process (unless already done), upload what is missing, finalize.
-    async fn attempt(&self, run: &Run<'_>, sources: &[PageFile], fingerprint: &str) -> Result<()> {
+    async fn attempt(
+        &self,
+        run: &mut Run<'_>,
+        sources: &[PageFile],
+        fingerprint: &str,
+    ) -> Result<Uploaded> {
         let rules = self.guard(self.api.rules()).await?;
         let record = self.prepare(run, sources, fingerprint, &rules).await?;
         self.guard(self.upload_missing(run, &record, &rules))
@@ -304,6 +364,7 @@ impl Uploader<'_> {
         let record = Record {
             state: State::Processing,
             job_id: None,
+            publish: Publish::Now,
             fingerprint: fingerprint.to_string(),
             rules_version: rules.version.clone(),
             work: hash_hex(&[&run.id, fingerprint, &rules.version]),
@@ -423,7 +484,12 @@ impl Uploader<'_> {
         Ok(())
     }
 
-    async fn finalize(&self, run: &Run<'_>, record: &Record, rules: &ImageRules) -> Result<()> {
+    async fn finalize(
+        &self,
+        run: &mut Run<'_>,
+        record: &Record,
+        rules: &ImageRules,
+    ) -> Result<Uploaded> {
         let request = run.request;
         let pages = run.store.pages(&run.id)?;
         let keys: Vec<String> = pages.iter().filter_map(|p| p.key.clone()).collect();
@@ -432,7 +498,7 @@ impl Uploader<'_> {
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty());
-        let body = FinalizeRequest {
+        let mut body = FinalizeRequest {
             manga_id: &request.manga_id,
             group_id: request.group_id,
             number: request.number,
@@ -441,15 +507,62 @@ impl Uploader<'_> {
             compress_images: compressed(&pages, rules),
             pipeline: "client",
             rules_version: &rules.version,
+            draft: false,
+            publish_at: None,
         };
-        // True once an earlier request may have created a job.
-        let mut unknown = record.state == State::Finalizing;
         let mut resent = false;
+        let mut checked = false;
         (self.events)(Event::Finalizing);
-        let job_id = loop {
+        loop {
+            // Decided for every request, as time goes on between them.
+            let publish = request.publish.due(schedule::now());
+            body.draft = publish == Publish::Draft;
+            body.publish_at = match publish {
+                Publish::At(at) => Some(schedule::iso(at)),
+                Publish::Now | Publish::Draft => None,
+            };
+            run.store
+                .set_publish(&run.id, run.sent.unwrap_or(publish))?;
             run.store.set_state(&run.id, State::Finalizing, None)?;
             let error = match self.api.finalize(&body).await {
-                Ok(job_id) => break job_id,
+                Ok(job_id) => {
+                    run.store.set_publish(&run.id, publish)?;
+                    run.store
+                        .set_state(&run.id, State::Polling, Some(&job_id))?;
+                    match self.wait_for_job(request, &job_id).await? {
+                        Waited::Done => {
+                            self.discard(run, record)?;
+                            return Ok(Uploaded::new(request, publish));
+                        }
+                        Waited::Failed(job) => {
+                            // A job from a lost request may have created the chapter first.
+                            if let Some(sent) = run.sent {
+                                if self.chapter_appears(request).await? {
+                                    self.discard(run, record)?;
+                                    return Ok(Uploaded::new(request, sent));
+                                }
+                                if unlisted(sent) && may_be_a_repeat(&job) && !checked {
+                                    checked = true;
+                                    continue;
+                                }
+                            }
+                            run.store.reset_uploads(&run.id)?;
+                            return Err(job_failed(&job, &pages));
+                        }
+                        Waited::Gone if unlisted(publish) => {
+                            // The next try finds out whether the chapter is there.
+                            run.store.set_state(&run.id, State::Finalizing, None)?;
+                            return Err(Error::FinalizeUnknown("the job is gone".into()));
+                        }
+                        Waited::Gone => {
+                            run.store.reset_uploads(&run.id)?;
+                            return Err(Error::JobFailed {
+                                message: "Situs tidak menemukan proses unggahannya.".into(),
+                                pages: Vec::new(),
+                            });
+                        }
+                    }
+                }
                 Err(error) => error,
             };
             match error {
@@ -459,9 +572,9 @@ impl Uploader<'_> {
                 }
                 Error::Server { status: 409, .. } => {
                     self.discard(run, record)?;
-                    return match unknown {
-                        true => Ok(()),
-                        false => Err(Error::DuplicateChapter(request.number.to_string())),
+                    return match run.sent {
+                        Some(sent) => Ok(Uploaded::new(request, sent)),
+                        None => Err(Error::DuplicateChapter(request.number.to_string())),
                     };
                 }
                 // Refused outright, so this request created nothing.
@@ -471,42 +584,22 @@ impl Uploader<'_> {
                 | Error::SignedOut
                 | Error::NotSignedIn
                 | Error::Outdated { .. } => {
-                    if !unknown {
+                    if run.sent.is_none() {
                         run.store.set_state(&run.id, State::Uploading, None)?;
                     }
                     return Err(error);
                 }
                 _ => {
-                    unknown = true;
+                    let first = *run.sent.get_or_insert(publish);
                     if self.chapter_appears(request).await? {
-                        return self.discard(run, record);
+                        self.discard(run, record)?;
+                        return Ok(Uploaded::new(request, first));
                     }
                     if resent {
                         return Err(Error::FinalizeUnknown(Box::new(error)));
                     }
                     resent = true;
                 }
-            }
-        };
-        run.store
-            .set_state(&run.id, State::Polling, Some(&job_id))?;
-
-        match self.wait_for_job(request, &job_id).await? {
-            Waited::Done => self.discard(run, record),
-            Waited::Failed(job) => {
-                // A job from a lost request may have created the chapter first.
-                if unknown && self.chapter_appears(request).await? {
-                    return self.discard(run, record);
-                }
-                run.store.reset_uploads(&run.id)?;
-                Err(job_failed(&job, &pages))
-            }
-            Waited::Gone => {
-                run.store.reset_uploads(&run.id)?;
-                Err(Error::JobFailed {
-                    message: "Situs tidak menemukan proses unggahannya.".into(),
-                    pages: Vec::new(),
-                })
             }
         }
     }
@@ -525,7 +618,9 @@ impl Uploader<'_> {
                         false => Waited::Gone,
                     });
                 }
-                Err(error) if is_transient(&error) => {}
+                // Out of reach for so long, as after the computer slept, says
+                // nothing about the job.
+                Err(error) if is_transient(&error) && Instant::now() < deadline => {}
                 Err(error) => return Err(error),
             }
             if Instant::now() >= deadline {

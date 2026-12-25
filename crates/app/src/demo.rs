@@ -11,6 +11,7 @@ use komikdex_core::engine::{
     OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Sample, SampleSide,
     Snapshot, Update, UpdateState,
 };
+use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
 
 const TICK: Duration = Duration::from_millis(120);
@@ -73,6 +74,9 @@ fn draft(id: ChapterId, series: &str, number: &str, pages: usize) -> Draft {
         group: Some(1),
         pages,
         bytes: pages as u64 * 410_000,
+        plan: Plan::Now,
+        publish: Some(Publish::Now),
+        own_time: false,
         problems: Vec::new(),
         warnings: Vec::new(),
     }
@@ -113,6 +117,9 @@ fn queued(id: ChapterId, series: &str, number: &str, state: QueuedState) -> Queu
         group: "Tim Senja".into(),
         pages: 38,
         state,
+        publish: Publish::Now,
+        late: false,
+        exists: false,
     }
 }
 
@@ -345,6 +352,42 @@ pub fn scene(name: &str) -> Snapshot {
             snapshot.drafts = sample_drafts();
             snapshot.queue = sample_queue();
         }
+        "schedule" => {
+            snapshot.drafts = sample_drafts();
+            snapshot.drafts.truncate(5);
+            snapshot.drafts[3].problems.clear();
+            snapshot.drafts[3].number = "149".into();
+            for d in &mut snapshot.drafts {
+                let gap = Gap::Days(1);
+                let first = evening(2);
+                d.plan = Plan::Schedule(Schedule { first, gap });
+            }
+            for d in &mut snapshot.drafts[3..] {
+                d.plan = Plan::Draft;
+            }
+            snapshot.drafts[2].own_time = true;
+            let own = Zone::default().to_unix(evening(95));
+            snapshot.drafts[2].publish = Some(Publish::At(own));
+            check(&mut snapshot);
+            snapshot.queue = sample_queue();
+            snapshot.queue.remove(3);
+            let at = |days| Publish::At(Zone::default().to_unix(evening(days)));
+            let publish = [Publish::Draft, at(1), at(2), at(3), Publish::Draft];
+            for (chapter, publish) in snapshot.queue.iter_mut().zip(publish) {
+                chapter.publish = publish;
+            }
+            let mut late = queued(107, "Vinland Saga", "210", QueuedState::Done);
+            late.late = true;
+            snapshot.queue.push(late);
+            let taken = QueuedState::Failed {
+                message: komikdex_core::Error::DuplicateChapter("30".into()).message(),
+                pages: Vec::new(),
+                can_retry: false,
+            };
+            let mut taken = queued(108, "Mob Psycho 100", "30", taken);
+            taken.exists = true;
+            snapshot.queue.push(taken);
+        }
         "drafts-many" => {
             snapshot.drafts = (1..=24)
                 .map(|n| draft(n, "Dungeon Meshi", &n.to_string(), 20 + (n as usize % 7)))
@@ -399,8 +442,45 @@ pub fn scene(name: &str) -> Snapshot {
     snapshot
 }
 
+/// The same day and time in the evening, so many days from now.
+fn evening(days: i64) -> WallTime {
+    WallTime {
+        hour: 19,
+        minute: 0,
+        ..Zone::default().to_wall(schedule::now()).plus_days(days)
+    }
+}
+
+/// Gives every draft the time its plan means, unless it has its own.
+fn follow_plans(snapshot: &mut Snapshot) {
+    let mut places = std::collections::HashMap::new();
+    let mut drafts: Vec<&mut Draft> = snapshot.drafts.iter_mut().collect();
+    drafts.sort_by(|a, b| {
+        let number = |d: &Draft| {
+            d.number
+                .trim()
+                .replace(',', ".")
+                .parse()
+                .unwrap_or(f64::MAX)
+        };
+        number(a).total_cmp(&number(b))
+    });
+    for d in drafts {
+        let place = places.entry(d.guessed_series.clone()).or_insert(0);
+        d.publish = match d.plan {
+            Plan::Now => Some(Publish::Now),
+            Plan::Draft => Some(Publish::Draft),
+            Plan::Schedule(_) if d.own_time => d.publish,
+            Plan::Schedule(schedule) => Some(Publish::At(schedule.at(*place, Zone::default()))),
+        };
+        *place += 1;
+    }
+}
+
 /// Recomputes what blocks each draft, like the real engine does.
 fn check(snapshot: &mut Snapshot) {
+    follow_plans(snapshot);
+    let now = schedule::now();
     let keys: Vec<_> = snapshot
         .drafts
         .iter()
@@ -433,6 +513,13 @@ fn check(snapshot: &mut Snapshot) {
                 .any(|(other, k)| other != index && *k == keys[index]);
         if repeated {
             d.problems.push(Problem::Repeated);
+        }
+        if let Some(Publish::At(at)) = d.publish {
+            if at <= now {
+                d.problems.push(Problem::TimePassed);
+            } else if at > now + schedule::MAX_AHEAD {
+                d.problems.push(Problem::TimeTooFar);
+            }
         }
     }
 }
@@ -612,6 +699,20 @@ impl Demo {
                 }
                 check(snapshot);
             }
+            Command::SetPlan(ids, plan) => {
+                for d in snapshot.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
+                    d.plan = plan;
+                    d.own_time = false;
+                }
+                check(snapshot);
+            }
+            Command::SetTime(id, time) => {
+                if let Some(d) = snapshot.drafts.iter_mut().find(|d| d.id == id) {
+                    d.own_time = time.is_some();
+                    d.publish = time.map(Publish::At);
+                }
+                check(snapshot);
+            }
             Command::Start(ids) => {
                 let (start, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut snapshot.drafts)
                     .into_iter()
@@ -635,6 +736,9 @@ impl Demo {
                             .unwrap_or_default(),
                         pages: d.pages,
                         state: QueuedState::Waiting,
+                        publish: d.publish.unwrap_or_default(),
+                        late: false,
+                        exists: false,
                     });
                 }
             }

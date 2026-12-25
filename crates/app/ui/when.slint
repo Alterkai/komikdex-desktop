@@ -1,0 +1,170 @@
+import { Theme } from "theme.slint";
+import { State, Actions } from "state.slint";
+import { Button, ButtonKind, TextField, Choice, Muted, Label } from "components.slint";
+import { Dialog } from "dialogs.slint";
+
+// When the chapters of a series appear, or one of them.
+export component WhenDialog inherits Dialog {
+    card-width: 500px;
+    name: State.when-title;
+
+    function save() {
+        if State.when-ready { Actions.save-when(); }
+    }
+
+    Label {
+        text: State.when-title;
+        font-size: 18px;
+        font-weight: 700;
+    }
+    Muted {
+        text: State.when-subject;
+        overflow: elide;
+    }
+    VerticalLayout {
+        spacing: 6px;
+        Label {
+            text: State.when-single ? "Terbit" : "Chapter pertama terbit";
+            font-weight: 600;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Button {
+                text: "−";
+                label: "Sehari lebih awal";
+                clicked => { Actions.when-step(-1); }
+            }
+            TextField {
+                width: 112px;
+                key: State.when-steps;
+                value: State.when-date;
+                placeholder: "26/12/2026";
+                label: "Tanggal terbit";
+                edited(t) => {
+                    State.when-date = t;
+                    Actions.when-edited();
+                }
+                accepted => { root.save(); }
+                key-pressed(event) => {
+                    if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                        Actions.when-step(event.text == Key.UpArrow ? 1 : -1);
+                        return accept;
+                    }
+                    reject
+                }
+                init => {
+                    self.take-focus();
+                    self.select-all();
+                }
+            }
+            Button {
+                text: "+";
+                label: "Sehari lebih lambat";
+                clicked => { Actions.when-step(1); }
+            }
+            Label {
+                text: "jam";
+                color: Theme.text-secondary;
+            }
+            TextField {
+                width: 68px;
+                value: State.when-time;
+                placeholder: "19.00";
+                label: "Jam terbit";
+                edited(t) => {
+                    State.when-time = t;
+                    Actions.when-edited();
+                }
+                accepted => { root.save(); }
+            }
+            Label {
+                text: State.when-zone;
+                color: Theme.text-secondary;
+                max-width: 170px;
+                overflow: elide;
+            }
+        }
+        Muted {
+            text: State.when-first;
+            min-height: 18px;
+        }
+    }
+    if !State.when-single: VerticalLayout {
+        spacing: 6px;
+        Label {
+            text: "Jarak antar chapter";
+            font-weight: 600;
+        }
+        Choice {
+            label: "Jarak antar chapter";
+            options: ["Sekaligus", "Tiap jam", "Tiap hari", "Tiap minggu"];
+            selected: State.when-gap;
+            chosen(i) => {
+                State.when-gap = i;
+                Actions.when-edited();
+            }
+        }
+        HorizontalLayout {
+            // Kept while empty, so that nothing moves.
+            height: 34px;
+            spacing: 8px;
+            alignment: start;
+            if State.when-gap == 1 || State.when-gap == 2: Label {
+                text: "Satu chapter tiap";
+                color: Theme.text-secondary;
+            }
+            if State.when-gap == 1 || State.when-gap == 2: TextField {
+                width: 60px;
+                value: State.when-every;
+                label: State.when-gap == 1 ? "Tiap berapa jam" : "Tiap berapa hari";
+                edited(t) => {
+                    State.when-every = t;
+                    Actions.when-edited();
+                }
+                accepted => { root.save(); }
+            }
+            if State.when-gap == 1 || State.when-gap == 2: Label {
+                text: State.when-gap == 1 ? "jam" : "hari, di jam yang sama";
+                color: Theme.text-secondary;
+            }
+            if State.when-gap == 0: Label {
+                text: "Semua chapter terbit bersamaan.";
+                color: Theme.text-secondary;
+            }
+            if State.when-gap == 3: Label {
+                text: "Satu chapter tiap minggu, di hari dan jam yang sama.";
+                color: Theme.text-secondary;
+            }
+        }
+    }
+    Label {
+        text: State.when-note;
+        // Two lines, so that nothing moves while typing.
+        min-height: State.when-single ? 18px : 36px;
+        font-size: 13px;
+        color: State.when-warning ? Theme.warning : Theme.text-secondary;
+        wrap: word-wrap;
+        vertical-alignment: top;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if State.when-own: Button {
+            kind: ButtonKind.ghost;
+            text: "Ikuti jadwal";
+            label: "Hapus waktu sendiri dan ikuti jadwal";
+            clicked => { Actions.follow-plan(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "Batal";
+            clicked => { root.dismissed(); }
+        }
+        Button {
+            text: State.when-single ? "Simpan" : "Pakai jadwal ini";
+            kind: ButtonKind.primary;
+            enabled: State.when-ready;
+            clicked => { root.save(); }
+        }
+    }
+}

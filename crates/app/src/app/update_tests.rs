@@ -25,6 +25,9 @@ fn chapter(state: QueuedState) -> Queued {
         group: "Tim".into(),
         pages: 10,
         state,
+        publish: Publish::Now,
+        late: false,
+        exists: false,
     }
 }
 

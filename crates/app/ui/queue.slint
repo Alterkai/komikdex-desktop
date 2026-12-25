@@ -40,11 +40,26 @@ component QueueRow inherits VerticalLayout {
             focused => { root.focused(); }
         }
     }
-    Label {
-        text: root.item.state;
-        color: root.tone;
-        font-weight: 600;
-        font-size: 13px;
+    HorizontalLayout {
+        spacing: 8px;
+        Label {
+            text: root.item.state;
+            color: root.tone;
+            font-weight: 600;
+            font-size: 13px;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.item.on-site: Button {
+            height: 26px;
+            kind: ButtonKind.ghost;
+            font-size: 13px;
+            text: root.item.finished ? "Atur di situs" : "Lihat di situs";
+            label: self.text + ", " + root.item.heading;
+            text-color: Theme.blue-text;
+            clicked => { Actions.open-uploads(); }
+            focused => { root.focused(); }
+        }
     }
     if root.item.show-progress: ProgressBar {
         value: root.item.progress;

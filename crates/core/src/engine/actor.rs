@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::api::{self, Api, Chapter, Group, Me, User};
 use crate::auth::{self, LoginPrompt, TokenStore};
+use crate::awake::Awake;
 use crate::engine::db::{Db, Saved};
 use crate::engine::library::{self, LibraryState};
 use crate::engine::model::{DraftItem, ItemState, Manga, QueueItem, Target};
@@ -29,6 +30,8 @@ use crate::error::{Error, Result};
 use crate::events::Event;
 use crate::library::manifest::Manifest;
 use crate::process::ProcessOptions;
+use crate::schedule::{self, Publish, Zone};
+use crate::upload::Uploaded;
 
 const SUGGESTIONS: usize = 5;
 const SEARCH_LIMIT: u32 = 10;
@@ -46,7 +49,7 @@ pub(super) enum Msg {
     LoginPrompt(u64, LoginPrompt),
     LoginDone(u64, Result<User>),
     Progress(u64, Event),
-    Uploaded(u64, Result<()>),
+    Uploaded(u64, Result<Uploaded>),
     Reconnect(u64),
     Library(library::Msg),
     Update(updates::Msg),
@@ -124,6 +127,9 @@ pub(super) struct Actor {
     pub reconnect_delay: Duration,
     pub lost_connection: bool,
 
+    /// Turns times of the clock on the wall into moments.
+    pub zone: Zone,
+    pub awake: Awake,
     pub scanning: usize,
     pub library: LibraryState,
     /// Tells a library job to let uploads go first.
@@ -223,6 +229,8 @@ impl Actor {
             reconnects: 0,
             reconnect_delay: config.delays.reconnect_min,
             lost_connection: false,
+            zone: config.zone,
+            awake: Awake::new(config.keep_awake),
             scanning: 0,
             library,
             uploading: watch::Sender::new(false),
@@ -263,6 +271,8 @@ impl Actor {
             self.next_search();
             self.pump();
             self.tell_uploading();
+            self.share_plans();
+            self.awake.follow(self.working());
             self.save();
             self.publisher.publish(self.snapshot());
             if self.stopping && self.running.is_none() && !self.library_busy() {
@@ -379,6 +389,17 @@ impl Actor {
                 for draft in self.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
                     draft.group = Some(group);
                     self.last_group = Some(group);
+                }
+            }
+            Command::SetPlan(ids, plan) => {
+                for draft in self.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
+                    draft.plan = plan;
+                    draft.own_time = None;
+                }
+            }
+            Command::SetTime(id, time) => {
+                if let Some(draft) = self.draft_mut(id) {
+                    draft.own_time = time;
                 }
             }
             Command::Start(ids) => self.start(&ids),
@@ -722,6 +743,8 @@ impl Actor {
                 unreadable: chapter.problem == Some(Problem::Unreadable),
                 search_failed: false,
                 warnings: chapter.warnings,
+                plan: Default::default(),
+                own_time: None,
             });
             self.next_id += 1;
             if let Some(backup) = chapter.backup {
@@ -954,7 +977,7 @@ impl Actor {
         }
     }
 
-    fn already_exists(&self, target: &Target) -> bool {
+    pub fn already_exists(&self, target: &Target) -> bool {
         let website = self.existing.get(&target.manga).is_some_and(|list| {
             list.iter()
                 .any(|&(number, group)| number == target.number && group == Some(target.group))
@@ -966,8 +989,9 @@ impl Actor {
                 .any(|q| matches!(q.state, ItemState::Done) && q.target() == *target)
     }
 
-    /// Problems of every draft, in draft order.
-    pub fn problems(&self) -> Vec<Vec<Problem>> {
+    /// Problems of every draft, in draft order, as are `times`.
+    pub fn problems(&self, times: &[Option<Publish>]) -> Vec<Vec<Problem>> {
+        let now = schedule::now();
         let targets: Vec<Option<Target>> = self.drafts.iter().map(DraftItem::target).collect();
         let queued: Vec<Target> = self
             .queue
@@ -978,7 +1002,8 @@ impl Actor {
         self.drafts
             .iter()
             .zip(&targets)
-            .map(|(draft, target)| {
+            .zip(times)
+            .map(|((draft, target), publish)| {
                 let number = draft.number.trim();
                 let mut problems = Vec::new();
                 let mut add = |wrong: bool, problem| {
@@ -999,6 +1024,10 @@ impl Actor {
                     add(self.already_exists(target), Problem::AlreadyExists);
                     let twins = targets.iter().flatten().filter(|t| *t == target).count();
                     add(twins > 1 || queued.contains(target), Problem::Repeated);
+                }
+                if let Some(Publish::At(at)) = *publish {
+                    add(at <= now, Problem::TimePassed);
+                    add(at > now + schedule::MAX_AHEAD, Problem::TimeTooFar);
                 }
                 problems
             })
@@ -1023,6 +1052,7 @@ impl Actor {
         } else {
             self.notice.clone()
         };
+        let times = self.publish_times();
         Snapshot {
             account: self.account.clone(),
             groups: self.groups.clone(),
@@ -1030,8 +1060,9 @@ impl Actor {
             drafts: self
                 .drafts
                 .iter()
-                .zip(self.problems())
-                .map(|(d, p)| d.view(p))
+                .zip(self.problems(&times))
+                .zip(times)
+                .map(|((d, problems), publish)| d.view(problems, publish))
                 .collect(),
             queue: self.queue.iter().map(QueueItem::view).collect(),
             paused: self.paused || self.reconnect.is_some(),

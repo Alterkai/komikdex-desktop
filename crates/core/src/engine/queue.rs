@@ -1,5 +1,6 @@
 //! Running the queue, one chapter at a time.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
@@ -9,7 +10,8 @@ use crate::engine::actor::{Actor, Msg};
 use crate::engine::model::{ItemState, QueueItem};
 use crate::error::{Error, Result};
 use crate::events::{Event, Events};
-use crate::upload::{self, UploadRequest, Uploader};
+use crate::schedule::Publish;
+use crate::upload::{self, UploadRequest, Uploaded, Uploader};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Stop {
@@ -157,7 +159,10 @@ impl Actor {
         }
         let id = running.id;
         let state = match event {
-            Event::PageProcessed { done, total, .. } => ItemState::Processing(done, total),
+            Event::PageProcessed { done, total, .. } => {
+                self.awake.moving();
+                ItemState::Processing(done, total)
+            }
             Event::PageUploaded { done, total } => {
                 self.connected();
                 ItemState::Uploading(done, total)
@@ -175,12 +180,13 @@ impl Actor {
     }
 
     fn connected(&mut self) {
+        self.awake.moving();
         self.back_online();
         self.lost_connection = false;
         self.reconnect_delay = self.delays.reconnect_min;
     }
 
-    pub fn uploaded(&mut self, run: u64, result: Result<()>) {
+    pub fn uploaded(&mut self, run: u64, result: Result<Uploaded>) {
         if self.running.as_ref().is_none_or(|r| r.run != run) {
             return;
         }
@@ -192,8 +198,11 @@ impl Actor {
             return;
         }
         let state = match result {
-            Ok(()) => {
+            Ok(uploaded) => {
                 self.connected();
+                if let Some(item) = self.item_mut(running.id) {
+                    item.outcome = Some(uploaded);
+                }
                 self.refresh_chapters(&running.request.manga_id);
                 ItemState::Done
             }
@@ -213,6 +222,9 @@ impl Actor {
             }
             Err(error) => {
                 self.connected();
+                if let Some(item) = self.item_mut(running.id) {
+                    item.exists = matches!(error, Error::DuplicateChapter(_));
+                }
                 failure(&error)
             }
         };
@@ -222,6 +234,7 @@ impl Actor {
     }
 
     fn wait_for_connection(&mut self) {
+        self.awake.stuck();
         self.reconnects += 1;
         self.reconnect = Some(self.reconnects);
         self.lost_connection = true;
@@ -239,19 +252,29 @@ impl Actor {
     }
 
     pub fn start(&mut self, ids: &[ChapterId]) {
+        let times = self.publish_times();
         let ready: Vec<ChapterId> = self
             .drafts
             .iter()
-            .zip(self.problems())
+            .zip(self.problems(&times))
             .filter(|(d, problems)| ids.contains(&d.id) && problems.is_empty())
             .map(|(d, _)| d.id)
             .collect();
+        let times: HashMap<ChapterId, Publish> = self
+            .drafts
+            .iter()
+            .zip(times)
+            .filter_map(|(d, publish)| Some((d.id, publish?)))
+            .collect();
+        self.keep_times_without(&ready, &times);
         for id in ready {
             let Some(index) = self.drafts.iter().position(|d| d.id == id) else {
                 continue;
             };
             let draft = &self.drafts[index];
-            let (Some(target), Some(manga)) = (draft.target(), draft.manga.clone()) else {
+            let (Some(target), Some(manga), Some(&publish)) =
+                (draft.target(), draft.manga.clone(), times.get(&id))
+            else {
                 continue;
             };
             let group = self.groups.iter().find(|g| g.id == target.group);
@@ -267,6 +290,9 @@ impl Actor {
                 group: group.map_or_else(|| target.group.to_string(), |g| g.name.clone()),
                 pages: draft.pages,
                 state: ItemState::Waiting,
+                publish,
+                outcome: None,
+                exists: false,
             };
             self.drafts.remove(index);
             self.remember_group(target.group);

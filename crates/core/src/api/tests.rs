@@ -137,6 +137,8 @@ async fn finalize_is_never_repeated() {
         compress_images: true,
         pipeline: "client",
         rules_version: "v",
+        draft: false,
+        publish_at: None,
     };
     assert!(client(&server).finalize(&request).await.is_err());
 }

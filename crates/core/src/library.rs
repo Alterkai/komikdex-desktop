@@ -34,6 +34,8 @@ pub(crate) enum Report {
     },
     Current(String),
     Page,
+    /// So many more or fewer pages are at this step right now.
+    Step(Step, isize),
     Bytes(u64),
     ChapterDone,
     Failure {
@@ -52,6 +54,29 @@ pub(crate) enum Report {
     },
     /// A backup is through with one of its sites.
     SiteDone(SiteId, Result<()>, backup::Missed),
+}
+
+/// Where a page to be made smaller is before it counts as done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Fetching,
+    Converting,
+    /// Converted, and waiting for the rest of its chapter.
+    Ready,
+    Sending,
+}
+
+/// Pages at a step for as long as this is kept.
+pub(crate) struct At {
+    report: Reporter,
+    step: Step,
+    pages: isize,
+}
+
+impl Drop for At {
+    fn drop(&mut self) {
+        (self.report)(Report::Step(self.step, -self.pages));
+    }
 }
 
 pub(crate) type Reporter = Arc<dyn Fn(Report) + Send + Sync>;
@@ -91,6 +116,16 @@ impl Job {
     pub fn set_patience(&self, patience: Option<Duration>) {
         *self.patience.lock().unwrap_or_else(|e| e.into_inner()) = patience;
         *self.lost() = None;
+    }
+
+    pub fn at(&self, step: Step, pages: usize) -> At {
+        let pages = pages as isize;
+        self.report(Report::Step(step, pages));
+        At {
+            report: self.report.clone(),
+            step,
+            pages,
+        }
     }
 
     pub fn report(&self, report: Report) {

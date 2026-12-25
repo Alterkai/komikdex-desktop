@@ -1,5 +1,5 @@
 use komikdex_core::engine::{
-    Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
+    JobSteps, Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
     OptimizedChapter,
 };
 
@@ -151,6 +151,7 @@ fn job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
         pages_done: 171,
         pages_total: 532,
         bytes: 1_288_490_189,
+        steps: JobSteps::default(),
         failures: Vec::new(),
     }
 }
@@ -158,11 +159,14 @@ fn job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
 #[test]
 fn a_running_job_says_where_it_is() {
     let running = job(LibraryJobKind::Backup, LibraryJobState::Running);
-    let view = job_view(&running, false, false);
+    let view = job_view(&running, false, false, None);
     assert!(view.shown && view.running);
     assert_eq!(view.title, "Menyimpan 5 dari 14 chapter");
     assert_eq!(view.current, "Judul A chapter 12");
-    assert_eq!(view.amount, "171 dari 532 halaman, 1,2 GB disalin");
+    assert_eq!(
+        view.amount,
+        "171 dari 532 halaman (32%), 1,2 GB disalin, menghitung sisa waktu…"
+    );
     assert!((view.progress - 171.0 / 532.0).abs() < 1e-6);
     assert_eq!(view.waiting, "");
 
@@ -170,10 +174,10 @@ fn a_running_job_says_where_it_is() {
         LibraryJobKind::Optimize,
         LibraryJobState::Waiting("Menunggu unggahan selesai".into()),
     );
-    let view = job_view(&waiting, false, false);
+    let view = job_view(&waiting, false, false, None);
     assert!(view.running);
     assert_eq!(view.title, "Mengoptimalkan 5 dari 14 chapter");
-    assert_eq!(view.amount, "171 dari 532 halaman, hemat 1,2 GB");
+    assert_eq!(view.amount, "171 dari 532 halaman (32%), hemat 1,2 GB");
     assert_eq!(view.waiting, "Menunggu unggahan selesai");
 }
 
@@ -186,24 +190,24 @@ fn a_finished_job_counts_successes_and_keeps_the_failures_folded() {
         chapter: "Judul A chapter 3".into(),
         message: "Halaman tidak bisa diunduh.".into(),
     }];
-    let view = job_view(&done, false, true);
+    let view = job_view(&done, false, true, None);
     assert_eq!(view.title, "Selesai. 13 chapter tersimpan.");
     assert!(!view.running && view.can_retry && !view.expanded);
     // Pages were missing, but nothing is left to do.
     assert_eq!(view.progress, 1.0);
     assert_eq!(view.amount, "1,2 GB disalin");
     done.kind = LibraryJobKind::Optimize;
-    assert_eq!(job_view(&done, false, true).amount, "Hemat 1,2 GB");
+    assert_eq!(job_view(&done, false, true, None).amount, "Hemat 1,2 GB");
     assert_eq!(view.failed, "1 chapter gagal");
     assert_eq!(view.current, "");
     assert_eq!(
-        job_view(&done, true, true).failures,
+        job_view(&done, true, true, None).failures,
         "Judul A chapter 3: Halaman tidak bisa diunduh."
     );
 
     let mut stopped = job(LibraryJobKind::Optimize, LibraryJobState::Stopped);
     stopped.bytes = 0;
-    let view = job_view(&stopped, false, true);
+    let view = job_view(&stopped, false, true, None);
     assert_eq!(view.title, "Dihentikan. 4 chapter dioptimalkan.");
     assert_eq!(view.amount, "");
     assert!(!view.can_retry);
@@ -436,13 +440,14 @@ fn a_site_that_failed_is_not_counted_as_a_chapter() {
         pages_done: 0,
         pages_total: 0,
         bytes: 0,
+        steps: JobSteps::default(),
         failures: vec![LibraryFailure {
             site: true,
             chapter: "Blogku".into(),
             message: "Gagal.".into(),
         }],
     };
-    let view = job_view(&done, false, true);
+    let view = job_view(&done, false, true, None);
     assert_eq!(view.title, "Selesai. 2 chapter tersimpan.");
     assert_eq!(view.failed, "1 situs gagal");
     done.failures.push(LibraryFailure {
@@ -450,7 +455,32 @@ fn a_site_that_failed_is_not_counted_as_a_chapter() {
         chapter: "A chapter 1".into(),
         message: "Gagal.".into(),
     });
-    let view = job_view(&done, false, true);
+    let view = job_view(&done, false, true, None);
     assert_eq!(view.title, "Selesai. 1 chapter tersimpan.");
     assert_eq!(view.failed, "1 chapter dan 1 situs gagal");
+}
+
+#[test]
+fn a_job_says_what_it_is_at_and_for_how_long() {
+    let mut now = job(LibraryJobKind::Optimize, LibraryJobState::Running);
+    (now.pages_done, now.pages_total) = (100, 200);
+    now.steps = JobSteps {
+        fetching: 4,
+        converting: 7,
+        ready: 50,
+        sending: 0,
+    };
+    let view = job_view(&now, false, false, Some(Duration::from_secs(720)));
+    // Pages that only have to be sent count for four fifths.
+    assert_eq!(
+        view.amount,
+        "100 dari 200 halaman (70%), hemat 1,2 GB, sisa sekitar 12 menit"
+    );
+    assert_eq!(view.steps, "Sekarang mengunduh 4, memperkecil 7 halaman");
+    assert_eq!(work(&now), (700, 300));
+    let view = job_view(&now, false, false, None);
+    assert!(view.amount.ends_with("menghitung sisa waktu…"));
+    now.state = LibraryJobState::Waiting("Menunggu unggahan selesai".into());
+    let view = job_view(&now, false, false, None);
+    assert!(view.steps.is_empty() && !view.amount.contains("sisa"));
 }

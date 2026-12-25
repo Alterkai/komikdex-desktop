@@ -7,7 +7,7 @@ use std::time::Duration;
 use komikdex_core::PageFailure;
 use komikdex_core::engine::{
     Account, Adding, AutoBackup, BackupPlan, BackupTrouble, ChapterId, Command, Draft, DraftTarget,
-    Engine, Estimate, Every, GroupRef, KOMIKDEX, Library, LibraryFailure, LibraryJob,
+    Engine, Estimate, Every, GroupRef, JobSteps, KOMIKDEX, Library, LibraryFailure, LibraryJob,
     LibraryJobKind, LibraryJobState, LibraryManga, MangaKey, MangaMatch, MangaRef, OnChange,
     OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Removed, Sample,
     SampleSide, Site, SiteBackup, SiteId, Snapshot, Update, UpdateState,
@@ -376,6 +376,7 @@ fn library_job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
         pages_done: 171,
         pages_total: 646,
         bytes: 1_288_490_189,
+        steps: JobSteps::default(),
         failures: Vec::new(),
     }
 }
@@ -523,6 +524,18 @@ fn library_scene(name: &str) -> Library {
                 LibraryJobKind::Optimize,
                 LibraryJobState::Waiting("Menunggu unggahan selesai".into()),
             ));
+            library.optimized = optimized();
+        }
+        "slim-busy" => {
+            library.job = Some(LibraryJob {
+                steps: JobSteps {
+                    fetching: 6,
+                    converting: 12,
+                    ready: 41,
+                    sending: 23,
+                },
+                ..library_job(LibraryJobKind::Optimize, LibraryJobState::Running)
+            });
             library.optimized = optimized();
         }
         "slim-recent" => library.optimized = optimized(),
@@ -1112,6 +1125,7 @@ impl Demo {
                     LibraryJobState::Running,
                 ));
             }
+            Command::SetAllThreads(all) => snapshot.library.all_threads = all,
             Command::SetOptimizeSettings(settings) => snapshot.library.settings = settings,
             Command::PreviewOptimize { settings, .. } => {
                 snapshot.library.preview.sample = Some(Arc::new(sample(settings)));

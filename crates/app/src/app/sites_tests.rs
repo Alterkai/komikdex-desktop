@@ -1,6 +1,6 @@
 //! Several sites in the real window.
 
-use komikdex_core::engine::{LibraryJob, LibraryJobKind, LibraryJobState};
+use komikdex_core::engine::{JobSteps, LibraryJob, LibraryJobKind, LibraryJobState};
 
 use super::*;
 
@@ -43,6 +43,12 @@ fn a_site_is_added_by_typing_its_address() {
     actions(&harness).invoke_open_sites();
     harness.draw();
     assert_eq!(harness.take(), [Command::CloseAddSite]);
+    actions(&harness).invoke_download_plugin();
+    let browsed = std::mem::take(&mut harness.controller.local.borrow_mut().browsed);
+    assert!(
+        browsed[0].ends_with("/komikdex-uploader.zip"),
+        "{browsed:?}"
+    );
     harness.type_in("blog.com");
     harness.key(Key::Return);
     assert_eq!(harness.take(), [Command::AddSite("blog.com".into())]);
@@ -204,6 +210,7 @@ fn leaving_a_site_asks_only_about_its_own_backup() {
         pages_done: 0,
         pages_total: 0,
         bytes: 0,
+        steps: JobSteps::default(),
         failures: Vec::new(),
     });
     let harness = Harness::new(snapshot);

@@ -344,6 +344,7 @@ impl Actor {
             Command::StartBackup(mangas) => self.start_backup(&mangas),
             Command::StartOptimize(mangas) => self.start_optimize(mangas),
             Command::SetOptimizeSettings(settings) => self.set_optimize_settings(settings),
+            Command::SetAllThreads(all) => self.set_all_threads(all),
             Command::PreviewOptimize {
                 mangas,
                 settings,

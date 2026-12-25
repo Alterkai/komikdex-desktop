@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use komikdex_core::engine::{
-    Account, ChapterId, Command, Engine, KOMIKDEX, MangaMatch, MangaRef, OnChange, QueuedState,
-    SiteId, Snapshot, UpdateState,
+    Account, ChapterId, Command, Engine, KOMIKDEX, LibraryJobState, MangaMatch, MangaRef, OnChange,
+    QueuedState, SiteId, Snapshot, UpdateState,
 };
 use komikdex_core::schedule;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -30,6 +30,9 @@ use crate::{
 const DROP_SETTLES: Duration = Duration::from_millis(100);
 /// Before the tour opens by itself.
 const TOUR_WAITS: Duration = Duration::from_millis(200);
+/// The newest one, for people who are about to add a WordPress site.
+const PLUGIN: &str =
+    "https://github.com/Alterkai/komikdex-desktop/releases/latest/download/komikdex-uploader.zip";
 
 #[path = "app/auto.rs"]
 mod auto_actions;
@@ -95,6 +98,7 @@ struct Local {
     start: Vec<ChapterId>,
     first_problem: Option<(usize, String)>,
     estimator: Estimator,
+    job_estimator: Estimator,
     dismissed_notice: Option<String>,
     picking: Option<Picking>,
     planning: Option<when_actions::Planning>,
@@ -260,6 +264,14 @@ impl Controller {
                 local.estimator.record(now, done);
             } else {
                 local.estimator.reset();
+            }
+            let job = local.snapshot.library.job.as_ref();
+            match job.filter(|job| job.state == LibraryJobState::Running) {
+                Some(job) => {
+                    let done = library::work(job).0;
+                    local.job_estimator.record(now, done);
+                }
+                None => local.job_estimator.reset(),
             }
         }
         if signed_out {
@@ -715,6 +727,9 @@ impl Controller {
         on!(on_sign_out, |this, site| this.sign_out(&site, true));
         on!(on_open_sites, |this| this.open_sites());
         on!(on_add_site, |this, address| this.add_site(&address));
+        on!(on_download_plugin, |this| this.browse(PLUGIN.into()));
+        on!(on_use_all_threads, |this, all| this
+            .send(Command::SetAllThreads(all)));
         on!(on_remove_site, |this, site| this.remove_site(&site));
         on!(on_toggle_site, |this, key| this.toggle_site(&key));
         on!(on_check_version, |this| this.send(Command::CheckVersion));

@@ -2,12 +2,14 @@
 //! to rows and words. Pure, like [`crate::view`].
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use komikdex_core::engine::{
     Estimate, KOMIKDEX, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
     MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, SampleSide, Site, SiteId,
 };
 
+use crate::eta;
 use crate::view::size_words;
 use crate::{JobView, LibraryState, MangaRow, PresetRow, RecentRow};
 
@@ -458,14 +460,51 @@ pub fn progress(job: &LibraryJob) -> f32 {
     if job.state == LibraryJobState::Finished {
         return 1.0;
     }
-    let (done, total) = match job.pages_total {
-        0 => (job.chapters_done, job.chapters_total),
-        total => (job.pages_done, total),
-    };
-    (done as f32 / total.max(1) as f32).min(1.0)
+    let (done, left) = work(job);
+    done as f32 / (done + left).max(1) as f32
 }
 
-pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
+/// Work done and left. A page that only has to be sent counts for most of its
+/// work, or a chapter would seem to do nothing until all its pages are there.
+pub fn work(job: &LibraryJob) -> (u64, u64) {
+    const PAGE: usize = 5;
+    const READY: usize = 4;
+    let (done, total) = match job.pages_total {
+        0 => (job.chapters_done * PAGE, job.chapters_total * PAGE),
+        pages => (
+            job.pages_done * PAGE + job.steps.ready * READY,
+            pages * PAGE,
+        ),
+    };
+    let done = done.min(total);
+    (done as u64, (total - done) as u64)
+}
+
+/// Such as "Sekarang mengunduh 4, memperkecil 7, mengirim 12 halaman".
+fn steps_words(job: &LibraryJob) -> String {
+    let steps = &job.steps;
+    let parts: Vec<String> = [
+        (steps.fetching, "mengunduh"),
+        (steps.converting, "memperkecil"),
+        (steps.sending, "mengirim"),
+    ]
+    .iter()
+    .filter(|(pages, _)| *pages > 0)
+    .map(|(pages, doing)| format!("{doing} {pages}"))
+    .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("Sekarang {} halaman", parts.join(", "))
+}
+
+/// `remaining` is how much longer it takes, once that can be told.
+pub fn job_view(
+    job: &LibraryJob,
+    expanded: bool,
+    can_retry: bool,
+    remaining: Option<Duration>,
+) -> JobView {
     let (doing, done_word) = match job.kind {
         LibraryJobKind::Backup => ("Menyimpan", "tersimpan"),
         LibraryJobKind::Optimize => ("Mengoptimalkan", "dioptimalkan"),
@@ -495,8 +534,10 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
     let mut amount = Vec::new();
     if running && job.pages_total > 0 {
         amount.push(format!(
-            "{} dari {} halaman",
-            job.pages_done, job.pages_total
+            "{} dari {} halaman ({}%)",
+            job.pages_done,
+            job.pages_total,
+            (progress(job) * 100.0) as u32
         ));
     }
     if job.bytes > 0 {
@@ -507,6 +548,16 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
             LibraryJobKind::Optimize => format!("hemat {size}"),
         });
     }
+    if job.state == LibraryJobState::Running {
+        amount.push(match remaining {
+            Some(left) => format!("sisa {}", eta::in_words(left)),
+            None => "menghitung sisa waktu…".into(),
+        });
+    }
+    let steps = match job.state {
+        LibraryJobState::Running => steps_words(job),
+        _ => String::new(),
+    };
     let failed = match (failed_chapters, failed_sites) {
         (0, 0) => String::new(),
         (n, 0) => format!("{n} chapter gagal"),
@@ -529,6 +580,7 @@ pub fn job_view(job: &LibraryJob, expanded: bool, can_retry: bool) -> JobView {
         title: title.into(),
         current: current.into(),
         waiting: waiting.into(),
+        steps: steps.into(),
         amount: amount.join(", ").into(),
         progress: progress(job),
         can_retry: can_retry && !running && !job.failures.is_empty(),

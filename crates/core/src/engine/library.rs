@@ -14,16 +14,18 @@ use crate::engine::auto::Auto;
 use crate::engine::scan::{self, Scanned};
 use crate::engine::sites::KOMIKDEX_NAME;
 use crate::engine::{
-    Estimate, KOMIKDEX, Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState,
-    LibraryManga, MangaKey, OptimizeSettings, OptimizedChapter, Preview, SiteId,
+    Estimate, JobSteps, KOMIKDEX, Library, LibraryFailure, LibraryJob, LibraryJobKind,
+    LibraryJobState, LibraryManga, MangaKey, OptimizeSettings, OptimizedChapter, Preview, SiteId,
 };
 use crate::error::{Error, Result};
 use crate::library::estimate::{self, Measured};
-use crate::library::optimize::Optimize;
+use crate::library::optimize::{Optimize, Pace};
 use crate::library::preview::{self, Failure};
 use crate::library::restore;
 use crate::library::store::{LibraryStore, Skip, tried_under};
-use crate::library::{self, Job, Report, Reporter, UNSUPPORTED, backup, index, manifest, versions};
+use crate::library::{
+    self, Job, Report, Reporter, Step, UNSUPPORTED, backup, index, manifest, versions,
+};
 use crate::site;
 
 /// By [`site::home`], then chapter id: the versions the backup folder holds
@@ -87,6 +89,9 @@ pub(super) struct LibraryState {
     active: Option<Active>,
     jobs: u64,
     settings: OptimizeSettings,
+    all_threads: bool,
+    /// The pace of the job that optimises.
+    pace: Option<Arc<Pace>>,
     preview: Preview,
     /// Only the newest preview counts; the others are cancelled.
     previews: (u64, CancellationToken),
@@ -119,6 +124,7 @@ impl LibraryState {
         let folder = store.backup_folder()?;
         let optimized = store.optimized()?;
         let settings = store.optimize_settings()?;
+        let all_threads = store.all_threads()?;
         let auto = Auto::open(&store)?;
         Ok(Self {
             store,
@@ -135,6 +141,8 @@ impl LibraryState {
             active: None,
             jobs: 0,
             settings,
+            all_threads,
+            pace: None,
             preview: Preview::default(),
             previews: (0, CancellationToken::new()),
             preview_page: preview::Kept::default(),
@@ -220,6 +228,7 @@ impl Actor {
             mangas: state.mangas.clone(),
             can_optimize: state.komikdex().is_some_and(|d| d.can_optimize),
             settings: state.settings,
+            all_threads: state.all_threads,
             preview: state.preview.clone(),
             estimate: state.estimate.clone(),
             backup_folder: state.folder.clone(),
@@ -409,6 +418,7 @@ impl Actor {
             pages_done: 0,
             pages_total: 0,
             bytes: 0,
+            steps: JobSteps::default(),
             failures: Vec::new(),
         });
         self.library.active = Some(Active {
@@ -496,17 +506,30 @@ impl Actor {
         let (data_dir, options) = (self.data_dir.clone(), self.options.clone());
         let settings = self.library.settings;
         let uploading = self.uploading.subscribe();
+        let pace = Arc::new(Pace::new(options.threads, self.library.all_threads));
+        self.library.pace = Some(pace.clone());
         self.spawn_job(id, async move {
             let optimize = Optimize {
                 job: &job,
                 store: LibraryStore::open(&data_dir)?,
                 data_dir,
-                options,
+                memory_budget: options.memory_budget,
+                pace,
                 settings,
                 uploading,
             };
             optimize.run(&mangas).await
         });
+    }
+
+    pub fn set_all_threads(&mut self, all: bool) {
+        if let Err(error) = self.library.store.set_all_threads(all) {
+            self.notice = Some(error.message());
+        }
+        self.library.all_threads = all;
+        if let Some(pace) = &self.library.pace {
+            pace.set_all(all);
+        }
     }
 
     pub fn set_optimize_settings(&mut self, settings: OptimizeSettings) {
@@ -722,7 +745,9 @@ impl Actor {
         match &report {
             // Waiting for the uploads is not being stuck.
             Report::Waiting(_) if self.running.is_none() => self.awake.stuck(),
-            Report::Page | Report::Bytes(_) | Report::ChapterDone => self.awake.moving(),
+            Report::Page | Report::Bytes(_) | Report::Step(..) | Report::ChapterDone => {
+                self.awake.moving()
+            }
             _ => {}
         }
         if let Report::SiteDone(site, result, missed) = report {
@@ -739,6 +764,15 @@ impl Actor {
                 Report::Current(current) => job.current = current,
                 Report::Page => job.pages_done = (job.pages_done + 1).min(job.pages_total),
                 Report::Bytes(bytes) => job.bytes += bytes,
+                Report::Step(step, pages) => {
+                    let count = match step {
+                        Step::Fetching => &mut job.steps.fetching,
+                        Step::Converting => &mut job.steps.converting,
+                        Step::Ready => &mut job.steps.ready,
+                        Step::Sending => &mut job.steps.sending,
+                    };
+                    *count = count.saturating_add_signed(pages);
+                }
                 Report::ChapterDone => job.chapters_done += 1,
                 // Said every day, it would hide what is new.
                 Report::Failure { known: true, .. } if by_itself => {

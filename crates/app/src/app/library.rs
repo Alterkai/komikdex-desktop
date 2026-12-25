@@ -67,7 +67,10 @@ impl Controller {
         let busy = job_running(snapshot);
         let outdated = snapshot.komikdex().outdated.is_some();
         state.set_job_running(busy);
+        state.set_all_threads(lib.all_threads);
         let job = lib.job.as_ref();
+        let left = job.map_or(0, |job| library::work(job).1);
+        let remaining = local.job_estimator.remaining(left);
         let of = |kind| job.filter(move |job| job.kind == kind);
         let blocked = state.get_blocked();
         let panel = |kind, page: i32| {
@@ -75,7 +78,7 @@ impl Controller {
             of(kind).map_or_else(JobView::default, |job| {
                 let stopped = if page == SLIM { outdated } else { blocked };
                 let can_retry = !stopped && !choices.last[at].is_empty();
-                library::job_view(job, choices.failures_open[at], can_retry)
+                library::job_view(job, choices.failures_open[at], can_retry, remaining)
             })
         };
         let badge = |kind| {

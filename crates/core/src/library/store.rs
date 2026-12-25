@@ -14,6 +14,7 @@ use crate::error::Result;
 
 const BACKUP_FOLDER: &str = "backup_folder";
 const RULES_VERSION: &str = "rules_version";
+const ALL_THREADS: &str = "optimize_all_threads";
 const OPTIMIZE: &str = "optimize";
 
 pub(crate) struct LibraryStore(Mutex<Connection>);
@@ -116,6 +117,14 @@ impl LibraryStore {
 
     pub fn set_optimize_settings(&self, settings: &OptimizeSettings) -> Result<()> {
         self.set_setting(OPTIMIZE, &settings_text(settings))
+    }
+
+    pub fn all_threads(&self) -> Result<bool> {
+        Ok(self.setting(ALL_THREADS)?.is_some_and(|value| value == "1"))
+    }
+
+    pub fn set_all_threads(&self, all: bool) -> Result<()> {
+        self.set_setting(ALL_THREADS, if all { "1" } else { "0" })
     }
 
     pub fn skip(&self, skip: &Skip<'_>) -> Result<()> {

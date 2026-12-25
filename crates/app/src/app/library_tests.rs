@@ -1,8 +1,9 @@
 //! The two library pages, driven through the real window.
 
 use komikdex_core::engine::{
-    Estimate, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, MangaKey,
-    OptimizeFormat, OptimizeSettings, OptimizedChapter, Outdated, Queued, Sample, SampleSide,
+    Estimate, JobSteps, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
+    MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, Outdated, Queued, Sample,
+    SampleSide,
 };
 
 use super::*;
@@ -43,6 +44,7 @@ fn job(kind: LibraryJobKind, state: LibraryJobState) -> LibraryJob {
         pages_done: 0,
         pages_total: 0,
         bytes: 0,
+        steps: JobSteps::default(),
         failures: Vec::new(),
     }
 }

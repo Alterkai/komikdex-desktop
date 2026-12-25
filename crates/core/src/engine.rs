@@ -77,6 +77,8 @@ pub enum Command {
     StartOptimize(Vec<String>),
     /// How later optimising converts pages; ignored while one runs.
     SetOptimizeSettings(OptimizeSettings),
+    /// Whether optimising uses the whole processor; also changes a job that runs.
+    SetAllThreads(bool),
     /// Tries settings on one heavy page of these manga ids, changing nothing.
     /// Another number shows another page.
     PreviewOptimize {
@@ -420,6 +422,8 @@ pub struct Library {
     /// Whether this account may replace pages.
     pub can_optimize: bool,
     pub settings: OptimizeSettings,
+    /// Optimising uses every thread of the processor instead of leaving some.
+    pub all_threads: bool,
     pub preview: Preview,
     pub estimate: Estimate,
     pub backup_folder: Option<PathBuf>,
@@ -569,7 +573,18 @@ pub struct LibraryJob {
     pub pages_total: usize,
     /// Backup: bytes copied. Optimise: bytes saved.
     pub bytes: u64,
+    pub steps: JobSteps,
     pub failures: Vec<LibraryFailure>,
+}
+
+/// Optimise: how many pages are at each step right now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobSteps {
+    pub fetching: usize,
+    pub converting: usize,
+    /// Converted but not on the website yet, those being sent among them.
+    pub ready: usize,
+    pub sending: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]

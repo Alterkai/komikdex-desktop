@@ -43,7 +43,7 @@ fn job(before: &Snapshot, after: &Snapshot) -> Option<News> {
     if job.state != LibraryJobState::Finished {
         return None;
     }
-    let view = library::job_view(job, false, false);
+    let view = library::job_view(job, false, false, None);
     let of = match job.kind {
         LibraryJobKind::Backup => "Cadangan",
         LibraryJobKind::Optimize => "Optimasi",
@@ -302,6 +302,7 @@ mod tests {
                 pages_done: 0,
                 pages_total: 0,
                 bytes: 0,
+                steps: Default::default(),
                 failures,
             });
             snapshot

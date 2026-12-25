@@ -125,6 +125,8 @@ export struct JobView {
     title: string,
     current: string,
     waiting: string,
+    // What happens to how many pages right now.
+    steps: string,
     amount: string,
     progress: float,
     failed: string,
@@ -260,6 +262,7 @@ export global State {
     in property <string> slim-button;
     in property <bool> slim-ready;
     in property <string> slim-hint;
+    in property <bool> all-threads;
     in property <JobView> slim-job;
     in property <[RecentRow]> recent;
     in property <int> recent-count;
@@ -362,6 +365,8 @@ export global Actions {
     // To the end or skipped.
     callback tour-ended();
 
+    callback download-plugin();
+    callback use-all-threads(all: bool);
     callback open-page(page: int);
     callback reload-library();
     callback choose-backup-folder();

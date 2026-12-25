@@ -13,7 +13,7 @@ use image::{ImageFormat, ImageReader, RgbImage};
 use komikdex_core::api::Timing;
 use komikdex_core::auth::TokenStore;
 use komikdex_core::engine::{
-    Account, Command, Config, Delays, Engine, KOMIKDEX, LibraryJob, LibraryJobKind,
+    Account, Command, Config, Delays, Engine, JobSteps, KOMIKDEX, LibraryJob, LibraryJobKind,
     LibraryJobState, MangaKey, MangaMatch, OptimizeSettings, Preview, Problem, QueuedState,
     RealEngine, Snapshot,
 };
@@ -866,6 +866,25 @@ fn pages_are_replaced_fifty_at_a_time() {
 }
 
 #[test]
+fn several_chapters_at_once_lose_nothing() {
+    let bench = Bench::new(|w| {
+        for chapter in 0..7u64 {
+            let page = |i| png(300, 80, chapter * 10 + i);
+            let pages = vec![("0.png", page(0)), ("1.png", page(1)), ("2.png", page(2))];
+            let id: &'static str = Box::leak(format!("m1-{chapter}").into_boxed_str());
+            w.add_chapter(id, chapter as f64, pages);
+        }
+    });
+    bench.after(Command::SetAllThreads(true), |s| s.library.all_threads);
+    let done = bench.optimize();
+    assert!(done.failures.is_empty(), "{done:?}");
+    assert_eq!((done.chapters_done, done.pages_done), (7, 21));
+    assert_eq!(done.steps, JobSteps::default());
+    let optimized = bench.wait(settled).library.optimized;
+    assert_eq!(optimized.iter().map(|c| c.pages).sum::<usize>(), 21);
+}
+
+#[test]
 fn a_changed_chapter_is_redone_twice_at_most() {
     let bench = Bench::new(many(2));
     bench.set(|w| w.library.conflicts = 2);
@@ -1083,7 +1102,9 @@ fn a_refused_replacement_leaves_the_page_as_it_was() {
         refused(s) && over(s)
     });
     assert_eq!(job(&s).failures, []);
-    assert!(s.library.optimized.is_empty(), "{:?}", s.library.optimized);
+    // The other chapter may have been through already.
+    let optimized = &s.library.optimized;
+    assert!(optimized.iter().all(|c| c.id != "m1-1"), "{optimized:?}");
     assert_eq!(bench.set(|w| w.page_bytes("m1-1")), pages);
 }
 

@@ -112,6 +112,11 @@ export component JobPanel inherits Surface {
         if root.job.amount != "": Label {
             text: root.job.amount;
             color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        if root.job.steps != "": Muted {
+            text: root.job.steps;
+            wrap: word-wrap;
         }
         if root.job.failed != "": HorizontalLayout {
             spacing: 8px;

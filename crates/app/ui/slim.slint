@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { State, Actions, LibraryState, RecentRow } from "state.slint";
-import { Button, ButtonKind, Surface, Muted, Label } from "components.slint";
+import { Button, ButtonKind, CheckBox, Surface, Muted, Label } from "components.slint";
 import { Column, WaitingForList, StaleWarning, JobPanel, PickList } from "library.slint";
 
 component Optimized inherits VerticalLayout {
@@ -56,6 +56,26 @@ export component SlimPage inherits Column {
     if State.library-state == LibraryState.ready && State.slim-job.shown: JobPanel {
         job: State.slim-job;
         page: 2;
+    }
+    // Also while it goes on: that is when it turns out to take long.
+    if State.library-state == LibraryState.ready && (State.slim-rows.length > 0 || State.slim-job.running): HorizontalLayout {
+        spacing: 8px;
+        CheckBox {
+            checked: State.all-threads;
+            label: "Pakai semua CPU";
+            toggled => { Actions.use-all-threads(!State.all-threads); }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Label {
+                text: "Pakai semua CPU supaya lebih cepat. Kipas bisa lebih kencang dan baterai lebih boros.";
+                color: Theme.text-secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
     }
     if State.library-state == LibraryState.ready: HorizontalLayout {
         vertical-stretch: 1;

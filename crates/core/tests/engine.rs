@@ -8,10 +8,11 @@ use common::{Finalize, Shared};
 use komikdex_core::api::Timing;
 use komikdex_core::auth::TokenStore;
 use komikdex_core::engine::{
-    Account, Command, Config, Delays, Draft, Engine, MangaMatch, MangaRef, Problem, QueuedState,
-    RealEngine, Snapshot, UpdateState,
+    Account, Command, Config, Delays, Draft, Engine, KeepAwake, MangaMatch, MangaRef, Problem,
+    QueuedState, RealEngine, Snapshot, UpdateState,
 };
 use komikdex_core::process::ProcessOptions;
+use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateConfig;
 use komikdex_core::{Error, Result, Secret};
 use serde_json::json;
@@ -50,6 +51,8 @@ struct Bench {
     notify: Duration,
     reconnect: Duration,
     update: Option<UpdateConfig>,
+    /// What the engine said about staying awake.
+    awake: Arc<Mutex<Vec<bool>>>,
 }
 
 fn delays() -> Delays {
@@ -103,7 +106,13 @@ impl Bench {
             notify: delays().notify,
             reconnect: Duration::from_millis(20),
             update: None,
+            awake: Arc::default(),
         }
+    }
+
+    fn keep_awake(&self) -> KeepAwake {
+        let told = self.awake.clone();
+        Arc::new(move |on| told.lock().unwrap().push(on))
     }
 
     fn started() -> Self {
@@ -120,6 +129,8 @@ impl Bench {
             token_store: Box::new(self.token.clone()),
             process: ProcessOptions::default(),
             open_browser: Arc::new(|_| {}),
+            keep_awake: self.keep_awake(),
+            zone: Zone(|_| 7 * 3600),
             update: self.update.clone(),
             delays: Delays {
                 notify: self.notify,
@@ -941,4 +952,462 @@ fn being_refused_as_too_old_looks_for_an_update_at_once() {
     bench.set(|w| w.outdated = true);
     bench.start();
     bench.wait(|s| s.outdated.is_some() && s.update.is_some());
+}
+
+const HOUR: i64 = 3600;
+const DAY: i64 = 24 * HOUR;
+/// Of every engine in these tests: UTC+7, all year.
+const ZONE: Zone = Zone(|_| 7 * HOUR);
+
+/// Tomorrow at 19.00.
+fn tomorrow() -> WallTime {
+    WallTime {
+        hour: 19,
+        minute: 0,
+        ..ZONE.to_wall(schedule::now()).plus_days(1)
+    }
+}
+
+fn scheduled(gap: Gap) -> Plan {
+    let first = tomorrow();
+    Plan::Schedule(Schedule { first, gap })
+}
+
+/// (number, time) of every draft, in the order shown.
+fn times(s: &Snapshot) -> Vec<(&str, Option<Publish>)> {
+    s.drafts
+        .iter()
+        .map(|d| (d.number.as_str(), d.publish))
+        .collect()
+}
+
+fn planned(plan: Plan) -> impl Fn(&Snapshot) -> bool {
+    move |s| !s.drafts.is_empty() && s.drafts.iter().all(|d| d.plan == plan)
+}
+
+fn draft<'a>(s: &'a Snapshot, number: &str) -> &'a Draft {
+    s.drafts.iter().find(|d| d.number == number).unwrap()
+}
+
+impl Bench {
+    /// Chapters of "Judul Manga" with one page each.
+    fn numbered(&self, numbers: &[&str]) -> Snapshot {
+        let folder = self.path("Judul Manga");
+        for n in numbers {
+            self.chapter(&format!("Judul Manga/Ch {n}"), 1);
+        }
+        self.add(&[&folder]);
+        self.wait(ready(numbers.len()))
+    }
+
+    /// (number, "draft" or the time) of what is on the website but not published.
+    fn unpublished(&self) -> Vec<(f64, String)> {
+        let world = self.world.lock().unwrap();
+        world
+            .unpublished
+            .iter()
+            .map(|c| (c.1, c.3.clone()))
+            .collect()
+    }
+
+    fn told(&self) -> Vec<bool> {
+        self.awake.lock().unwrap().clone()
+    }
+
+    /// A chapter already shows as waiting while the last of its work still stops.
+    #[track_caller]
+    fn wait_told(&self, expected: &[bool]) {
+        let start = Instant::now();
+        while self.told() != expected && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(self.told(), expected);
+    }
+}
+
+#[test]
+fn a_schedule_follows_the_chapter_numbers() {
+    let bench = Bench::started();
+    let s = bench.numbered(&["10", "2", "1", "1.5"]);
+    assert!(s.drafts.iter().all(|d| d.publish == Some(Publish::Now)));
+    bench.send(Command::SetPlan(ids(&s), scheduled(Gap::Days(1))));
+    let s = bench.wait(planned(scheduled(Gap::Days(1))));
+    let first = ZONE.to_unix(tomorrow());
+    let day = |n: i64| Some(Publish::At(first + n * DAY));
+    let expected = [
+        ("1", day(0)),
+        ("1.5", day(1)),
+        ("2", day(2)),
+        ("10", day(3)),
+    ];
+    assert_eq!(times(&s), expected);
+
+    // Its own time moves only that one, until the plan is chosen anew.
+    let own = first + 5 * HOUR;
+    bench.send(Command::SetTime(draft(&s, "1.5").id, Some(own)));
+    let s = bench.wait(|s| draft(s, "1.5").own_time);
+    let mut moved = expected;
+    moved[1].1 = Some(Publish::At(own));
+    assert_eq!(times(&s), moved);
+    bench.send(Command::SetTime(draft(&s, "1.5").id, None));
+    let s = bench.wait(|s| !draft(s, "1.5").own_time);
+    assert_eq!(times(&s), expected);
+
+    // Another number is another place; without one there is no time.
+    bench.send(Command::SetNumber(draft(&s, "10").id, "0".into()));
+    let s = bench.wait(|s| s.drafts.iter().any(|d| d.number == "0"));
+    assert_eq!(draft(&s, "0").publish, day(0));
+    assert_eq!(draft(&s, "2").publish, day(3));
+    bench.send(Command::SetNumber(draft(&s, "0").id, "".into()));
+    let s = bench.wait(|s| s.drafts.iter().any(|d| d.number.is_empty()));
+    assert_eq!(draft(&s, "").publish, None);
+    assert_eq!(draft(&s, "1").publish, day(0));
+
+    bench.send(Command::SetPlan(ids(&s), scheduled(Gap::Hours(6))));
+    let s = bench.wait(planned(scheduled(Gap::Hours(6))));
+    assert_eq!(draft(&s, "2").publish, Some(Publish::At(first + 12 * HOUR)));
+    bench.send(Command::SetPlan(ids(&s), scheduled(Gap::Together)));
+    let s = bench.wait(planned(scheduled(Gap::Together)));
+    assert_eq!(draft(&s, "2").publish, day(0));
+}
+
+#[test]
+fn folders_added_later_follow_the_plan() {
+    let bench = Bench::started();
+    let s = bench.numbered(&["1", "3"]);
+    bench.send(Command::SetPlan(ids(&s), Plan::Draft));
+    bench.wait(planned(Plan::Draft));
+    let s = bench.numbered(&["1", "3", "2"]);
+    assert!(planned(Plan::Draft)(&s), "{s:?}");
+}
+
+#[test]
+fn times_out_of_reach_stop_only_the_chapters_concerned() {
+    let bench = Bench::started();
+    let s = bench.numbered(&["1", "2", "3"]);
+    bench.send(Command::SetPlan(ids(&s), scheduled(Gap::Days(80))));
+    bench.send(Command::SetTime(ids(&s)[0], Some(schedule::now() - 60)));
+    let s = bench.wait(|s| s.drafts.first().is_some_and(|d| d.own_time));
+    let problems: Vec<_> = s.drafts.iter().map(|d| d.problems.clone()).collect();
+    assert_eq!(
+        problems,
+        [vec![Problem::TimePassed], vec![], vec![Problem::TimeTooFar]]
+    );
+    bench.send(Command::Start(ids(&s)));
+    let s = bench.wait(all_done);
+    assert_eq!((s.queue.len(), s.drafts.len()), (1, 2));
+}
+
+#[test]
+fn what_stays_behind_keeps_its_time() {
+    let bench = Bench::started();
+    let s = bench.numbered(&["1", "2", "3", "4"]);
+    bench.send(Command::SetPlan(ids(&s), scheduled(Gap::Days(1))));
+    let before = bench.wait(planned(scheduled(Gap::Days(1))));
+    // Not the first ones, so what is left has a hole.
+    bench.send(Command::Start(vec![ids(&s)[0], ids(&s)[2]]));
+    let after = bench.wait(|s| all_done(s) && s.drafts.len() == 2);
+    for number in ["2", "4"] {
+        assert_eq!(
+            draft(&after, number).publish,
+            draft(&before, number).publish
+        );
+    }
+    // What is added next goes on after them.
+    bench.chapter("Judul Manga/Ch 5", 1);
+    bench.add(&[&bench.path("Judul Manga/Ch 5")]);
+    let s = bench.wait(ready(3));
+    let first = ZONE.to_unix(tomorrow());
+    assert_eq!(
+        draft(&s, "5").publish,
+        Some(Publish::At(first + 4 * DAY)),
+        "{s:?}"
+    );
+}
+
+#[test]
+fn drafts_and_schedules_reach_the_website_and_the_queue_says_so() {
+    let mut bench = Bench::started();
+    let s = bench.numbered(&["1", "2"]);
+    bench.send(Command::SetPlan(ids(&s), scheduled(Gap::Days(7))));
+    bench.wait(planned(scheduled(Gap::Days(7))));
+    // Kept without having started, too.
+    bench.restart();
+    let s = bench.wait(|s| ready(2)(s) && signed_in(s));
+    assert!(planned(scheduled(Gap::Days(7)))(&s));
+    bench.send(Command::Start(ids(&s)));
+    let s = bench.wait(all_done);
+    let first = ZONE.to_unix(tomorrow());
+    let expected = [first, first + 7 * DAY];
+    assert_eq!(
+        s.queue
+            .iter()
+            .map(|q| (q.publish, q.late))
+            .collect::<Vec<_>>(),
+        expected.map(|at| (Publish::At(at), false))
+    );
+    assert_eq!(
+        bench.unpublished(),
+        [
+            (1.0, schedule::iso(expected[0])),
+            (2.0, schedule::iso(expected[1]))
+        ]
+    );
+    bench.restart();
+    let s = bench.wait(all_done);
+    assert_eq!(s.queue[1].publish, Publish::At(expected[1]));
+
+    let s = bench.numbered(&["1", "2", "3"][2..]);
+    bench.send(Command::SetPlan(ids(&s), Plan::Draft));
+    bench.wait(planned(Plan::Draft));
+    bench.send(Command::Start(ids(&s)));
+    bench.wait(|s| s.queue.len() == 3 && all_done(s));
+    assert_eq!(bench.unpublished()[2], (3.0, "draft".into()));
+    assert!(bench.published().is_empty());
+}
+
+#[test]
+fn a_time_that_came_while_waiting_publishes_at_once() {
+    let bench = Bench::started();
+    let s = bench.numbered(&["1"]);
+    bench.send(Command::SetPlan(ids(&s), scheduled(Gap::Together)));
+    bench.send(Command::SetTime(ids(&s)[0], Some(schedule::now() + 120)));
+    bench.wait(|s| s.drafts.first().is_some_and(|d| d.own_time));
+    bench.send(Command::Start(ids(&s)));
+    let s = bench.wait(all_done);
+    assert_eq!((s.queue[0].publish, s.queue[0].late), (Publish::Now, true));
+    assert_eq!(bench.published(), [1.0]);
+}
+
+/// Not a test: the program that the next one starts and kills.
+#[test]
+#[ignore = "only run by being_killed_loses_and_repeats_nothing"]
+fn the_program_that_is_killed() {
+    let (Ok(base), Ok(data)) = (std::env::var("KDX_BASE"), std::env::var("KDX_DATA")) else {
+        return;
+    };
+    let mut bench = Bench::new();
+    bench.base = base;
+    let config = Config {
+        data_dir: data.into(),
+        ..bench.config()
+    };
+    let _engine = RealEngine::start(config, Arc::new(|_| {})).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn being_killed_loses_and_repeats_nothing() {
+    let mut bench = Bench::started();
+    let s = bench.drafts(&[1, 2, 3]);
+    bench.send(Command::SetPlan(ids(&s), scheduled(Gap::Days(1))));
+    let s = bench.wait(planned(scheduled(Gap::Days(1))));
+    bench.set(|w| w.offline = true);
+    bench.send(Command::Start(ids(&s)));
+    bench.wait(|s| s.queue.len() == 3);
+    bench.engine = None;
+    bench.set(|w| {
+        w.offline = false;
+        w.put_delay = Duration::from_millis(50);
+        // Made, but the answer never comes.
+        w.finalize_plan = [Finalize::Normal, Finalize::PublishThenHang].into();
+    });
+
+    // Once while pages are sent, once while the second chapter is being made.
+    let moments: [fn(&common::World) -> bool; 2] =
+        [|w| w.put_count >= 2, |w| w.unpublished.len() == 2];
+    for moment in moments {
+        let mut program = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["the_program_that_is_killed", "--exact", "--ignored"])
+            .env("KDX_BASE", &bench.base)
+            .env("KDX_DATA", bench.data.path())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !moment(&bench.world.lock().unwrap()) {
+            assert!(start.elapsed() < Duration::from_secs(30), "nothing came");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        program.kill().unwrap();
+        program.wait().unwrap();
+    }
+
+    bench.restart();
+    let s = bench.wait(all_done);
+    let first = ZONE.to_unix(tomorrow());
+    let expected = [0, 1, 2].map(|n| first + n * DAY);
+    assert_eq!(
+        s.queue.iter().map(|q| q.publish).collect::<Vec<_>>(),
+        expected.map(Publish::At)
+    );
+    let numbers = [1.0, 2.0, 3.0];
+    assert_eq!(
+        bench.unpublished(),
+        std::array::from_fn::<_, 3, _>(|n| (numbers[n], schedule::iso(expected[n])))
+    );
+    assert!(bench.published().is_empty());
+    assert_eq!(bench.work_dirs(), 0);
+    // At most what was under way at the first kill is sent twice.
+    let sent = bench.world.lock().unwrap().put_count;
+    assert!((18..=22).contains(&sent), "{sent} pages sent");
+}
+
+#[test]
+fn the_computer_stays_awake_only_while_there_is_work() {
+    let mut bench = Bench::started();
+    let s = bench.drafts(&[1, 2]);
+    assert!(bench.told().is_empty());
+    bench.slow_uploads(40);
+    bench.send(Command::Start(ids(&s)));
+    bench.wait(uploading);
+    bench.wait_told(&[true]);
+    bench.send(Command::Pause);
+    bench.wait(|s| s.queue[0].state == QueuedState::Waiting);
+    bench.wait_told(&[true, false]);
+    bench.send(Command::Resume);
+    bench.wait(all_done);
+    // Once for the whole queue.
+    bench.wait_told(&[true, false, true, false]);
+
+    // A failed chapter ends it too, and so does closing the app.
+    let broken = bench.chapter("Judul Manga/Ch 3", 1);
+    bench.chapter("Judul Manga/Ch 4", 6);
+    std::fs::write(broken.join("1.png"), b"no image").unwrap();
+    bench.add(&[&bench.path("Judul Manga/Ch 3")]);
+    let s = bench.wait(ready(1));
+    bench.send(Command::Start(ids(&s)));
+    bench.wait(|s| matches!(state_of(s).last(), Some(QueuedState::Failed { .. })));
+    bench.wait_told(&[true, false, true, false, true, false]);
+    bench.add(&[&bench.path("Judul Manga/Ch 4")]);
+    let s = bench.wait(ready(1));
+    bench.send(Command::Start(ids(&s)));
+    bench.wait(|s| matches!(state_of(s).last(), Some(QueuedState::Uploading { .. })));
+    bench.wait_told(&[true, false, true, false, true, false, true]);
+    bench.engine = None;
+    assert_eq!(bench.told().last(), Some(&false));
+}
+
+/// Puts the database that 1.0.0 really made where this engine looks for it.
+fn bring_1_0_0(bench: &Bench) {
+    const SITE: &str = "http://127.0.0.1:36271/";
+    const FILES: &str = "/tmp/.tmpnpJ9vi";
+    let id = |site: &str, number: &str| {
+        use sha2::Digest;
+        let mut hash = sha2::Sha256::new();
+        for part in [site, "m1", "5", number] {
+            hash.update(part.len().to_le_bytes());
+            hash.update(part.as_bytes());
+        }
+        hex::encode(hash.finalize())
+    };
+    let made = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uploads-1.0.0.db");
+    let path = bench.data.path().join("uploads.db");
+    std::fs::copy(made, &path).unwrap();
+    // Only what depends on the computer it was made on is changed.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    let files = json!(bench.files.path()).to_string();
+    for (table, column) in [
+        ("engine_drafts", "data"),
+        ("engine_queue", "data"),
+        ("library_settings", "value"),
+    ] {
+        let query = format!("UPDATE {table} SET {column} = replace({column}, ?1, ?2)");
+        db.execute(&query, [FILES, files.trim_matches('"')])
+            .unwrap();
+    }
+    let site = format!("{}/", bench.base);
+    for number in ["2", "3"] {
+        let ids = [id(SITE, number), id(&site, number)];
+        let changed = db.execute("UPDATE uploads SET id = ?2 WHERE id = ?1", ids.clone());
+        assert_eq!(changed.unwrap(), 1);
+        db.execute("UPDATE pages SET upload_id = ?2 WHERE upload_id = ?1", ids)
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_queue_of_1_0_0_goes_on_after_the_update() {
+    let mut bench = Bench::new();
+    bring_1_0_0(&bench);
+    for n in [1, 2, 4, 5] {
+        bench.chapter(&format!("Judul Manga/Ch {n}"), 3);
+    }
+    // Only looked at, to see that it is the same folder as before.
+    let folder = bench.chapter("Judul Manga/Ch 3", 0);
+    let at = std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+    for (name, size) in [("1.png", 2639), ("2.png", 2239), ("3.png", 2479)] {
+        std::fs::write(folder.join(name), vec![0; size]).unwrap();
+        let file = std::fs::File::options()
+            .write(true)
+            .open(folder.join(name))
+            .unwrap();
+        file.set_modified(at).unwrap();
+    }
+    // 1.0.0 was closed after asking for chapter 3 and before the answer.
+    bench.set(|w| w.chapters = vec![(5, 1.0, Vec::new()), (5, 3.0, Vec::new())]);
+    bench.start();
+    let s = bench.wait(|s| {
+        ready(1)(s)
+            && state_of(s)
+                .iter()
+                .filter(|q| **q == &QueuedState::Done)
+                .count()
+                == 3
+    });
+    assert!(matches!(
+        state_of(&s)[1],
+        QueuedState::Failed {
+            can_retry: true,
+            ..
+        }
+    ));
+    assert!(s.queue.iter().all(|q| q.publish == Publish::Now && !q.late));
+    assert_eq!((s.drafts[0].plan, s.drafts[0].own_time), (Plan::Now, false));
+    assert_eq!(bench.published(), [1.0, 3.0, 4.0]);
+    assert_eq!(bench.world.lock().unwrap().finalize_count, 1);
+    assert!(bench.data.path().join("uploads.db.versi-0").exists());
+
+    // The rest works like any other, with what is new.
+    bench.send(Command::SetPlan(ids(&s), Plan::Draft));
+    bench.wait(planned(Plan::Draft));
+    bench.send(Command::Start(ids(&s)));
+    bench.send(Command::Retry(vec![s.queue[1].id]));
+    bench.wait(|s| s.queue.len() == 5 && all_done(s));
+    assert_eq!(bench.published(), [1.0, 3.0, 4.0, 2.0]);
+    assert_eq!(bench.unpublished(), [(5.0, "draft".into())]);
+}
+
+#[test]
+fn data_of_a_newer_version_is_explained_and_left_alone() {
+    let bench = Bench::new();
+    let path = bench.data.path().join("uploads.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE later (x); PRAGMA user_version = 99;")
+        .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    let started = bench.try_start().map(drop);
+    assert!(matches!(started, Err(Error::NewerData)), "{started:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn a_number_taken_by_an_unlisted_draft_says_so() {
+    let mut bench = Bench::started();
+    let s = bench.numbered(&["1"]);
+    bench.set(|w| w.unpublished.push((5, 1.0, Vec::new(), "draft".into())));
+    bench.send(Command::Start(ids(&s)));
+    let failed = |s: &Snapshot| {
+        let Some(chapter) = s.queue.first() else {
+            return false;
+        };
+        chapter.exists
+            && matches!(&chapter.state, QueuedState::Failed { message, can_retry: false, .. }
+                if message.contains("draf"))
+    };
+    bench.wait(failed);
+    bench.restart();
+    bench.wait(failed);
 }

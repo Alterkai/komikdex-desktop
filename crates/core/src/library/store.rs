@@ -4,10 +4,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::database;
 use crate::engine::{OptimizeFormat, OptimizeSettings, OptimizedChapter};
 use crate::error::Result;
 
@@ -66,21 +67,7 @@ pub(crate) struct Skip<'a> {
 
 impl LibraryStore {
     pub fn open(data_dir: &Path) -> Result<Self> {
-        let db = Connection::open(data_dir.join("uploads.db"))?;
-        db.busy_timeout(Duration::from_secs(10))?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS library_skip (
-                 entry TEXT PRIMARY KEY, manga_id TEXT NOT NULL, chapter_id TEXT NOT NULL,
-                 rules TEXT NOT NULL, version TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS library_replaced (
-                 entry TEXT PRIMARY KEY, chapter_id TEXT NOT NULL, manga TEXT NOT NULL,
-                 number TEXT NOT NULL, saved INTEGER NOT NULL, until INTEGER NOT NULL,
-                 at INTEGER NOT NULL
-             );",
-        )?;
-        Ok(Self(Mutex::new(db)))
+        Ok(Self(Mutex::new(database::open(data_dir)?)))
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {

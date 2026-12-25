@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use komikdex_core::PageFailure;
 use komikdex_core::engine::GroupRef;
+use komikdex_core::schedule::{Gap, Schedule, WallTime, Zone};
 
 use super::*;
 
@@ -23,6 +24,9 @@ fn draft(id: ChapterId, series: &str, number: &str) -> Draft {
         group: Some(1),
         pages: 20,
         bytes: 3 * 1024 * 1024 + 200 * 1024,
+        plan: Plan::Now,
+        publish: Some(Publish::Now),
+        own_time: false,
         problems: Vec::new(),
         warnings: Vec::new(),
     }
@@ -143,6 +147,9 @@ fn queued(id: ChapterId, state: QueuedState) -> Queued {
         group: "Tim A".into(),
         pages: 38,
         state,
+        publish: Publish::Now,
+        late: false,
+        exists: false,
     }
 }
 
@@ -161,7 +168,7 @@ fn failed(pages: usize) -> QueuedState {
 
 #[test]
 fn queue_states_are_said_in_words() {
-    let state = |s| queue_item(&queued(1, s), false, false);
+    let state = |s| queue_item(&queued(1, s), false, false, Clock::default());
     let processing = state(QueuedState::Processing {
         done: 19,
         total: 38,
@@ -182,9 +189,9 @@ fn queue_states_are_said_in_words() {
 
 #[test]
 fn failed_pages_are_listed_only_when_opened() {
-    let closed = queue_item(&queued(1, failed(2)), false, false);
+    let closed = queue_item(&queued(1, failed(2)), false, false, Clock::default());
     assert!(closed.has_pages && !closed.expanded && closed.pages.is_empty());
-    let open = queue_item(&queued(1, failed(2)), false, true);
+    let open = queue_item(&queued(1, failed(2)), false, true, Clock::default());
     assert_eq!(open.pages, "0.png: rusak\n1.png: rusak");
 }
 
@@ -215,19 +222,19 @@ fn overall_line() {
         queued(5, failed(0)),
     ];
     assert_eq!(
-        overall(&list, false, None),
+        overall(&list, false, None, 0),
         "Mengunggah 3 dari 4, 1 chapter gagal"
     );
     assert_eq!(
-        overall(&list[..4], false, Some(Duration::from_secs(240))),
+        overall(&list[..4], false, Some(Duration::from_secs(240)), 0),
         "Mengunggah 3 dari 4, sisa sekitar 4 menit"
     );
     assert_eq!(
-        overall(&list[..4], true, None),
+        overall(&list[..4], true, None, 0),
         "Dijeda, 2 chapter belum diunggah"
     );
-    assert_eq!(overall(&list[..2], false, None), "Semua sudah tayang");
-    assert_eq!(overall(&[], false, None), "");
+    assert_eq!(overall(&list[..2], false, None, 0), "Semua sudah tayang");
+    assert_eq!(overall(&[], false, None, 0), "");
 }
 
 #[test]
@@ -326,4 +333,108 @@ fn an_account_without_any_group_is_told_so() {
         "Akunmu belum tergabung di grup mana pun"
     );
     assert!(list.no_group);
+}
+
+const WIB: Zone = Zone(|_| 7 * 3600);
+
+/// Thursday 24 December 2026, 10.00 there.
+fn clock() -> Clock {
+    let now = WIB.to_unix(WallTime::new(2026, 12, 24, 10, 0).unwrap());
+    Clock { now, zone: WIB }
+}
+
+#[test]
+fn the_queue_says_what_became_of_a_chapter() {
+    let now = clock().now;
+    let show = |state: QueuedState, publish, late| {
+        let mut chapter = queued(1, state);
+        (chapter.publish, chapter.late) = (publish, late);
+        queue_item(&chapter, false, false, clock())
+    };
+    let tomorrow = Publish::At(now + 33 * 3600);
+    let cases = [
+        (Publish::Now, "Sudah tayang", false),
+        (Publish::Draft, "Tersimpan sebagai draf", true),
+        (tomorrow, "Terjadwal, Jumat 25 Des 19.00", true),
+        // Its time came while the window was open.
+        (Publish::At(now - 1), "Sudah tayang", false),
+    ];
+    for (publish, state, unpublished) in cases {
+        let item = show(QueuedState::Done, publish, false);
+        assert_eq!((item.state.as_str(), item.on_site), (state, unpublished));
+        assert_eq!(item.message, "");
+    }
+    let late = show(QueuedState::Done, Publish::Now, true);
+    assert_eq!(late.state, "Sudah tayang");
+    assert!(late.message.contains("langsung ditayangkan"));
+
+    let waiting = show(QueuedState::Waiting, tomorrow, false);
+    assert!(
+        waiting.sub.starts_with("Terbit Jumat 25 Des 19.00, "),
+        "{}",
+        waiting.sub
+    );
+    assert!(
+        show(QueuedState::Waiting, Publish::Draft, false)
+            .sub
+            .starts_with("Jadi draf, ")
+    );
+
+    let mut list = vec![queued(1, QueuedState::Done), queued(2, QueuedState::Done)];
+    assert_eq!(overall(&list, false, None, now), "Semua sudah tayang");
+    list[1].publish = Publish::Draft;
+    assert_eq!(overall(&list, false, None, now), "Semua sudah diunggah");
+}
+
+#[test]
+fn a_schedule_shows_on_the_header_and_on_every_chapter() {
+    let first = WallTime::new(2026, 12, 26, 19, 0).unwrap();
+    let plan = Plan::Schedule(Schedule {
+        first,
+        gap: Gap::Days(1),
+    });
+    let mut list = vec![draft(1, "A", "1"), draft(2, "A", "2"), draft(3, "B", "1")];
+    for d in &mut list[..2] {
+        d.plan = plan;
+        d.publish = Some(Publish::At(WIB.to_unix(first)));
+    }
+    list[1].own_time = true;
+    list[1].problems = vec![Problem::TimePassed];
+    let mut memory = Memory {
+        clock: clock(),
+        ..Default::default()
+    };
+    let rows = drafts(&snapshot(list), &mut memory).rows;
+    let texts: Vec<_> = rows
+        .iter()
+        .map(|r| (r.time.as_str(), r.scheduled))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("Terjadwal", true),
+            // Problems come first.
+            ("Sabtu 26 Des 19.00", true),
+            ("Sabtu 26 Des 19.00", true),
+            ("Sekarang", false),
+            ("Atur waktu", false),
+        ]
+    );
+    assert!(rows[1].own_time && rows[1].bad_time && !rows[1].can_tick);
+    assert_eq!(rows[1].problem, "Waktu terbitnya sudah lewat");
+    assert!(!rows[2].own_time && !rows[2].bad_time && rows[2].ticked);
+}
+
+#[test]
+fn a_chapter_the_website_has_already_links_to_it() {
+    let failed = QueuedState::Failed {
+        message: "Sudah ada.".into(),
+        pages: Vec::new(),
+        can_retry: false,
+    };
+    let mut chapter = queued(1, failed);
+    assert!(!queue_item(&chapter, false, false, clock()).on_site);
+    chapter.exists = true;
+    let item = queue_item(&chapter, false, false, clock());
+    assert!(item.on_site && !item.finished);
 }

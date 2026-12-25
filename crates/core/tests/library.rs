@@ -97,6 +97,8 @@ struct Bench {
     backup: tempfile::TempDir,
     token: MemoryStore,
     seen: Seen,
+    /// What the engine told the system about staying awake.
+    awake: Arc<Mutex<Vec<bool>>>,
     engine: Option<RealEngine>,
 }
 
@@ -149,6 +151,7 @@ impl Bench {
             backup: tempfile::tempdir().unwrap(),
             token,
             seen: Seen::default(),
+            awake: Arc::default(),
             engine: None,
         };
         bench.start();
@@ -165,6 +168,11 @@ impl Bench {
             token_store: Box::new(self.token.clone()),
             process: ProcessOptions::default(),
             open_browser: Arc::new(|_| {}),
+            keep_awake: Arc::new({
+                let told = self.awake.clone();
+                move |on| told.lock().unwrap().push(on)
+            }),
+            zone: Default::default(),
             update: None,
             delays: Delays {
                 api: Timing::fast(),

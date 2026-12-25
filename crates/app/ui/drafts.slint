@@ -8,7 +8,7 @@ component DraftHeader inherits Rectangle {
     in property <bool> first;
     in property <bool> wanted: State.focus-key == item.key;
     // One line while there is room for it.
-    property <bool> wide: root.width >= 560px;
+    property <bool> wide: root.width >= (State.has-groups ? 880px : 700px);
     callback focused;
 
     height: wide ? 46px : 80px;
@@ -31,7 +31,7 @@ component DraftHeader inherits Rectangle {
     name := HorizontalLayout {
         x: 12px;
         y: 8px;
-        width: root.wide ? min(self.preferred-width, root.width * 0.34) : root.width - 24px;
+        width: root.wide ? min(self.preferred-width, root.width * 0.42) : root.width - 24px;
         height: 34px;
         spacing: 8px;
         alignment: start;
@@ -49,6 +49,12 @@ component DraftHeader inherits Rectangle {
             horizontal-stretch: 0;
             min-width: self.preferred-width;
         }
+        if root.item.manga != "": Label {
+            text: root.item.manga;
+            color: Theme.text-secondary;
+            max-width: root.width * 0.4;
+            overflow: elide;
+        }
     }
     HorizontalLayout {
         x: root.wide ? name.x + name.width + 12px : 12px;
@@ -57,12 +63,6 @@ component DraftHeader inherits Rectangle {
         height: 34px;
         spacing: 8px;
         alignment: start;
-        if root.item.manga != "": Label {
-            text: root.item.manga;
-            color: Theme.text-secondary;
-            max-width: max(60px, root.width * 0.22);
-            overflow: elide;
-        }
         if root.item.manga-state == MangaState.searching: Muted { text: "Mencari judul…"; }
         manga := Button {
             height: 32px;
@@ -84,6 +84,19 @@ component DraftHeader inherits Rectangle {
             trailing-icon: @image-url("icons/chevron.svg");
             clicked => {
                 Actions.open-group-menu(root.item.key,
+                    self.absolute-position.x, self.absolute-position.y + self.height);
+            }
+            focused => { root.focused(); }
+        }
+        Button {
+            height: 32px;
+            y: 1px;
+            text: "Terbit: " + root.item.time;
+            label: "Kapan semua chapter " + root.item.series + " terbit: " + root.item.time;
+            text-color: root.item.scheduled ? Theme.blue-text : Theme.text;
+            trailing-icon: @image-url("icons/chevron.svg");
+            clicked => {
+                Actions.open-publish-menu(root.item.key,
                     self.absolute-position.x, self.absolute-position.y + self.height);
             }
             focused => { root.focused(); }
@@ -152,7 +165,19 @@ component DraftRow inherits Rectangle {
                 if f { root.focused(); }
             }
         }
-        Muted {
+        if root.item.scheduled: Button {
+            width: 182px;
+            height: 32px;
+            text: root.item.time;
+            label: "Waktu terbit, " + root.item.folder + ": " + root.item.time
+                + (root.item.own-time ? ", diatur sendiri" : "");
+            text-color: root.item.bad-time ? Theme.warning
+                : root.item.own-time ? Theme.blue-text : Theme.text;
+            clicked => { Actions.edit-time(root.item.key); }
+            focused => { root.focused(); }
+        }
+        // The time matters more where there is no room for both.
+        if !root.item.scheduled || root.width >= 700px: Muted {
             text: root.item.meta;
             width: 110px;
             horizontal-alignment: right;

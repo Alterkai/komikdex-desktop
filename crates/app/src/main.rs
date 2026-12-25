@@ -15,23 +15,28 @@ mod shots;
 mod startup;
 mod sync;
 mod view;
+mod when;
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use komikdex_core::Error;
 use komikdex_core::api::DEFAULT_API;
 use komikdex_core::engine::{Config, Engine, OnChange, RealEngine};
 use slint::ComponentHandle;
 
 /// THE place where the real engine is created. The error is shown to the person.
-fn create_engine(on_change: OnChange) -> Result<Arc<dyn Engine>, String> {
+fn create_engine(on_change: OnChange) -> Result<Arc<dyn Engine>, app::Failure> {
     let api = std::env::var("KDX_API").unwrap_or_else(|_| DEFAULT_API.to_string());
     let data_dir = startup::data_dir().ok_or("Folder data aplikasi tidak ditemukan.")?;
     let engine = Config::new(&api, data_dir)
         .and_then(|config| RealEngine::start(config, on_change))
         .map_err(|error| {
             startup::record_error(&error);
-            error.message()
+            app::Failure {
+                message: error.message(),
+                needs_newer: matches!(error, Error::NewerData),
+            }
         })?;
     Ok(Arc::new(engine))
 }

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use komikdex_core::engine::{Draft, GroupRef, Problem};
+use komikdex_core::schedule::{Gap, Plan, Publish, Schedule, WallTime, Zone};
 use slint::platform::{Key, WindowEvent};
 use slint::{Model, SharedString};
 
@@ -43,6 +44,9 @@ fn draft(id: ChapterId) -> Draft {
         group: Some(1),
         pages: 10,
         bytes: 1000,
+        plan: Plan::Now,
+        publish: Some(Publish::Now),
+        own_time: false,
         problems: Vec::new(),
         warnings: Vec::new(),
     }
@@ -247,6 +251,9 @@ fn closing_asks_first_only_while_something_uploads() {
             group: "Tim".into(),
             pages: 10,
             state: QueuedState::Waiting,
+            publish: Publish::Now,
+            late: false,
+            exists: false,
         }];
     };
     let mut snapshot = signed_in(Vec::new());
@@ -361,4 +368,130 @@ fn signing_in_by_keyboard_never_lands_on_cancel() {
     harness.key(Key::Return);
     assert_eq!(opened.get(), 1);
     assert_eq!(harness.take(), []);
+}
+
+/// UTC+7, and the time that is now there.
+const ZONE: Zone = Zone(|_| 7 * 3600);
+
+impl Harness {
+    fn header(&self) -> SharedString {
+        let rows = self.controller.window().global::<State>().get_drafts();
+        rows.row_data(0).unwrap().key
+    }
+
+    /// Opens the menu of the first series and chooses with the keyboard.
+    fn choose_plan(&self, downs: usize) {
+        self.controller.local.borrow_mut().memory.clock.zone = ZONE;
+        self.controller.open_publish_menu(&self.header(), 0.0, 0.0);
+        self.draw();
+        for _ in 0..downs {
+            self.key(Key::DownArrow);
+        }
+        self.key(Key::Return);
+    }
+
+    fn type_in(&self, text: &str) {
+        for letter in text.chars() {
+            self.press(letter);
+        }
+    }
+}
+
+#[test]
+fn a_draft_is_chosen_from_the_menu() {
+    let harness = Harness::new(signed_in(vec![draft(1), draft(2)]));
+    harness.choose_plan(1);
+    assert_eq!(harness.take(), [Command::SetPlan(vec![1, 2], Plan::Draft)]);
+}
+
+#[test]
+fn a_schedule_is_filled_in_with_the_keyboard() {
+    let harness = Harness::new(signed_in(vec![draft(1), draft(2)]));
+    harness.choose_plan(2);
+    assert!(harness.take().is_empty());
+    // The date is selected, so typing replaces it. This one cannot be kept.
+    harness.type_in("31/2");
+    harness.key(Key::Return);
+    assert!(harness.take().is_empty());
+    let state = harness.controller.window().global::<State>();
+    assert!(state.get_when_warning() && !state.get_when_ready());
+
+    // A step from there starts at today again, and shows in the field being used.
+    harness.key(Key::UpArrow);
+    let today = ZONE.to_wall(schedule::now());
+    assert_eq!(state.get_when_date(), crate::when::date_text(today));
+    harness.key(Key::UpArrow);
+    harness.key(Key::UpArrow);
+    harness.key(Key::Return);
+    let first = WallTime {
+        hour: 19,
+        minute: 0,
+        ..today.plus_days(2)
+    };
+    let gap = Gap::Days(1);
+    let plan = Plan::Schedule(Schedule { first, gap });
+    assert_eq!(harness.take(), [Command::SetPlan(vec![1, 2], plan)]);
+    // The dialog is gone.
+    harness.key(Key::Return);
+    assert!(harness.take().is_empty());
+}
+
+#[test]
+fn one_chapter_gets_its_own_time_and_gives_it_up_again() {
+    let first = ZONE.to_wall(schedule::now()).plus_days(3);
+    let gap = Gap::Days(1);
+    let mut chapter = draft(7);
+    chapter.plan = Plan::Schedule(Schedule { first, gap });
+    chapter.publish = Some(Publish::At(ZONE.to_unix(first)));
+    chapter.own_time = true;
+    let harness = Harness::new(signed_in(vec![chapter]));
+    harness.controller.local.borrow_mut().memory.clock.zone = ZONE;
+    let open = || {
+        harness.controller.edit_time("c7");
+        harness.draw();
+    };
+    open();
+    let state = harness.controller.window().global::<State>();
+    assert!(state.get_when_single() && state.get_when_own());
+    harness.key(Key::DownArrow);
+    harness.key(Key::Return);
+    let earlier = ZONE.to_unix(first.plus_days(-1));
+    assert_eq!(harness.take(), [Command::SetTime(7, Some(earlier))]);
+
+    open();
+    harness.controller.follow_plan();
+    assert_eq!(harness.take(), [Command::SetTime(7, None)]);
+}
+
+#[test]
+fn a_chapter_added_while_choosing_takes_part() {
+    let harness = Harness::new(signed_in(vec![draft(1)]));
+    harness.choose_plan(2);
+    harness.apply(signed_in(vec![draft(1), draft(2)]));
+    harness.key(Key::Return);
+    let commands = harness.take();
+    assert!(
+        matches!(&commands[..], [Command::SetPlan(ids, Plan::Schedule(_))] if *ids == [1, 2]),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn data_of_a_newer_version_leads_to_the_download() {
+    headless::install().unwrap();
+    let controller = Controller::new(|_| {
+        Err(Failure {
+            message: "Lebih baru.".into(),
+            needs_newer: true,
+        })
+    })
+    .unwrap();
+    let state = controller.window().global::<State>();
+    assert!(state.get_needs_newer());
+    controller
+        .window()
+        .global::<Actions>()
+        .invoke_open_download();
+    let browsed = controller.local.borrow().browsed.clone();
+    assert!(browsed[0].ends_with("/releases/latest"), "{browsed:?}");
 }

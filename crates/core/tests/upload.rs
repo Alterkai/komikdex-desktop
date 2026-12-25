@@ -8,7 +8,8 @@ use std::time::Duration;
 use common::{Finalize, Shared};
 use komikdex_core::api::{Api, Timing};
 use komikdex_core::process::ProcessOptions;
-use komikdex_core::upload::{UploadRequest, Uploader};
+use komikdex_core::schedule::{self, Publish};
+use komikdex_core::upload::{UploadRequest, Uploaded, Uploader};
 use komikdex_core::{CancellationToken, Error, Event, Events, Result, Secret, no_events};
 
 struct Bench {
@@ -16,6 +17,7 @@ struct Bench {
     api: Api,
     folder: tempfile::TempDir,
     data: tempfile::TempDir,
+    publish: Publish,
 }
 
 /// Page `i` is `300 + i` pixels wide, so the server can tell the order.
@@ -39,10 +41,11 @@ impl Bench {
             api,
             folder,
             data: tempfile::tempdir().unwrap(),
+            publish: Publish::Now,
         }
     }
 
-    async fn upload_with(&self, cancel: CancellationToken, events: Events) -> Result<()> {
+    async fn upload_with(&self, cancel: CancellationToken, events: Events) -> Result<Uploaded> {
         let uploader = Uploader {
             api: &self.api,
             data_dir: self.data.path().to_path_buf(),
@@ -57,11 +60,12 @@ impl Bench {
                 group_id: 5,
                 number: 12.0,
                 title: Some("  Judul  ".into()),
+                publish: self.publish,
             })
             .await
     }
 
-    async fn upload(&self) -> Result<()> {
+    async fn upload(&self) -> Result<Uploaded> {
         self.upload_with(CancellationToken::new(), no_events())
             .await
     }
@@ -514,4 +518,163 @@ async fn a_refusal_while_looking_for_a_lost_finalize_is_not_hidden() {
     bench.upload().await.unwrap();
     bench.assert_published(3);
     assert_eq!(bench.finalizes(), 1);
+}
+
+const HOUR: i64 = 3600;
+
+impl Bench {
+    /// The only chapter, which is not published yet: "draft" or its time.
+    fn waiting(&self) -> String {
+        let world = self.world.lock().unwrap();
+        assert!(world.chapters.is_empty(), "{:?}", world.chapters);
+        assert_eq!(world.unpublished.len(), 1, "exactly one chapter");
+        world.unpublished[0].3.clone()
+    }
+
+    fn asked(&self) -> Vec<Option<String>> {
+        self.world.lock().unwrap().finalize_publish.clone()
+    }
+
+    fn set_publish(&mut self, publish: Publish) -> Uploaded {
+        self.publish = publish;
+        Uploaded {
+            publish,
+            late: false,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_draft_and_a_schedule_are_asked_for() {
+    let mut bench = Bench::new(2).await;
+    let expected = bench.set_publish(Publish::Draft);
+    assert_eq!(bench.upload().await.unwrap(), expected);
+    assert_eq!(bench.waiting(), "draft");
+
+    let mut bench = Bench::new(2).await;
+    let at = schedule::now() + HOUR;
+    let expected = bench.set_publish(Publish::At(at));
+    assert_eq!(bench.upload().await.unwrap(), expected);
+    assert_eq!(bench.waiting(), schedule::iso(at));
+    assert_eq!(bench.finalizes(), 1);
+
+    let bench = Bench::new(2).await;
+    let uploaded = bench.upload().await.unwrap();
+    assert_eq!((uploaded.publish, uploaded.late), (Publish::Now, false));
+    assert_eq!(bench.asked(), [None]);
+}
+
+#[tokio::test]
+async fn a_time_that_has_come_publishes_at_once_and_says_so() {
+    for ahead in [-HOUR, 0, 4 * 60, 5 * 60 + 10] {
+        let mut bench = Bench::new(2).await;
+        bench.set_publish(Publish::At(schedule::now() + ahead));
+        let uploaded = bench.upload().await.unwrap();
+        assert_eq!((uploaded.publish, uploaded.late), (Publish::Now, true));
+        bench.assert_published(2);
+        assert_eq!(bench.asked(), [None]);
+    }
+}
+
+#[tokio::test]
+async fn a_lost_answer_never_makes_a_second_unpublished_chapter() {
+    for publish in [Publish::Draft, Publish::At(schedule::now() + HOUR)] {
+        for lost in [Finalize::PublishThenFail, Finalize::QueueThenFail] {
+            let mut bench = Bench::new(3).await;
+            let expected = bench.set_publish(publish);
+            bench.plan([lost]);
+            assert_eq!(bench.upload().await.unwrap(), expected);
+            bench.waiting();
+            assert_eq!(bench.puts(), 3);
+            assert!(bench.work_dirs().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_lost_answer_is_remembered_after_closing_even_past_the_time() {
+    let mut bench = Bench::new(3).await;
+    let at = schedule::now() + HOUR;
+    bench.set_publish(Publish::At(at));
+    bench.plan([Finalize::PublishThenFail, Finalize::Fail]);
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::FinalizeUnknown(_)), "{error:?}");
+    // By the next start the time has come; asking for "now" must not hide what
+    // the first request asked for.
+    bench.publish = Publish::At(schedule::now() - 10);
+    let uploaded = bench.upload().await.unwrap();
+    assert_eq!(
+        uploaded,
+        Uploaded {
+            publish: Publish::At(at),
+            late: false
+        }
+    );
+    assert_eq!(bench.waiting(), schedule::iso(at));
+}
+
+#[tokio::test]
+async fn a_scheduled_chapter_the_website_published_meanwhile_is_ours() {
+    let mut bench = Bench::new(3).await;
+    bench.set_publish(Publish::At(schedule::now() + HOUR));
+    bench.plan([Finalize::PublishThenFail, Finalize::Fail]);
+    bench.upload().await.unwrap_err();
+    {
+        let mut world = bench.world.lock().unwrap();
+        let (group, number, keys, _) = world.unpublished.remove(0);
+        world.chapters.push((group, number, keys));
+    }
+    bench.upload().await.unwrap();
+    bench.assert_published(3);
+    assert_eq!(bench.finalizes(), 2);
+}
+
+#[tokio::test]
+async fn a_forgotten_job_of_a_draft_is_settled_by_asking_again() {
+    let mut bench = Bench::new(3).await;
+    let expected = bench.set_publish(Publish::Draft);
+    bench.world.lock().unwrap().job_stays_pending = true;
+    bench.upload_until(|e| *e == Event::Waiting).await;
+    bench.world.lock().unwrap().job_stays_pending = false;
+    bench.world.lock().unwrap().forget_jobs();
+    assert_eq!(bench.upload().await.unwrap(), expected);
+    assert_eq!(bench.waiting(), "draft");
+    assert_eq!((bench.puts(), bench.finalizes()), (3, 2));
+}
+
+#[tokio::test]
+async fn an_unpublished_chapter_of_someone_else_is_a_duplicate() {
+    let mut bench = Bench::new(2).await;
+    bench.set_publish(Publish::Draft);
+    bench
+        .world
+        .lock()
+        .unwrap()
+        .unpublished
+        .push((5, 12.0, Vec::new(), "draft".into()));
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::DuplicateChapter(_)), "{error:?}");
+    assert!(bench.work_dirs().is_empty());
+}
+
+#[tokio::test]
+async fn changed_rules_keep_the_schedule() {
+    let mut bench = Bench::new(2).await;
+    let at = schedule::now() + HOUR;
+    let expected = bench.set_publish(Publish::At(at));
+    bench.plan([Finalize::ChangeRules]);
+    assert_eq!(bench.upload().await.unwrap(), expected);
+    assert_eq!(bench.waiting(), schedule::iso(at));
+}
+
+#[tokio::test]
+async fn rejected_pages_of_a_draft_are_reported_without_asking_again() {
+    let mut bench = Bench::new(3).await;
+    bench.set_publish(Publish::Draft);
+    bench.plan([Finalize::Reject(vec![1])]);
+    let error = bench.upload().await.unwrap_err();
+    assert!(matches!(error, Error::JobFailed { .. }), "{error:?}");
+    assert_eq!(bench.finalizes(), 1);
+    bench.upload().await.unwrap();
+    assert_eq!(bench.waiting(), "draft");
 }

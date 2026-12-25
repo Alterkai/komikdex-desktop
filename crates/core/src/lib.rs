@@ -2,6 +2,8 @@
 
 pub mod api;
 pub mod auth;
+mod awake;
+mod database;
 pub mod engine;
 mod error;
 mod events;
@@ -9,6 +11,7 @@ mod library;
 pub mod pages;
 pub mod process;
 pub mod rules;
+pub mod schedule;
 mod secret;
 #[cfg(test)]
 mod test_images;

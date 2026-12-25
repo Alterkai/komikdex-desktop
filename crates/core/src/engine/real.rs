@@ -12,12 +12,16 @@ use url::Url;
 
 use crate::api::{Api, Timing};
 use crate::auth::{self, TokenStore};
+use crate::awake;
 use crate::engine::actor::{Actor, Msg};
 use crate::engine::publish::Publisher;
 use crate::engine::{Command, Engine, OnChange, Snapshot};
 use crate::error::{Error, Result};
 use crate::process::ProcessOptions;
+use crate::schedule::Zone;
 use crate::update::{self, UpdateConfig};
+
+pub use crate::awake::KeepAwake;
 
 pub type OpenBrowser = Arc<dyn Fn(&Url) + Send + Sync>;
 
@@ -53,6 +57,10 @@ pub struct Config {
     pub token_store: Box<dyn TokenStore>,
     pub process: ProcessOptions,
     pub open_browser: OpenBrowser,
+    /// Told when the computer must not go to sleep by itself.
+    pub keep_awake: KeepAwake,
+    /// Of the times in a schedule.
+    pub zone: Zone,
     pub delays: Delays,
     /// `None` never looks for a new version.
     pub update: Option<UpdateConfig>,
@@ -68,6 +76,8 @@ impl Config {
             data_dir,
             process: ProcessOptions::default(),
             open_browser: Arc::new(auth::open_browser),
+            keep_awake: Arc::new(awake::keep_awake),
+            zone: Zone::default(),
             delays: Delays::default(),
             update: Some(UpdateConfig::default()),
         })

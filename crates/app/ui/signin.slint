@@ -30,6 +30,16 @@ export component SignInScreen inherits Rectangle {
                     : "Aplikasinya belum bisa dijalankan. Unduh ulang KomikDex Desktop, lalu buka lagi.";
             }
 
+            if State.screen == Screen.broken && State.needs-newer: HorizontalLayout {
+                alignment: center;
+                Button {
+                    text: "Buka halaman unduhan";
+                    kind: ButtonKind.primary;
+                    clicked => { Actions.open-download(); }
+                    init => { self.take-focus(); }
+                }
+            }
+
             if State.screen == Screen.signed-out: Centered {
                 text: "Unggah chapter manga ke KomikDex langsung dari komputer kamu.";
             }

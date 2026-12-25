@@ -6,8 +6,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::schedule::{Plan, Publish};
+
 pub(crate) use queue::is_offline;
-pub use real::{Config, Delays, OpenBrowser, RealEngine};
+pub use real::{Config, Delays, KeepAwake, OpenBrowser, RealEngine};
 
 /// Identifies one chapter from the moment its folder is added until it is removed.
 pub type ChapterId = u64;
@@ -27,6 +29,11 @@ pub enum Command {
     SetNumber(ChapterId, String),
     SetTitle(ChapterId, String),
     SetGroup(Vec<ChapterId>, i64),
+    /// When these chapters appear on the website; forgets their own times.
+    SetPlan(Vec<ChapterId>, Plan),
+    /// Its own time (Unix seconds) instead of the one its plan gives; `None` follows
+    /// the plan again.
+    SetTime(ChapterId, Option<i64>),
     /// Moves drafts without problems into the queue; the others stay.
     Start(Vec<ChapterId>),
     /// Drops a draft, a waiting, failed or finished chapter. A running one is cancelled first.
@@ -180,6 +187,13 @@ pub struct Draft {
     pub group: Option<i64>,
     pub pages: usize,
     pub bytes: u64,
+    /// The same for the whole series.
+    pub plan: Plan,
+    /// What the plan means for this chapter; `None` when it gives no time, as
+    /// without a usable number.
+    pub publish: Option<Publish>,
+    /// The time was chosen for this chapter alone.
+    pub own_time: bool,
     /// Must be fixed before the chapter can start.
     pub problems: Vec<Problem>,
     /// Worth a look, such as skipped files.
@@ -207,6 +221,10 @@ pub enum Problem {
     AlreadyExists,
     /// Another draft or queued chapter has the same manga, number and group.
     Repeated,
+    /// Its time to appear has passed.
+    TimePassed,
+    /// Further ahead than the website allows.
+    TimeTooFar,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -219,6 +237,12 @@ pub struct Queued {
     pub group: String,
     pub pages: usize,
     pub state: QueuedState,
+    /// As asked for; once done, what became of it.
+    pub publish: Publish,
+    /// Published at once because its time had come before it was sent.
+    pub late: bool,
+    /// Failed because the website has it already, maybe as a draft that is not listed.
+    pub exists: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -438,4 +462,5 @@ mod publish;
 mod queue;
 mod real;
 mod scan;
+mod timing;
 mod updates;

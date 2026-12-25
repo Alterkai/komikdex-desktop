@@ -71,6 +71,9 @@ pub enum Error {
     TokenStore(#[source] Source),
     #[error("file error")]
     Io(#[from] std::io::Error),
+    /// The database was changed by a newer version of the app.
+    #[error("local data belongs to a newer version")]
+    NewerData,
     #[error("local database error")]
     Database(#[from] rusqlite::Error),
 }
@@ -133,7 +136,7 @@ impl Error {
             }
             Self::DuplicateChapter(number) => {
                 return format!(
-                    "Chapter {number} dari grup ini sudah ada. Cek lagi nomor chapternya."
+                    "Chapter {number} dari grup ini sudah ada, mungkin masih berupa draf atau terjadwal. Cek lagi nomor chapternya."
                 );
             }
             Self::BadNumber => "Nomor chapter tidak valid. Isi angka, contohnya 12 atau 12.5.",
@@ -167,6 +170,14 @@ impl Error {
             }
             Self::Io(_) => {
                 "Gagal membaca atau menulis file. Cek ruang disk dan izin foldernya, lalu coba lagi."
+            }
+            Self::NewerData => {
+                "Data di komputer ini dibuat oleh KomikDex versi yang lebih baru, jadi tidak dibuka supaya tidak rusak. Pasang versi terbaru, lalu buka lagi. Datamu tetap aman."
+            }
+            Self::Database(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
+            {
+                "Disk penuh. Kosongkan ruang di drive itu, lalu coba lagi."
             }
             Self::Database(_) => {
                 "Data unggahan di komputer ini bermasalah. Tutup aplikasi lain, lalu coba lagi."

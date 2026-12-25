@@ -22,6 +22,12 @@ export struct DraftItem {
     // Header rows: the series' group, and whether a chapter still lacks one.
     group: string,
     group-unset: bool,
+    // Header rows: what happens after uploading. Chapters with a schedule: their time.
+    time: string,
+    scheduled: bool,
+    // The time was chosen for this chapter alone, or cannot be kept.
+    own-time: bool,
+    bad-time: bool,
 }
 
 export enum Tone { neutral, active, good, bad }
@@ -40,6 +46,9 @@ export struct QueueItem {
     pages: string,
     can-retry: bool,
     finished: bool,
+    // Something to look after on the website: a draft, a schedule, or a chapter
+    // that is there already.
+    on-site: bool,
 }
 
 export struct SearchItem {
@@ -97,6 +106,8 @@ export global State {
     in property <Screen> screen: Screen.loading;
     in property <string> account-name;
     in property <string> reason;
+    // A newer version can open what this one cannot.
+    in property <bool> needs-newer;
     in property <string> code;
     in property <string> url;
     in property <string> notice;
@@ -149,6 +160,23 @@ export global State {
     in property <string> search-status;
     in property <bool> search-failed;
     in property <string> search-caption;
+
+    // The dialog for a schedule, or for the time of one chapter.
+    in property <string> when-title;
+    in property <string> when-subject;
+    in property <bool> when-single;
+    in property <bool> when-own;
+    in-out property <string> when-date;
+    in-out property <string> when-time;
+    in-out property <int> when-gap;
+    in-out property <string> when-every;
+    // Changes when the date was set by a button, so that its field shows it.
+    in property <int> when-steps;
+    in property <string> when-first;
+    in property <string> when-zone;
+    in property <string> when-note;
+    in property <bool> when-warning;
+    in property <bool> when-ready;
 
     // 0 uploads, 1 backup, 2 optimising.
     in-out property <int> page: 0;
@@ -248,6 +276,15 @@ export global Actions {
     callback search-edited(text: string);
     callback choose-manga(index: int);
 
+    // The time of one chapter.
+    callback edit-time(key: string);
+    callback when-edited();
+    callback when-step(days: int);
+    callback save-when();
+    callback follow-plan();
+    callback open-uploads();
+    callback open-download();
+
     callback pause-resume();
     callback clear-finished();
     callback retry(key: string);
@@ -256,6 +293,7 @@ export global Actions {
 
     // Menus open next to the control that asked: the window shows them.
     callback open-group-menu(key: string, x: length, y: length);
+    callback open-publish-menu(key: string, x: length, y: length);
     callback open-account-menu(x: length, y: length);
     callback menu-chosen(index: int);
 

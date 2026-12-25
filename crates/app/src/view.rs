@@ -10,7 +10,10 @@ use komikdex_core::engine::{
     Search, Snapshot, Update, UpdateState,
 };
 
+use komikdex_core::schedule::{Plan, Publish};
+
 use crate::eta;
+use crate::when::{self, Clock};
 use crate::{DraftItem, MangaState, QueueItem, Tone};
 
 /// What the window knows and the engine does not.
@@ -23,6 +26,7 @@ pub struct Memory {
     pub order: Vec<ChapterId>,
     /// A draft field has the keyboard, so rows must not move under it.
     pub editing: bool,
+    pub clock: Clock,
 }
 
 #[derive(Default)]
@@ -82,6 +86,8 @@ fn problem_words(draft: &Draft, groupless: bool) -> String {
             Problem::Unreadable => "Folder tidak bisa dibaca",
             Problem::AlreadyExists => "Chapter ini sudah ada di situs",
             Problem::Repeated => "Nomor ini dobel dengan chapter lain",
+            Problem::TimePassed => "Waktu terbitnya sudah lewat",
+            Problem::TimeTooFar => "Waktu terbitnya lebih dari 90 hari lagi",
         })
         .collect();
     words.join(". ")
@@ -99,7 +105,7 @@ fn can_start(draft: &Draft) -> bool {
     draft.problems.is_empty() && matches!(draft.manga, MangaMatch::Found(_))
 }
 
-fn number_value(number: &str) -> f64 {
+pub(crate) fn number_value(number: &str) -> f64 {
     number.trim().replace(',', ".").parse().unwrap_or(f64::MAX)
 }
 
@@ -202,6 +208,13 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
             count: format!("{} chapter", members.len()).into(),
             manga: title.into(),
             manga_state: state,
+            time: match members[0].plan {
+                Plan::Now => "Sekarang",
+                Plan::Draft => "Draf",
+                Plan::Schedule(_) => "Terjadwal",
+            }
+            .into(),
+            scheduled: members[0].plan != Plan::Now,
             ..Default::default()
         });
         result
@@ -245,6 +258,17 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                     )
                 }),
                 warning: draft.warnings.join(". ").into(),
+                time: match draft.publish {
+                    Some(Publish::At(at)) => when::words(at, memory.clock.zone),
+                    _ => "Atur waktu".into(),
+                }
+                .into(),
+                scheduled: matches!(draft.plan, Plan::Schedule(_)),
+                own_time: draft.own_time,
+                bad_time: draft
+                    .problems
+                    .iter()
+                    .any(|p| matches!(p, Problem::TimePassed | Problem::TimeTooFar)),
                 ..Default::default()
             });
         }
@@ -277,8 +301,15 @@ fn fraction(done: usize, total: usize) -> f32 {
     }
 }
 
-pub fn queue_item(chapter: &Queued, paused: bool, expanded: bool) -> QueueItem {
+pub fn queue_item(chapter: &Queued, paused: bool, expanded: bool, clock: Clock) -> QueueItem {
     let mut sub = Vec::new();
+    // First, as a narrow row cuts off the end.
+    match chapter.publish {
+        _ if chapter.state == QueuedState::Done => {}
+        Publish::Now => {}
+        Publish::Draft => sub.push("Jadi draf".to_string()),
+        Publish::At(at) => sub.push(format!("Terbit {}", when::words(at, clock.zone))),
+    }
     if !chapter.title.trim().is_empty() {
         sub.push(chapter.title.trim().to_string());
     }
@@ -309,7 +340,18 @@ pub fn queue_item(chapter: &Queued, paused: bool, expanded: bool) -> QueueItem {
         QueuedState::Finishing => ("Menunggu situs".into(), Tone::Active, Some(1.0)),
         QueuedState::Done => {
             item.finished = true;
-            ("Sudah tayang".to_string(), Tone::Good, None)
+            item.on_site = unpublished(chapter, clock.now);
+            if chapter.late {
+                item.message = "Jadwalnya sudah lewat atau kurang dari 5 menit lagi waktu chapter ini selesai dikirim, jadi langsung ditayangkan.".into();
+            }
+            let state = match chapter.publish {
+                Publish::Draft => "Tersimpan sebagai draf".into(),
+                Publish::At(at) if item.on_site => {
+                    format!("Terjadwal, {}", when::words(at, clock.zone))
+                }
+                _ => "Sudah tayang".to_string(),
+            };
+            (state, Tone::Good, None)
         }
         QueuedState::Failed {
             message,
@@ -317,6 +359,7 @@ pub fn queue_item(chapter: &Queued, paused: bool, expanded: bool) -> QueueItem {
             can_retry,
         } => {
             item.message = message.as_str().into();
+            item.on_site = chapter.exists;
             item.can_retry = *can_retry;
             item.has_pages = !pages.is_empty();
             item.expanded = expanded && item.has_pages;
@@ -337,6 +380,16 @@ pub fn queue_item(chapter: &Queued, paused: bool, expanded: bool) -> QueueItem {
     item
 }
 
+/// On the website, but nobody sees it yet.
+fn unpublished(chapter: &Queued, now: i64) -> bool {
+    chapter.state == QueuedState::Done
+        && match chapter.publish {
+            Publish::Now => false,
+            Publish::Draft => true,
+            Publish::At(at) => at > now,
+        }
+}
+
 /// Unfinished chapters in upload order, then the finished ones.
 pub fn queue(snapshot: &Snapshot, memory: &Memory) -> Vec<QueueItem> {
     let (done, unfinished): (Vec<&Queued>, Vec<&Queued>) = snapshot
@@ -351,6 +404,7 @@ pub fn queue(snapshot: &Snapshot, memory: &Memory) -> Vec<QueueItem> {
                 chapter,
                 snapshot.paused,
                 memory.expanded.contains(&chapter.id),
+                memory.clock,
             );
             if snapshot.outdated.is_some() && chapter.state == QueuedState::Waiting {
                 item.state = "Menunggu pembaruan".into();
@@ -380,7 +434,7 @@ pub fn work(queue: &[Queued]) -> (u64, u64) {
 }
 
 /// The one line above the queue.
-pub fn overall(queue: &[Queued], paused: bool, remaining: Option<Duration>) -> String {
+pub fn overall(queue: &[Queued], paused: bool, remaining: Option<Duration>, now: i64) -> String {
     let failed = queue
         .iter()
         .filter(|c| matches!(c.state, QueuedState::Failed { .. }))
@@ -393,7 +447,12 @@ pub fn overall(queue: &[Queued], paused: bool, remaining: Option<Duration>) -> S
     let mut parts = Vec::new();
     if unfinished == 0 {
         if failed == 0 && done > 0 {
-            parts.push("Semua sudah tayang".to_string());
+            let hidden = queue.iter().any(|c| unpublished(c, now));
+            let words = match hidden {
+                true => "Semua sudah diunggah",
+                false => "Semua sudah tayang",
+            };
+            parts.push(words.to_string());
         }
     } else if paused {
         parts.push(format!("Dijeda, {unfinished} chapter belum diunggah"));

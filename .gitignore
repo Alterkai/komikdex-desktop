@@ -2,3 +2,4 @@
 *.db
 *.db-shm
 *.db-wal
+!/crates/core/tests/data/*.db

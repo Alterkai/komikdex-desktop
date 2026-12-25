@@ -13,6 +13,9 @@ use super::{ATTEMPTS, Api, Envelope, ErrorBody, is_safe_url, is_transient, netwo
 use crate::error::{Error, Result};
 use crate::secret::Secret;
 
+/// Far above any page.
+const MAX_PAGE_BYTES: u64 = 200 * 1024 * 1024;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryData {
@@ -212,8 +215,11 @@ impl Api {
         let mut file = tokio::fs::File::create(to).await?;
         let mut size = 0;
         while let Some(chunk) = response.chunk().await.map_err(network)? {
-            file.write_all(&chunk).await?;
             size += chunk.len() as u64;
+            if size > MAX_PAGE_BYTES {
+                return Err(Error::BadResponse("page too large".into()));
+            }
+            file.write_all(&chunk).await?;
         }
         if expected.is_some_and(|expected| expected != size) {
             return Err(Error::Network("download cut short".into()));

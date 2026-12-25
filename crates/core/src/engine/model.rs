@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::engine::names::normalise;
 use crate::engine::{ChapterId, Draft, MangaMatch, MangaRef, Problem, Queued, QueuedState};
 use crate::error::PageFailure;
-use crate::upload::UploadRequest;
+use crate::schedule::{Plan, Publish};
+use crate::upload::{UploadRequest, Uploaded};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Manga {
@@ -54,6 +55,12 @@ pub(super) struct DraftItem {
     pub no_pages: bool,
     pub unreadable: bool,
     pub warnings: Vec<String>,
+    // Not in 1.0.0.
+    #[serde(default)]
+    pub plan: Plan,
+    /// Unix seconds, when chosen for this chapter alone.
+    #[serde(default)]
+    pub own_time: Option<i64>,
 }
 
 impl DraftItem {
@@ -70,7 +77,7 @@ impl DraftItem {
         })
     }
 
-    pub fn view(&self, problems: Vec<Problem>) -> Draft {
+    pub fn view(&self, problems: Vec<Problem>, publish: Option<Publish>) -> Draft {
         Draft {
             id: self.id,
             folder: self.folder.clone(),
@@ -85,6 +92,9 @@ impl DraftItem {
             group: self.group,
             pages: self.pages,
             bytes: self.bytes,
+            plan: self.plan,
+            publish,
+            own_time: self.own_time.is_some(),
             problems,
             warnings: self.warnings.clone(),
         }
@@ -141,6 +151,16 @@ pub(super) struct QueueItem {
     pub group: String,
     pub pages: usize,
     pub state: ItemState,
+    // Not in 1.0.0, which only published at once.
+    /// As asked for.
+    #[serde(default)]
+    pub publish: Publish,
+    /// Once done, what became of it.
+    #[serde(default)]
+    pub outcome: Option<Uploaded>,
+    /// It failed because the website has this chapter already.
+    #[serde(default)]
+    pub exists: bool,
 }
 
 impl QueueItem {
@@ -159,6 +179,7 @@ impl QueueItem {
             group_id: self.group_id,
             number: self.value,
             title: Some(self.title.clone()).filter(|t| !t.trim().is_empty()),
+            publish: self.publish,
         }
     }
 
@@ -180,6 +201,9 @@ impl QueueItem {
             title: self.title.clone(),
             group: self.group.clone(),
             pages: self.pages,
+            publish: self.outcome.map_or(self.publish, |o| o.publish),
+            late: self.outcome.is_some_and(|o| o.late),
+            exists: self.exists,
             state: match &self.state {
                 ItemState::Waiting => QueuedState::Waiting,
                 &ItemState::Processing(done, total) => QueuedState::Processing { done, total },

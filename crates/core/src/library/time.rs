@@ -1,5 +1,7 @@
 //! The one timestamp format the server sends, to Unix seconds.
 
+use crate::schedule::days_since_epoch;
+
 /// `2027-01-21T10:20:30.000Z`, or with a `+07:00` offset.
 pub(crate) fn unix_seconds(text: &str) -> Option<u64> {
     let number = |range: std::ops::Range<usize>| -> Option<i64> {
@@ -27,12 +29,7 @@ pub(crate) fn unix_seconds(text: &str) -> Option<u64> {
         }
         Some(_) => return None,
     };
-    // Days since 1970-01-01, after Howard Hinnant's `days_from_civil`.
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let of_era = year - era * 400;
-    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    let days = days_since_epoch(year as i32, month as u8, day as u8);
     u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second - offset).ok()
 }
 

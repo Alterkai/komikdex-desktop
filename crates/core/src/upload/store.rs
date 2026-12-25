@@ -2,12 +2,13 @@
 
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::database;
 use crate::error::Result;
 use crate::process::OutputPage;
+use crate::schedule::Publish;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum State {
@@ -42,10 +43,19 @@ impl State {
 pub(super) struct Record {
     pub state: State,
     pub job_id: Option<String>,
+    /// What the finalize that may have reached the server asked for.
+    pub publish: Publish,
     pub fingerprint: String,
     pub rules_version: String,
     /// Directory name under the work root.
     pub work: String,
+}
+
+impl Record {
+    /// A finalize request went out that may have made the chapter.
+    pub fn was_sent(&self) -> bool {
+        matches!(self.state, State::Finalizing | State::Polling)
+    }
 }
 
 pub(super) struct PageRow {
@@ -63,32 +73,7 @@ pub(super) struct Store(Mutex<Connection>);
 
 impl Store {
     pub fn open(data_dir: &Path) -> Result<Self> {
-        let db = Connection::open(data_dir.join("uploads.db"))?;
-        db.busy_timeout(Duration::from_secs(10))?;
-        db.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS uploads (
-                 id TEXT PRIMARY KEY,
-                 state TEXT NOT NULL,
-                 job_id TEXT,
-                 fingerprint TEXT NOT NULL,
-                 rules_version TEXT NOT NULL,
-                 work TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS pages (
-                 upload_id TEXT NOT NULL REFERENCES uploads(id) ON DELETE CASCADE,
-                 idx INTEGER NOT NULL,
-                 source TEXT NOT NULL,
-                 file TEXT NOT NULL,
-                 content_type TEXT NOT NULL,
-                 size INTEGER NOT NULL,
-                 key TEXT,
-                 uploaded_at INTEGER,
-                 PRIMARY KEY (upload_id, idx)
-             );",
-        )?;
-        Ok(Self(Mutex::new(db)))
+        Ok(Self(Mutex::new(database::open(data_dir)?)))
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -99,7 +84,8 @@ impl Store {
         let record = self
             .db()
             .query_row(
-                "SELECT state, job_id, fingerprint, rules_version, work FROM uploads WHERE id = ?1",
+                "SELECT state, job_id, fingerprint, rules_version, work, publish
+                 FROM uploads WHERE id = ?1",
                 [id],
                 |row| {
                     Ok(Record {
@@ -108,6 +94,10 @@ impl Store {
                         fingerprint: row.get(2)?,
                         rules_version: row.get(3)?,
                         work: row.get(4)?,
+                        publish: row
+                            .get::<_, Option<String>>(5)?
+                            .and_then(|text| serde_json::from_str(&text).ok())
+                            .unwrap_or_default(),
                     })
                 },
             )
@@ -118,7 +108,8 @@ impl Store {
     pub fn begin(&self, id: &str, record: &Record) -> Result<()> {
         self.remove(id)?;
         self.db().execute(
-            "INSERT INTO uploads VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO uploads (id, state, job_id, fingerprint, rules_version, work)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 id,
                 record.state.name(),
@@ -189,6 +180,15 @@ impl Store {
         self.db().execute(
             "UPDATE uploads SET state = ?2, job_id = ?3 WHERE id = ?1",
             params![id, state.name(), job_id],
+        )?;
+        Ok(())
+    }
+
+    /// Before each finalize request, or once its answer is there: what it asks for.
+    pub fn set_publish(&self, id: &str, publish: Publish) -> Result<()> {
+        self.db().execute(
+            "UPDATE uploads SET publish = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(&publish).unwrap_or_default()],
         )?;
         Ok(())
     }

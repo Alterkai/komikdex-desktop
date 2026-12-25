@@ -40,9 +40,10 @@ cargo run -p komikdex-desktop --features demo -- --shot drafts out.png [--light]
 ```
 
 Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `both`, `many`,
-`outdated`, `signin-outdated`, `backup-outdated`, `slim-outdated`, `update`,
+`schedule`, `outdated`, `signin-outdated`, `backup-outdated`, `slim-outdated`, `update`,
 `update-downloading`, `update-failed`, `update-busy`;
-`--shot` also has `search`, `drop`, `menu`, `problems`, `about` and `signout`. The library pages:
+`--shot` also has `search`, `drop`, `menu`, `problems`, `about`, `signout`, `schedule-menu`,
+`schedule-dialog`, `schedule-one` and `newer`. The library pages:
 `backup-empty`, `backup-list`, `backup-running`, `backup-done`, `slim-list`, `slim-running`,
 `slim-recent`, `slim-analysing`, `slim-analysis` and `slim-manual`.
 
@@ -83,6 +84,13 @@ updating and removing it, and publishes the release. Run it by hand to only buil
 
 If the app cannot start or stops unexpectedly, the reason is in `log/komikdex.log` in
 its data folder (`%LOCALAPPDATA%\KomikDex`).
+
+## Local data
+
+Everything is in `uploads.db`. Its `user_version` counts the steps of `MIGRATIONS` in
+`crates/core/src/database.rs`: to change a table, add a step and never edit a released
+one. Before the first step a copy is left beside it, such as `uploads.db.versi-0`. A
+database from a newer version is not opened.
 
 ## Layout
 

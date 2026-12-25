@@ -1,8 +1,9 @@
 //! Typed client for the KomikDex API and its presigned storage, and for
 //! WordPress sites, where our plugin answers the same requests.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, DATE, RETRY_AFTER};
@@ -277,6 +278,8 @@ pub struct Api {
     on_outdated: Option<Hook>,
     /// The time in its last answer, and when that came.
     clock: RwLock<Option<(i64, Instant)>>,
+    /// How many pages in a row could not be had from another host.
+    unreachable: Mutex<HashMap<String, u32>>,
 }
 
 pub(crate) fn is_loopback(url: &Url) -> bool {
@@ -336,6 +339,7 @@ impl Api {
             outdated: RwLock::default(),
             on_outdated: None,
             clock: RwLock::default(),
+            unreachable: Mutex::default(),
             base,
         })
     }

@@ -374,3 +374,45 @@ async fn a_page_from_a_place_that_is_gone_is_missing_not_offline() {
     let error = api.get_page(&away, &dir.path().join("1")).await;
     assert!(matches!(error, Err(Error::Network(_))), "{error:?}");
 }
+
+#[tokio::test]
+async fn a_host_that_is_gone_is_not_asked_four_times_for_every_page() {
+    let server = MockServer::start().await;
+    // The same server under another name than that of the site.
+    let images = format!("http://localhost:{}", server.address().port());
+    let ajax = "/wp-admin/admin-ajax.php";
+    let api = Api::new(&format!("{}{ajax}", server.uri()), None)
+        .unwrap()
+        .with_timing(Timing::fast());
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("1");
+    let page = Secret::new(format!("{images}/1.webp"));
+    let asked = async || server.received_requests().await.unwrap().len();
+
+    // What Cloudflare says about a name that leads nowhere.
+    let down = Mock::given(path("/1.webp"))
+        .respond_with(ResponseTemplate::new(530))
+        .mount_as_scoped(&server)
+        .await;
+    for requests in [4, 8, 12, 13, 14] {
+        let error = api.get_page(&page, &to).await;
+        assert!(matches!(error, Err(Error::Storage(404))), "{error:?}");
+        assert_eq!(asked().await, requests);
+    }
+    drop(down);
+
+    // One page that comes makes it a host like any other again.
+    let up = Mock::given(path("/1.webp"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"page"))
+        .mount_as_scoped(&server)
+        .await;
+    assert_eq!(api.get_page(&page, &to).await.unwrap(), 4);
+    drop(up);
+    let before = asked().await;
+    Mock::given(path("/1.webp"))
+        .respond_with(ResponseTemplate::new(530))
+        .mount(&server)
+        .await;
+    assert!(api.get_page(&page, &to).await.is_err());
+    assert_eq!(asked().await, before + 4);
+}

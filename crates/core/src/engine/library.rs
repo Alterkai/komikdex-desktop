@@ -13,8 +13,8 @@ use crate::engine::actor::{Actor, Msg as ActorMsg};
 use crate::engine::auto::Auto;
 use crate::engine::scan::{self, Scanned};
 use crate::engine::{
-    Estimate, Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
-    OptimizeSettings, OptimizedChapter, Preview,
+    Estimate, KOMIKDEX, Library, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState,
+    LibraryManga, OptimizeSettings, OptimizedChapter, Preview,
 };
 use crate::error::{Error, Result};
 use crate::library::estimate::{self, Measured};
@@ -147,7 +147,7 @@ impl Actor {
 
     pub fn library_view(&self) -> Library {
         let state = &self.library;
-        let signed_in = self.signed_in();
+        let signed_in = self.komikdex().signed_in();
         let mut optimized = match signed_in {
             true => state.optimized.clone(),
             false => Vec::new(),
@@ -234,12 +234,16 @@ impl Actor {
     }
 
     fn load_library(&mut self) {
-        if !self.signed_in() {
+        if !self.komikdex().signed_in() {
             return;
         }
         self.library.load += 1;
         self.library.loading = true;
-        let (api, tx, load) = (self.api.clone(), self.tx.clone(), self.library.load);
+        let (api, tx, load) = (
+            self.komikdex().api.clone(),
+            self.tx.clone(),
+            self.library.load,
+        );
         tokio::spawn(async move {
             let (data, rules) = tokio::join!(api.library(), api.rules());
             let rules = rules.ok().map(|r| r.version);
@@ -296,7 +300,8 @@ impl Actor {
 
     /// One job at a time; returns what it needs, unless it may not start.
     fn new_job(&mut self, kind: LibraryJobKind) -> Option<(u64, Job)> {
-        if !self.signed_in() || self.outdated.is_some() || self.library_busy() {
+        if !self.komikdex().signed_in() || self.komikdex().outdated.is_some() || self.library_busy()
+        {
             return None;
         }
         self.library.jobs += 1;
@@ -322,7 +327,10 @@ impl Actor {
             let _ = tx.send(ActorMsg::Library(Msg::Report(id, report)));
         });
         let delays = (self.delays.reconnect_min, self.delays.reconnect_max);
-        Some((id, Job::new(self.api.clone(), cancel, report, delays)))
+        Some((
+            id,
+            Job::new(self.komikdex().api.clone(), cancel, report, delays),
+        ))
     }
 
     fn spawn_job(&self, id: u64, work: impl Future<Output = Result<()>> + Send + 'static) {
@@ -429,7 +437,7 @@ impl Actor {
         state.previews = (id, cancel.clone());
         state.preview.busy = true;
         state.preview.error = None;
-        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let (api, tx) = (self.komikdex().api.clone(), self.tx.clone());
         let work = self.data_dir.join(format!("preview-{id}"));
         let kept = self.library.preview_page.clone();
         tokio::spawn(async move {
@@ -448,7 +456,7 @@ impl Actor {
         match made {
             Ok(sample) => preview.sample = Some(sample),
             Err(Failure::Error(error @ (Error::SignedOut | Error::NotSignedIn))) => {
-                self.end_session(Some(error.message()));
+                self.end_session(KOMIKDEX, Some(error.message()));
             }
             Err(failure) => {
                 preview.sample = None;
@@ -488,7 +496,7 @@ impl Actor {
             ..Default::default()
         };
         let (id, cancel) = state.estimates.clone();
-        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let (api, tx) = (self.komikdex().api.clone(), self.tx.clone());
         let work = self.data_dir.join(format!("estimate-{id}"));
         tokio::spawn(async move {
             let made = estimate::run(&api, chapters, tries, &work, cancel).await;
@@ -528,7 +536,7 @@ impl Actor {
                 estimate.likeness = measured.likeness;
             }
             Err(Failure::Error(error @ (Error::SignedOut | Error::NotSignedIn))) => {
-                self.end_session(Some(error.message()));
+                self.end_session(KOMIKDEX, Some(error.message()));
             }
             Err(Failure::Says(words)) => estimate.error = Some(words.into()),
             Err(Failure::Error(error)) => estimate.error = Some(library::message(&error)),
@@ -620,7 +628,7 @@ impl Actor {
         if matches!(result, Err(Error::SignedOut | Error::NotSignedIn))
             && self.library.job.is_some()
         {
-            self.end_session(result.err().map(|e| e.message()));
+            self.end_session(KOMIKDEX, result.err().map(|e| e.message()));
             return;
         }
         if let Some(job) = &mut self.library.job {
@@ -637,7 +645,7 @@ impl Actor {
                 });
             }
         }
-        if !self.stopping && self.outdated.is_none() {
+        if !self.stopping && self.komikdex().outdated.is_none() {
             self.read_backup_folder();
             self.load_library();
         }
@@ -645,16 +653,20 @@ impl Actor {
     }
 
     pub fn restore_backup(&mut self, folder: PathBuf) {
-        if !self.signed_in() {
+        if !self.komikdex().signed_in() {
             self.notice = Some("Masuk dulu, lalu pulihkan cadangannya.".into());
             return;
         }
-        if self.outdated.is_some() {
+        if self.komikdex().outdated.is_some() {
             return;
         }
         self.scanning += 1;
         self.notice = None;
-        let (api, tx, session) = (self.api.clone(), self.tx.clone(), self.session);
+        let (api, tx, session) = (
+            self.komikdex().api.clone(),
+            self.tx.clone(),
+            self.komikdex().session,
+        );
         tokio::spawn(async move {
             let result = match restore::plan(&api, &folder).await {
                 Ok(Plan::NoBackup) => Ok(None),
@@ -671,10 +683,10 @@ impl Actor {
     }
 
     fn restored(&mut self, session: u64, result: Result<Option<Scanned>>) {
-        if session == self.session {
+        if session == self.komikdex().session {
             match result {
                 Ok(Some(scanned)) if !scanned.chapters.is_empty() => {
-                    self.scanned(scanned);
+                    self.scanned(scanned, Some(KOMIKDEX));
                     return;
                 }
                 Ok(Some(_)) => {
@@ -688,7 +700,7 @@ impl Actor {
                     );
                 }
                 Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
-                    self.end_session(Some(error.message()));
+                    self.end_session(KOMIKDEX, Some(error.message()));
                 }
                 Err(Error::Outdated { .. }) => {}
                 Err(error) => self.notice = Some(error.message()),
@@ -719,8 +731,8 @@ impl Actor {
     }
 
     pub fn restore_images(&mut self, chapter: String) {
-        if !self.signed_in()
-            || self.outdated.is_some()
+        if !self.komikdex().signed_in()
+            || self.komikdex().outdated.is_some()
             || !self.library.restoring.insert(chapter.clone())
         {
             return;
@@ -728,7 +740,11 @@ impl Actor {
         let entries = self.library.store.replaced_entries(&chapter);
         // Before asking, so a running job cannot convert them straight back.
         self.keep_original(&chapter, &entries.unwrap_or_default(), None);
-        let (api, tx, session) = (self.api.clone(), self.tx.clone(), self.session);
+        let (api, tx, session) = (
+            self.komikdex().api.clone(),
+            self.tx.clone(),
+            self.komikdex().session,
+        );
         tokio::spawn(async move {
             let result = api.restore_images(&chapter).await;
             let _ = tx.send(ActorMsg::Library(Msg::ImagesRestored(
@@ -756,10 +772,10 @@ impl Actor {
                 for entry in &entries {
                     let _ = self.library.store.unskip(entry);
                 }
-                if session == self.session {
+                if session == self.komikdex().session {
                     match error {
                         Error::SignedOut | Error::NotSignedIn => {
-                            self.end_session(Some(error.message()));
+                            self.end_session(KOMIKDEX, Some(error.message()));
                         }
                         Error::Outdated { .. } => {}
                         _ => self.library.error = Some(load_error(&error)),
@@ -768,7 +784,7 @@ impl Actor {
             }
         }
         self.library.restoring.remove(&chapter);
-        if session == self.session {
+        if session == self.komikdex().session {
             self.load_library();
         }
         self.recount();
@@ -776,7 +792,7 @@ impl Actor {
 
     /// Whether the manga a backup names is still there.
     pub fn check_manga(&self, id: String) {
-        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let (api, tx) = (self.komikdex().api.clone(), self.tx.clone());
         tokio::spawn(async move {
             if let Err(Error::Server { status: 404, .. }) = api.manga_details(&id).await {
                 let _ = tx.send(ActorMsg::Library(Msg::MangaGone(id)));
@@ -786,21 +802,22 @@ impl Actor {
 
     /// Its chapters are matched by title again.
     fn manga_gone(&mut self, id: &str) {
-        if let Err(error) = self.db.forget(id) {
+        if let Err(error) = self.db.forget(KOMIKDEX, id) {
             self.notice = Some(error.message());
         }
-        self.matches.retain(|_, (found, suggestions)| {
+        let Some(site) = self.site_mut(KOMIKDEX) else {
+            return;
+        };
+        site.matches.retain(|_, (found, suggestions)| {
             found.iter().chain(suggestions.iter()).all(|m| m.id != id)
         });
-        self.existing.remove(id);
+        site.existing.remove(id);
         for index in 0..self.drafts.len() {
-            if self.drafts[index]
-                .manga
-                .as_ref()
-                .is_some_and(|m| m.id == id)
+            if let Some(to) = self.drafts[index].to_mut(KOMIKDEX)
+                && to.manga.as_ref().is_some_and(|m| m.id == id)
             {
-                self.drafts[index].manga = None;
-                self.find_manga(index);
+                to.manga = None;
+                self.find_manga(index, KOMIKDEX);
             }
         }
     }
@@ -814,7 +831,7 @@ impl Actor {
                 self.library.loading = false;
                 match result {
                     Ok(data) => {
-                        self.back_online();
+                        self.back_online(KOMIKDEX);
                         self.library.error = None;
                         self.library.data = Some(data);
                         if let Some(rules) = rules
@@ -825,7 +842,7 @@ impl Actor {
                         self.recount();
                     }
                     Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
-                        self.end_session(Some(error.message()));
+                        self.end_session(KOMIKDEX, Some(error.message()));
                     }
                     // The list that is there stays; the window says why it is old.
                     Err(Error::Outdated { .. }) if self.library.data.is_some() => {}

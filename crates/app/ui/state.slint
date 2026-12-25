@@ -2,9 +2,33 @@ export enum Screen { loading, signed-out, signing-in, main, broken }
 
 export enum MangaState { found, choose, searching }
 
+// A site in the list of sites.
+export struct SiteItem {
+    key: string,
+    name: string,
+    address: string,
+    note: string,
+    // The note is something to act on.
+    warning: bool,
+    signed-in: bool,
+    can-sign-in: bool,
+    signing-in: bool,
+    code: string,
+    url: string,
+    removable: bool,
+}
+
 export struct DraftItem {
     key: string,
     header: bool,
+    // Below a header, when there are several sites: one of them. `series` is its
+    // name, and it is ticked when the series goes there.
+    site: bool,
+    signed-out: bool,
+    // Header rows: such rows follow.
+    many: bool,
+    // There are groups to choose from.
+    grouped: bool,
     series: string,
     count: string,
     manga: string,
@@ -19,7 +43,7 @@ export struct DraftItem {
     bad-number: bool,
     warning: string,
     folder: string,
-    // Header rows: the series' group, and whether a chapter still lacks one.
+    // Header and site rows: the series' group, and whether a chapter still lacks one.
     group: string,
     group-unset: bool,
     // Header rows: what happens after uploading. Chapters with a schedule: their time.
@@ -49,6 +73,13 @@ export struct QueueItem {
     // Something to look after on the website: a draft, a schedule, or a chapter
     // that is there already.
     on-site: bool,
+    // A chapter that goes to several sites: its heading, and then one row a site.
+    head: bool,
+    part: bool,
+    site: string,
+    last: bool,
+    // It waits until someone signs in there.
+    signed-out: bool,
 }
 
 export struct SearchItem {
@@ -105,6 +136,13 @@ export global State {
     in property <string> font;
     in property <Screen> screen: Screen.loading;
     in property <string> account-name;
+    in property <bool> one-site: true;
+    // Signed in to KomikDex, where the library is.
+    in property <bool> has-library;
+    in property <[SiteItem]> sites;
+    in property <bool> adding;
+    in property <bool> added;
+    in property <string> add-error;
     in property <string> reason;
     // A newer version can open what this one cannot.
     in property <bool> needs-newer;
@@ -116,6 +154,8 @@ export global State {
     in property <string> version;
     // The website no longer accepts this version.
     in property <bool> outdated;
+    // And there is no other one to go on with.
+    in property <bool> blocked;
     in property <string> outdated-detail;
 
     // A newer version: the bar over the pages, and the button of the banner above.
@@ -135,7 +175,6 @@ export global State {
     in property <int> start-count;
     in property <int> check-count;
     in property <bool> scanning;
-    in property <bool> has-groups;
 
     in property <[QueueItem]> queue;
     in property <int> queue-count;
@@ -154,6 +193,7 @@ export global State {
     in property <[string]> menu-items;
     in property <int> menu-current: -1;
 
+    in property <string> search-title;
     in property <string> search-series;
     in property <string> search-initial;
     in property <[SearchItem]> search-results;
@@ -258,9 +298,15 @@ export global State {
 }
 
 export global Actions {
-    callback sign-in();
-    callback cancel-sign-in();
-    callback open-browser();
+    // `site` is the key of one in the list; KomikDex is "0".
+    callback sign-in(site: string);
+    callback cancel-sign-in(site: string);
+    callback open-browser(site: string);
+    callback sign-out(site: string);
+    callback open-sites();
+    callback add-site(address: string);
+    callback remove-site(site: string);
+    callback toggle-site(key: string);
     callback add-folder();
     callback dismiss-notice();
     callback check-version();

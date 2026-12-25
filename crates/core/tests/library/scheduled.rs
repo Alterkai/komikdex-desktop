@@ -346,7 +346,7 @@ fn a_session_that_ended_is_said() {
     // Signing in is all it takes.
     bench.set(|w| (w.revoked, w.approved) = (false, true));
     bench.start();
-    bench.send(Command::SignIn);
+    bench.send(Command::SignIn(KOMIKDEX));
     let s = bench.wait(|s| over(s) && settled(s));
     assert_eq!(job(&s).chapters_done, 2);
     assert!(s.library.auto.trouble.is_none());

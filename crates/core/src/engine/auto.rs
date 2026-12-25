@@ -67,9 +67,9 @@ impl Actor {
     pub fn start_due_backup(&mut self) {
         let waiting = |q: &QueueItem| matches!(q.state, ItemState::Waiting);
         let uploads = self.running.is_some() || (!self.paused && self.queue.iter().any(waiting));
-        let ready = self.signed_in()
+        let ready = self.komikdex().signed_in()
             && !self.stopping
-            && self.outdated.is_none()
+            && self.komikdex().outdated.is_none()
             && !uploads
             && !self.library_busy();
         let auto = &self.library.auto;

@@ -16,7 +16,7 @@ component QueueRow inherits VerticalLayout {
     padding-top: 4px;
     spacing: 4px;
 
-    HorizontalLayout {
+    if !root.item.part: HorizontalLayout {
         spacing: 8px;
         VerticalLayout {
             horizontal-stretch: 1;
@@ -40,8 +40,14 @@ component QueueRow inherits VerticalLayout {
             focused => { root.focused(); }
         }
     }
-    HorizontalLayout {
+    if !root.item.head: HorizontalLayout {
         spacing: 8px;
+        if root.item.part: Label {
+            width: min(self.preferred-width, root.width * 0.38);
+            text: root.item.site;
+            font-size: 13px;
+            overflow: elide;
+        }
         Label {
             text: root.item.state;
             color: root.tone;
@@ -58,6 +64,24 @@ component QueueRow inherits VerticalLayout {
             label: self.text + ", " + root.item.heading;
             text-color: Theme.blue-text;
             clicked => { Actions.open-uploads(); }
+            focused => { root.focused(); }
+        }
+        if root.item.signed-out: Button {
+            height: 26px;
+            kind: ButtonKind.ghost;
+            font-size: 13px;
+            text: "Masuk";
+            label: "Masuk dulu untuk " + root.item.heading;
+            text-color: Theme.blue-text;
+            clicked => { Actions.open-sites(); }
+            focused => { root.focused(); }
+        }
+        if root.item.part: Button {
+            height: 26px;
+            kind: ButtonKind.ghost;
+            icon: @image-url("icons/close.svg");
+            label: "Buang " + root.item.heading;
+            clicked => { Actions.remove-queued(root.item.key); }
             focused => { root.focused(); }
         }
     }
@@ -78,7 +102,6 @@ component QueueRow inherits VerticalLayout {
         if root.item.can-retry: Button {
             text: "Coba lagi";
             label: "Coba lagi " + root.item.heading;
-            enabled: !State.outdated;
             clicked => { Actions.retry(root.item.key); }
             focused => { root.focused(); }
         }
@@ -104,7 +127,7 @@ component QueueRow inherits VerticalLayout {
             }
         }
     }
-    VerticalLayout {
+    if root.item.last: VerticalLayout {
         padding-top: 6px;
         Rectangle {
             height: 1px;

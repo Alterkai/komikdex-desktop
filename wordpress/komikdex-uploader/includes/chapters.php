@@ -16,6 +16,14 @@ const KDX_VISIBLE = array( 'publish', 'future', 'draft', 'pending', 'private' );
 /** Themesia gives chapters to no group; the app wants one, so the site is it. */
 const KDX_GROUP   = 1;
 
+function kdx_group() {
+	return array(
+		'id'   => KDX_GROUP,
+		'slug' => 'situs',
+		'name' => kdx_plain( get_bloginfo( 'name' ) ) ?: 'Situs ini',
+	);
+}
+
 function kdx_supported() {
 	return post_type_exists( KDX_MANGA );
 }

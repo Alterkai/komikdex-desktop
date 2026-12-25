@@ -86,9 +86,10 @@ export component SearchDialog inherits Dialog {
     }
 
     card-width: 500px;
-    name: "Pilih manga";
+    name: State.search-title;
     Label {
-        text: "Pilih manga";
+        text: State.search-title;
+        overflow: elide;
         font-size: 18px;
         font-weight: 700;
     }

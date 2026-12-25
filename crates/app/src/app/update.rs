@@ -1,14 +1,13 @@
 //! A newer version: what is shown, and when the installer may close the app.
 
-use komikdex_core::engine::{Account, Command, Snapshot, UpdateState};
+use komikdex_core::engine::{Command, Snapshot, UpdateState};
 
 use super::{Confirm, Controller, Local};
 use crate::{State, library, view};
 
 /// What closing the app for the installer would interrupt.
 fn at_work(snapshot: &Snapshot) -> (bool, Option<&'static str>) {
-    // Signed out, the queue only waits.
-    let uploading = matches!(snapshot.account, Account::SignedIn { .. }) && view::running(snapshot);
+    let uploading = view::running(snapshot);
     (uploading, library::at_work(&snapshot.library))
 }
 
@@ -36,7 +35,7 @@ pub(super) fn show(state: &State<'_>, local: &Local) {
         .map(|u| view::update(u, local.update_after))
         .unwrap_or_default();
     // The banner of an outdated app has the button itself.
-    let outdated = local.snapshot.outdated.is_some();
+    let outdated = local.snapshot.sites.iter().any(|s| s.outdated.is_some());
     state.set_update_bar(update.is_some() && !outdated && !local.update_hidden);
     let note = match update {
         Some(u) if u.state != UpdateState::Available => shown.text.as_str(),
@@ -115,6 +114,11 @@ impl Controller {
             // The work may have ended while the question was open.
             self.install_if_waiting();
         }
+        let listed = matches!(
+            kind,
+            Some(Confirm::SignOut(_, true) | Confirm::RemoveSite(_))
+        );
+        self.back_to_sites(listed);
     }
 
     /// The main button of the bar and of the banner.

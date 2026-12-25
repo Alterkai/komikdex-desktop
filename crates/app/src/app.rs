@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use komikdex_core::engine::{
-    Account, ChapterId, Command, Engine, MangaMatch, MangaRef, OnChange, QueuedState, Snapshot,
-    UpdateState,
+    Account, ChapterId, Command, Engine, KOMIKDEX, MangaMatch, MangaRef, OnChange, QueuedState,
+    SiteId, Snapshot, UpdateState,
 };
 use komikdex_core::schedule;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -21,7 +21,7 @@ use crate::library::{self, Choices};
 use crate::view::{self, Memory, parse_chapter_key};
 use crate::{
     Actions, AppWindow, DraftItem, MangaRow, PresetRow, QueueItem, RecentRow, Screen, SearchItem,
-    State, sync,
+    SiteItem, State, sync,
 };
 
 /// Files of one drop arrive as separate events within this time.
@@ -31,6 +31,8 @@ const DROP_SETTLES: Duration = Duration::from_millis(100);
 mod auto_actions;
 #[path = "app/library.rs"]
 mod library_actions;
+#[path = "app/sites.rs"]
+mod site_actions;
 #[path = "app/update.rs"]
 mod update_actions;
 #[path = "app/when.rs"]
@@ -53,7 +55,9 @@ impl From<&str> for Failure {
 }
 
 enum Confirm {
-    SignOut,
+    /// And whether the list of sites asked, which a question closes.
+    SignOut(SiteId, bool),
+    RemoveSite(SiteId),
     Close,
     /// Chapter id.
     RestoreImages(String),
@@ -70,6 +74,7 @@ enum Menu {
 
 /// The manga search that is open.
 struct Picking {
+    site: SiteId,
     ids: Vec<ChapterId>,
     suggestions: Vec<MangaRef>,
     typed: String,
@@ -124,6 +129,7 @@ pub struct Controller {
     window: AppWindow,
     engine: Option<Arc<dyn Engine>>,
     local: RefCell<Local>,
+    sites: Rc<VecModel<SiteItem>>,
     drafts: Rc<VecModel<DraftItem>>,
     queue: Rc<VecModel<QueueItem>>,
     backup_rows: Rc<VecModel<MangaRow>>,
@@ -170,6 +176,7 @@ impl Controller {
             engine,
             window,
             local: RefCell::default(),
+            sites: Rc::default(),
             drafts: Rc::default(),
             queue: Rc::default(),
             backup_rows: Rc::default(),
@@ -182,6 +189,7 @@ impl Controller {
         });
 
         let state = controller.window.global::<State>();
+        state.set_sites(ModelRc::from(controller.sites.clone()));
         state.set_drafts(ModelRc::from(controller.drafts.clone()));
         state.set_queue(ModelRc::from(controller.queue.clone()));
         state.set_backup_rows(ModelRc::from(controller.backup_rows.clone()));
@@ -220,21 +228,20 @@ impl Controller {
     /// Draws `snapshot`; `now` feeds the time estimate.
     pub fn apply(&self, snapshot: Snapshot, now: Instant) {
         let was_ready = self.update_state() == Some(UpdateState::Ready);
-        let signed_out;
+        let (signed_out, no_library);
         {
             let mut local = self.local.borrow_mut();
-            let was_in = matches!(local.snapshot.account, Account::SignedIn { .. });
-            signed_out = was_in && !matches!(snapshot.account, Account::SignedIn { .. });
+            let was_in = site_actions::signed_in(&local.snapshot);
+            signed_out = was_in && !site_actions::signed_in(&snapshot);
+            no_library = local.snapshot.komikdex().signed_in() && !snapshot.komikdex().signed_in();
             local.snapshot = snapshot;
 
-            let busy =
-                !local.snapshot.paused
-                    && local.snapshot.outdated.is_none()
-                    && local.snapshot.queue.iter().any(|c| {
-                        !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. })
-                    });
+            let busy = !local.snapshot.paused && view::moving(&local.snapshot).next().is_some();
             if busy {
-                let (done, _) = view::work(&local.snapshot.queue);
+                let (done, _) = view::work(view::moving(&local.snapshot));
+                let finished = local.snapshot.queue.iter();
+                let finished = finished.filter(|c| c.state == QueuedState::Done);
+                let done = done + view::work(finished).0;
                 local.estimator.record(now, done);
             } else {
                 local.estimator.reset();
@@ -247,9 +254,17 @@ impl Controller {
             local.editing = None;
             local.picking = None;
             local.planning = None;
-            local.choices = Choices::default();
-            local.asked_library = false;
             local.confirm = None;
+        }
+        if no_library {
+            let restoring = {
+                let mut local = self.local.borrow_mut();
+                local.choices = Choices::default();
+                local.asked_library = false;
+                let images = |confirm: &mut Confirm| matches!(confirm, Confirm::RestoreImages(_));
+                local.confirm.take_if(images).is_some()
+            };
+            self.window.invoke_close_library(restoring);
             self.window.global::<State>().set_page(0);
         }
         self.refresh();
@@ -258,7 +273,7 @@ impl Controller {
             let mut local = self.local.borrow_mut();
             let ask = !local.asked_library
                 && !local.snapshot.library.loaded
-                && matches!(local.snapshot.account, Account::SignedIn { .. });
+                && local.snapshot.komikdex().signed_in();
             local.asked_library |= ask;
             ask
         };
@@ -276,34 +291,13 @@ impl Controller {
         let local = &mut *local;
         let snapshot = &local.snapshot;
 
-        match &snapshot.account {
-            Account::Loading => state.set_screen(Screen::Loading),
-            Account::SignedOut { reason } => {
-                state.set_screen(Screen::SignedOut);
-                state.set_reason(reason.clone().unwrap_or_default().into());
-            }
-            Account::SigningIn { code, url } => {
-                state.set_screen(Screen::SigningIn);
-                state.set_code(code.into());
-                state.set_url(url.into());
-            }
-            Account::SignedIn { name } => {
-                state.set_screen(Screen::Main);
-                state.set_account_name(name.into());
-            }
-        }
-
-        if snapshot.notice.is_none() {
+        self.refresh_sites(local);
+        let notice = view::notice(snapshot);
+        if notice.is_none() {
             local.dismissed_notice = None;
         }
-        let notice = snapshot
-            .notice
-            .as_ref()
-            .filter(|&notice| local.dismissed_notice.as_ref() != Some(notice));
-        state.set_notice(notice.cloned().unwrap_or_default().into());
-        state.set_outdated(snapshot.outdated.is_some());
-        let detail = snapshot.outdated.as_ref().map(view::outdated_detail);
-        state.set_outdated_detail(detail.unwrap_or_default().into());
+        let notice = notice.filter(|notice| local.dismissed_notice.as_ref() != Some(notice));
+        state.set_notice(notice.unwrap_or_default().into());
         update_actions::show(&state, local);
         let snapshot = &local.snapshot;
 
@@ -322,41 +316,33 @@ impl Controller {
         state.set_check_count(list.check as i32);
         state.set_scanning(snapshot.scanning);
         state.set_no_group(list.no_group);
-        state.set_has_groups(snapshot.groups.len() > 1);
         local.groups = list.groups;
         local.start = list.start;
         local.first_problem = list.first_problem;
         sync::sync(&*self.drafts, list.rows, |row| &row.key);
 
         let rows = view::queue(snapshot, &local.memory);
-        state.set_queue_count(rows.len() as i32);
         sync::sync(&*self.queue, rows, |row| &row.key);
-        let (_, left) = view::work(&snapshot.queue);
-        let overall = match snapshot.outdated {
-            Some(_) => view::held(&snapshot.queue),
-            None => view::overall(
-                &snapshot.queue,
-                snapshot.paused,
-                local.estimator.remaining(left),
-                local.memory.clock.now,
-            ),
-        };
+        let chapters = snapshot.queue.chunk_by(|a, b| a.chapter == b.chapter);
+        state.set_queue_count(chapters.count() as i32);
+        let (_, left) = view::work(view::moving(snapshot));
+        let remaining = local.estimator.remaining(left);
+        let overall = view::overall(snapshot, remaining, local.memory.clock.now);
         state.set_overall(overall.into());
         state.set_paused(snapshot.paused);
-        state.set_can_pause(
-            snapshot.outdated.is_none()
-                && snapshot
-                    .queue
-                    .iter()
-                    .any(|c| !matches!(c.state, QueuedState::Done | QueuedState::Failed { .. })),
-        );
+        state.set_can_pause(view::can_pause(snapshot));
         state.set_has_finished(snapshot.queue.iter().any(|c| c.state == QueuedState::Done));
         self.refresh_library(local);
         self.refresh_auto(local);
         let snapshot = &local.snapshot;
 
         if let Some(picking) = &mut local.picking {
-            let found = view::search(&snapshot.search, &picking.typed, &picking.suggestions);
+            let found = view::search(
+                &snapshot.search,
+                picking.site,
+                &picking.typed,
+                &picking.suggestions,
+            );
             state.set_search_caption(found.caption.into());
             state.set_search_status(found.status.into());
             state.set_search_failed(found.failed);
@@ -374,8 +360,9 @@ impl Controller {
         }
     }
 
-    /// The chapters behind a row: one, or a whole group for a header.
+    /// The chapters behind a row: one, or a whole group for a header and its sites.
     fn chapters(&self, key: &str) -> Vec<ChapterId> {
+        let key = key.split('\u{2}').next().unwrap_or_default();
         match parse_chapter_key(key) {
             Some(id) => vec![id],
             None => self
@@ -389,8 +376,8 @@ impl Controller {
     }
 
     fn pick_manga(&self, key: &str) {
-        let ids = self.chapters(key);
-        let (series, suggestions) = {
+        let (ids, site) = (self.chapters(key), view::site_of_key(key));
+        let (series, suggestions, at) = {
             let local = self.local.borrow();
             let members: Vec<_> = local
                 .snapshot
@@ -401,14 +388,18 @@ impl Controller {
             let Some(first) = members.first() else { return };
             let suggestions = members
                 .iter()
-                .find_map(|d| match &d.manga {
+                .find_map(|d| match &d.target(site)?.manga {
                     MangaMatch::Unsure(list) if !list.is_empty() => Some(list.clone()),
                     _ => None,
                 })
                 .unwrap_or_default();
-            (first.guessed_series.trim().to_string(), suggestions)
+            let named = local.snapshot.site(site);
+            let named = named.filter(|_| local.snapshot.sites.len() > 1);
+            let at = named.map_or_else(String::new, |site| format!(" di {}", site.name));
+            (first.guessed_series.trim().to_string(), suggestions, at)
         };
         let state = self.window.global::<State>();
+        state.set_search_title(format!("Pilih manga{at}").into());
         state.set_search_series(
             format!(
                 "Untuk: {} ({} chapter)",
@@ -430,13 +421,14 @@ impl Controller {
         state.set_search_initial(typed.as_str().into());
         state.set_search_results(ModelRc::default());
         self.local.borrow_mut().picking = Some(Picking {
+            site,
             ids,
             suggestions,
             typed: typed.clone(),
             shown: Vec::new(),
         });
         if !typed.is_empty() {
-            self.send(Command::SearchManga(typed));
+            self.send(Command::SearchManga(site, typed));
         }
         self.refresh();
         self.window.invoke_open_search();
@@ -445,24 +437,28 @@ impl Controller {
     /// The engine waits for a pause in typing before it asks the server.
     fn search_edited(&self, text: SharedString) {
         let typed = text.trim().to_string();
-        if let Some(picking) = &mut self.local.borrow_mut().picking {
-            picking.typed = typed.clone();
-        }
+        let site = match &mut self.local.borrow_mut().picking {
+            Some(picking) => {
+                picking.typed = typed.clone();
+                picking.site
+            }
+            None => return,
+        };
         self.refresh();
         if !typed.is_empty() {
-            self.send(Command::SearchManga(typed));
+            self.send(Command::SearchManga(site, typed));
         }
     }
 
     fn choose_manga(&self, index: i32) {
         let chosen = self.local.borrow().picking.as_ref().and_then(|picking| {
             let manga = picking.shown.get(usize::try_from(index).ok()?)?;
-            Some((picking.ids.clone(), manga.clone()))
+            Some((picking.ids.clone(), picking.site, manga.clone()))
         });
-        if let Some((ids, manga)) = chosen {
+        if let Some((ids, site, manga)) = chosen {
             self.local.borrow_mut().picking = None;
             self.window.invoke_close_search();
-            self.send(Command::SetManga(ids, manga));
+            self.send(Command::SetManga(ids, site, manga));
         }
     }
 
@@ -479,20 +475,16 @@ impl Controller {
         let (items, current) = {
             let local = self.local.borrow();
             let snapshot = &local.snapshot;
-            let items: Vec<SharedString> = snapshot
-                .groups
-                .iter()
-                .map(|g| g.name.as_str().into())
-                .collect();
+            let of_site = &snapshot.komikdex().groups;
+            let items: Vec<SharedString> = of_site.iter().map(|g| g.name.as_str().into()).collect();
             let mut groups = snapshot
                 .drafts
                 .iter()
                 .filter(|d| ids.contains(&d.id))
-                .map(|d| d.group);
+                .filter_map(|d| Some(d.target(KOMIKDEX)?.group));
             let first = groups.next().flatten();
             let same = groups.all(|g| g == first);
-            let current = snapshot
-                .groups
+            let current = of_site
                 .iter()
                 .position(|g| same && Some(g.id) == first)
                 .map_or(-1, |at| at as i32);
@@ -505,10 +497,20 @@ impl Controller {
         let menu = self.local.borrow_mut().menu.take();
         let index = usize::try_from(index).ok();
         match (menu, index) {
-            (Some(Menu::Account), Some(0)) => self.sign_out(),
-            (Some(Menu::Account), Some(1)) => self.window.invoke_open_about(),
+            (Some(Menu::Account), Some(index)) => {
+                let alone = self.local.borrow().snapshot.sites.len() == 1;
+                match index {
+                    0 if alone => self.sign_out(&KOMIKDEX.to_string(), false),
+                    0 => self.open_sites(),
+                    1 if alone => self.open_sites(),
+                    _ => self.window.invoke_open_about(),
+                }
+            }
             (Some(Menu::Group(ids)), Some(index)) => {
-                let group = self.local.borrow().snapshot.groups.get(index).map(|g| g.id);
+                let group = {
+                    let local = self.local.borrow();
+                    local.snapshot.komikdex().groups.get(index).map(|g| g.id)
+                };
                 if let Some(group) = group {
                     self.send(Command::SetGroup(ids, group));
                 }
@@ -518,38 +520,17 @@ impl Controller {
         }
     }
 
-    fn sign_out(&self) {
-        let (left, job) = {
-            let local = self.local.borrow();
-            (
-                view::uploads_left(&local.snapshot),
-                library::at_work(&local.snapshot.library),
-            )
+    fn open_account_menu(&self, x: f32, y: f32) {
+        let alone = self.local.borrow().snapshot.sites.len() == 1;
+        let items = match alone {
+            true => vec![
+                "Keluar".into(),
+                "Tambah situs WordPress…".into(),
+                "Tentang".into(),
+            ],
+            false => vec!["Situs dan akun…".into(), "Tentang".into()],
         };
-        let body = match (left, job) {
-            (0, None) => {
-                self.send(Command::SignOut);
-                return;
-            }
-            (0, Some(job)) => {
-                format!("Masih ada {job}. Kalau kamu keluar, pekerjaan itu berhenti.")
-            }
-            (left, None) => format!(
-                "Masih ada {left} chapter di daftar unggahan yang belum selesai. \
-                 Kalau kamu keluar, unggahannya berhenti dulu."
-            ),
-            (left, Some(job)) => format!(
-                "Masih ada {left} chapter di daftar unggahan yang belum selesai, dan {job}. \
-                 Kalau kamu keluar, semuanya berhenti."
-            ),
-        };
-        self.ask(
-            Confirm::SignOut,
-            "Keluar dari akun?",
-            &body,
-            "Keluar",
-            "Batal",
-        );
+        self.open_menu(Menu::Account, items, -1, x, y);
     }
 
     fn ask(&self, kind: Confirm, title: &str, body: &str, yes: &str, no: &str) {
@@ -565,7 +546,14 @@ impl Controller {
     fn confirmed(&self) {
         let kind = self.local.borrow_mut().confirm.take();
         match kind {
-            Some(Confirm::SignOut) => self.send(Command::SignOut),
+            Some(Confirm::SignOut(site, listed)) => {
+                self.send(Command::SignOut(site));
+                self.back_to_sites(listed);
+            }
+            Some(Confirm::RemoveSite(site)) => {
+                self.send(Command::RemoveSite(site));
+                self.back_to_sites(true);
+            }
             Some(Confirm::Close) => self.quit(),
             Some(Confirm::Update) => self.install(),
             Some(Confirm::RestoreImages(id)) => self.send(Command::RestoreImages(id)),
@@ -633,16 +621,6 @@ impl Controller {
         );
     }
 
-    fn open_browser(&self) {
-        let url = match &self.local.borrow().snapshot.account {
-            Account::SigningIn { url, .. } => url.clone(),
-            _ => return,
-        };
-        if url.starts_with("https://") || url.starts_with("http://") {
-            self.browse(url);
-        }
-    }
-
     fn browse(&self, url: String) {
         #[cfg(test)]
         self.local.borrow_mut().browsed.push(url);
@@ -675,15 +653,20 @@ impl Controller {
             }};
         }
 
-        on!(on_sign_in, |this| this.send(Command::SignIn));
+        on!(on_sign_in, |this, site| this.sign_in(&site));
+        on!(on_sign_out, |this, site| this.sign_out(&site, true));
+        on!(on_open_sites, |this| this.open_sites());
+        on!(on_add_site, |this, address| this.add_site(&address));
+        on!(on_remove_site, |this, site| this.remove_site(&site));
+        on!(on_toggle_site, |this, key| this.toggle_site(&key));
         on!(on_check_version, |this| this.send(Command::CheckVersion));
-        on!(on_cancel_sign_in, |this| this.send(Command::CancelSignIn));
-        on!(on_open_browser, |this| this.open_browser());
+        on!(on_cancel_sign_in, |this, site| this.cancel_sign_in(&site));
+        on!(on_open_browser, |this, site| this.open_browser(&site));
         on!(on_add_folder, |this| this.add_folder());
         on!(on_dismiss_notice, |this| {
             {
                 let mut local = this.local.borrow_mut();
-                local.dismissed_notice = local.snapshot.notice.clone();
+                local.dismissed_notice = view::notice(&local.snapshot);
             }
             this.refresh();
         });
@@ -743,7 +726,7 @@ impl Controller {
             this.send(Command::Retry(ids));
         });
         on!(on_remove_queued, |this, key| {
-            let ids = parse_chapter_key(&key).into_iter().collect();
+            let ids = view::queued_behind(&this.local.borrow().snapshot, &key);
             this.send(Command::Remove(ids));
         });
         on!(on_toggle_pages, |this, key| {
@@ -766,13 +749,8 @@ impl Controller {
         on!(on_follow_plan, |this| this.follow_plan());
         on!(on_open_uploads, |this| this.open_uploads());
         on!(on_open_download, |this| this.open_download());
-        on!(on_open_account_menu, |this, x, y| this.open_menu(
-            Menu::Account,
-            vec!["Keluar".into(), "Tentang".into()],
-            -1,
-            x,
-            y
-        ));
+        on!(on_open_account_menu, |this, x, y| this
+            .open_account_menu(x, y));
         on!(on_menu_chosen, |this, index| this.menu_chosen(index));
         on!(on_confirmed, |this| this.confirmed());
         on!(on_confirm_closed, |this, declined| this
@@ -912,10 +890,7 @@ impl Controller {
                 let Some(this) = weak.upgrade() else { return };
                 this.window.global::<State>().set_drop_hover(false);
                 let paths = std::mem::take(&mut this.local.borrow_mut().dropped);
-                let signed_in = matches!(
-                    this.local.borrow().snapshot.account,
-                    Account::SignedIn { .. }
-                );
+                let signed_in = site_actions::signed_in(&this.local.borrow().snapshot);
                 if signed_in {
                     this.window.global::<State>().set_tab(0);
                     this.open_page(0);

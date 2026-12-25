@@ -27,7 +27,7 @@ pub use library::{
 pub const DEFAULT_API: &str = "https://komikdex.net/api";
 
 /// The last part of the address of a WordPress site's API.
-const WORDPRESS: &str = "admin-ajax.php";
+pub(crate) const WORDPRESS: &str = "admin-ajax.php";
 /// Many WordPress hosts drop the usual header before the plugin can see it.
 const TOKEN_HEADER: &str = "X-KomikDex-Token";
 
@@ -279,7 +279,7 @@ pub struct Api {
     clock: RwLock<Option<(i64, Instant)>>,
 }
 
-fn is_loopback(url: &Url) -> bool {
+pub(crate) fn is_loopback(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(name)) => name == "localhost",
         Some(Host::Ipv4(ip)) => ip.octets() == [127, 0, 0, 1],

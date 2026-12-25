@@ -113,7 +113,15 @@ function kdx_route( $method, $route ) {
 		}
 		return array( 'status' => 'DONE' );
 	}
+	if ( 'GET' === $method && preg_match( '#^desktop/library/chapters/(\d+)$#D', $route, $match ) ) {
+		return kdx_library_chapter( (int) $match[1] );
+	}
+	if ( 'GET' === $method && preg_match( '#^manga/(\d+)$#D', $route, $match ) ) {
+		return kdx_manga_details( kdx_find_manga( $match[1] ) );
+	}
 	switch ( "$method $route" ) {
+		case 'GET desktop/library':
+			return kdx_library();
 		case 'GET desktop/me':
 			return array(
 				'user'   => kdx_describe_user( wp_get_current_user() ),
@@ -129,13 +137,7 @@ function kdx_route( $method, $route ) {
 		case 'GET uploads/rules':
 			return kdx_rules();
 		case 'GET groups/mine':
-			return array(
-				array(
-					'id'   => KDX_GROUP,
-					'slug' => 'situs',
-					'name' => kdx_plain( get_bloginfo( 'name' ) ) ?: 'Situs ini',
-				),
-			);
+			return array( kdx_group() );
 		case 'GET manga':
 			// Shaped like a page of the KomikDex list.
 			return array( 'data' => kdx_search_manga( kdx_text( $query, 'search' ), (int) kdx_text( $query, 'limit' ) ) );

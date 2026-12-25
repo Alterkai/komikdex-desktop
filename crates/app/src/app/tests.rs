@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use komikdex_core::engine::{Draft, GroupRef, Problem};
+use komikdex_core::engine::{Draft, DraftTarget, GroupRef, Problem, Queued, Site};
 use komikdex_core::schedule::{Gap, Plan, Publish, Schedule, WallTime, Zone};
 use slint::platform::{Key, WindowEvent};
 use slint::{Model, SharedString};
@@ -14,6 +14,8 @@ use crate::headless;
 mod auto;
 #[path = "library_tests.rs"]
 mod library;
+#[path = "sites_tests.rs"]
+mod sites;
 #[path = "update_tests.rs"]
 mod update;
 
@@ -32,18 +34,38 @@ impl Engine for Recorder {
     }
 }
 
+fn target(site: SiteId) -> DraftTarget {
+    DraftTarget {
+        site,
+        manga: MangaMatch::Found(MangaRef {
+            id: "a".into(),
+            title: "A".into(),
+        }),
+        group: Some(1),
+        problems: Vec::new(),
+    }
+}
+
+/// Only KomikDex, with one group.
+fn komikdex(account: Account) -> Vec<Site> {
+    vec![Site {
+        account,
+        groups: vec![GroupRef {
+            id: 1,
+            name: "Tim".into(),
+        }],
+        ..Site::komikdex()
+    }]
+}
+
 fn draft(id: ChapterId) -> Draft {
     Draft {
         id,
         folder: PathBuf::from(format!("/a/{id:03}")),
         guessed_series: "A".into(),
-        manga: MangaMatch::Found(MangaRef {
-            id: "a".into(),
-            title: "A".into(),
-        }),
+        targets: vec![target(KOMIKDEX)],
         number: id.to_string(),
         title: String::new(),
-        group: Some(1),
         pages: 10,
         bytes: 1000,
         plan: Plan::Now,
@@ -54,13 +76,30 @@ fn draft(id: ChapterId) -> Draft {
     }
 }
 
+fn queued(id: ChapterId, chapter: ChapterId, site: SiteId, state: QueuedState) -> Queued {
+    Queued {
+        id,
+        chapter,
+        site,
+        folder: "/q".into(),
+        manga: MangaRef {
+            id: "a".into(),
+            title: "A".into(),
+        },
+        number: "1".into(),
+        title: String::new(),
+        group: "Tim".into(),
+        pages: 10,
+        state,
+        publish: Publish::Now,
+        late: false,
+        exists: false,
+    }
+}
+
 fn signed_in(drafts: Vec<Draft>) -> Snapshot {
     Snapshot {
-        account: Account::SignedIn { name: "a".into() },
-        groups: vec![GroupRef {
-            id: 1,
-            name: "Tim".into(),
-        }],
+        sites: komikdex(Account::SignedIn { name: "a".into() }),
         drafts,
         ..Default::default()
     }
@@ -181,7 +220,7 @@ fn a_manga_is_chosen_with_the_keyboard() {
     let key = header.row_data(0).unwrap().key;
     harness.controller.pick_manga(&key);
     harness.draw();
-    assert_eq!(harness.take(), [Command::SearchManga("A".into())]);
+    assert_eq!(harness.take(), [Command::SearchManga(KOMIKDEX, "A".into())]);
 
     let found = |id: &str| MangaRef {
         id: id.into(),
@@ -193,7 +232,10 @@ fn a_manga_is_chosen_with_the_keyboard() {
     harness.apply(snapshot);
     harness.key(Key::DownArrow);
     harness.key(Key::Return);
-    assert_eq!(harness.take(), [Command::SetManga(vec![1, 2], found("y"))]);
+    assert_eq!(
+        harness.take(),
+        [Command::SetManga(vec![1, 2], KOMIKDEX, found("y"))]
+    );
 }
 
 #[test]
@@ -240,26 +282,8 @@ fn one_drop_of_several_folders_is_one_command() {
 
 #[test]
 fn closing_asks_first_only_while_something_uploads() {
-    let waiting = |snapshot: &mut Snapshot| {
-        snapshot.queue = vec![komikdex_core::engine::Queued {
-            id: 9,
-            folder: "/q".into(),
-            manga: MangaRef {
-                id: "a".into(),
-                title: "A".into(),
-            },
-            number: "1".into(),
-            title: String::new(),
-            group: "Tim".into(),
-            pages: 10,
-            state: QueuedState::Waiting,
-            publish: Publish::Now,
-            late: false,
-            exists: false,
-        }];
-    };
     let mut snapshot = signed_in(Vec::new());
-    waiting(&mut snapshot);
+    snapshot.queue = vec![queued(9, 9, KOMIKDEX, QueuedState::Waiting)];
     let harness = Harness::new(snapshot);
     harness.controller.attach_desktop();
     let window = harness.controller.window();
@@ -279,7 +303,8 @@ fn suggested_titles_can_be_chosen_right_away() {
         id: "b".into(),
         title: "B".into(),
     };
-    unsure.manga = MangaMatch::Unsure(vec![suggestion.clone()]);
+    unsure.targets[0].problems = vec![Problem::NoManga];
+    unsure.targets[0].manga = MangaMatch::Unsure(vec![suggestion.clone()]);
     unsure.problems = vec![Problem::NoManga];
     let harness = Harness::new(signed_in(vec![unsure]));
     harness.controller.jump_to_problem();
@@ -287,7 +312,10 @@ fn suggested_titles_can_be_chosen_right_away() {
     // The header's "Pilih manga" has the keyboard.
     harness.key(Key::Return);
     harness.key(Key::Return);
-    assert_eq!(harness.take(), [Command::SetManga(vec![1], suggestion)]);
+    assert_eq!(
+        harness.take(),
+        [Command::SetManga(vec![1], KOMIKDEX, suggestion)]
+    );
 }
 
 #[test]
@@ -342,14 +370,14 @@ fn the_folder_tooltip_does_not_swallow_clicks() {
 #[test]
 fn signing_in_by_keyboard_never_lands_on_cancel() {
     let signing_in = |code: &str, url: &str| Snapshot {
-        account: Account::SigningIn {
+        sites: komikdex(Account::SigningIn {
             code: code.into(),
             url: url.into(),
-        },
+        }),
         ..Default::default()
     };
     let harness = Harness::new(Snapshot {
-        account: Account::SignedOut { reason: None },
+        sites: komikdex(Account::SignedOut { reason: None }),
         ..Default::default()
     });
     let opened = Rc::new(std::cell::Cell::new(0));
@@ -357,10 +385,10 @@ fn signing_in_by_keyboard_never_lands_on_cancel() {
     let window = harness.controller.window();
     window
         .global::<Actions>()
-        .on_open_browser(move || count.set(count.get() + 1));
+        .on_open_browser(move |_| count.set(count.get() + 1));
 
     harness.key(Key::Return);
-    assert_eq!(harness.take(), [Command::SignIn]);
+    assert_eq!(harness.take(), [Command::SignIn(KOMIKDEX)]);
 
     harness.apply(signing_in("", ""));
     harness.key(Key::Return);

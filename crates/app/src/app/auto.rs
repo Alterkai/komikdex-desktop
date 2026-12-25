@@ -64,7 +64,7 @@ impl Controller {
     pub(super) fn refresh_auto(&self, local: &mut Local) {
         let auto = &local.snapshot.library.auto;
         // Before that the engine has not told the plan yet.
-        if !matches!(local.snapshot.account, Account::Loading)
+        if !matches!(local.snapshot.komikdex().account, Account::Loading)
             && let Some(follower) = &mut local.auto.follower
         {
             follower.want(task::wanted(&auto.plan));

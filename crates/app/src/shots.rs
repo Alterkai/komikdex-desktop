@@ -37,6 +37,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let engine_name = match name.as_str() {
         "drop" | "problems" => "drafts",
         "about" | "menu" | "signout" => "both",
+        "sites-menu" => "sites",
+        "sites-remove" => "sites-queue",
+        "sites-search" => "sites",
         "schedule-menu" | "schedule-dialog" | "schedule-one" => "schedule",
         other => other,
     };
@@ -165,6 +168,30 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             let own = rows.iter().find(|row| row.own_time);
             let row = own.ok_or("no time of its own")?;
             actions.invoke_edit_time(row.key);
+        }
+        "sites-list" | "sites-add" => {
+            actions.invoke_open_sites();
+            settle();
+            // Typed before the answer came.
+            if name == "sites-add" {
+                for letter in "bacamalam.com".chars() {
+                    window.window().dispatch_event(WindowEvent::KeyPressed {
+                        text: letter.into(),
+                    });
+                }
+                controller.apply(demo::scene(name), Instant::now());
+            }
+        }
+        "sites-menu" => actions.invoke_open_account_menu(820.0, 50.0),
+        "sites-remove" => {
+            actions.invoke_open_sites();
+            settle();
+            actions.invoke_remove_site("1".into());
+        }
+        "sites-search" => {
+            let rows = state.get_drafts();
+            let row = rows.iter().find(|row| row.site && row.key.ends_with('1'));
+            actions.invoke_pick_manga(row.ok_or("no site to search")?.key);
         }
         "problems" => actions.invoke_jump_to_problem(),
         "drop" => state.set_drop_hover(true),

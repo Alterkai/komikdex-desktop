@@ -350,3 +350,27 @@ async fn the_website_gets_neither_the_extra_header_nor_the_token_for_public_list
     );
     assert!(!seen[1].headers.contains_key("authorization"));
 }
+
+#[tokio::test]
+async fn a_page_from_a_place_that_is_gone_is_missing_not_offline() {
+    let server = MockServer::start().await;
+    let ajax = "/wp-admin/admin-ajax.php";
+    Mock::given(path(ajax))
+        .and(query_param("route", "info"))
+        .respond_with(ok(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let api = Api::new(&format!("{}{ajax}", server.uri()), None)
+        .unwrap()
+        .with_timing(Timing::fast());
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing listens there, and the name is not that of the site.
+    let gone = Secret::new("http://localhost:1/1.jpg");
+    let error = api.get_page(&gone, &dir.path().join("1")).await;
+    assert!(matches!(error, Err(Error::Storage(404))), "{error:?}");
+    // The site itself may come back.
+    let away = Secret::new("http://127.0.0.1:1/1.jpg");
+    let error = api.get_page(&away, &dir.path().join("1")).await;
+    assert!(matches!(error, Err(Error::Network(_))), "{error:?}");
+}

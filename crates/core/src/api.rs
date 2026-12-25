@@ -1,4 +1,5 @@
-//! Typed client for the KomikDex API and its presigned storage.
+//! Typed client for the KomikDex API and its presigned storage, and for
+//! WordPress sites, where our plugin answers the same requests.
 
 use std::path::Path;
 use std::sync::{Arc, RwLock};
@@ -23,6 +24,11 @@ pub use library::{
 };
 
 pub const DEFAULT_API: &str = "https://komikdex.net/api";
+
+/// The last part of the address of a WordPress site's API.
+const WORDPRESS: &str = "admin-ajax.php";
+/// Many WordPress hosts drop the usual header before the plugin can see it.
+const TOKEN_HEADER: &str = "X-KomikDex-Token";
 
 const ATTEMPTS: u32 = 4;
 const MAX_RETRY_AFTER: u64 = 60;
@@ -412,8 +418,19 @@ impl Api {
         self.token.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Our plugin answers here, instead of the KomikDex website.
+    pub fn is_wordpress(&self) -> bool {
+        self.base.path().ends_with(WORDPRESS)
+    }
+
     fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.base.clone();
+        if self.is_wordpress() {
+            url.query_pairs_mut()
+                .append_pair("action", "komikdex")
+                .append_pair("route", &segments.join("/"));
+            return url;
+        }
         // Cannot fail: the base is http(s).
         if let Ok(mut path) = url.path_segments_mut() {
             path.pop_if_empty().extend(segments);
@@ -462,13 +479,16 @@ impl Api {
         url.query_pairs_mut()
             .append_pair("search", query)
             .append_pair("limit", &limit.to_string());
-        let page: Page = self.retrying(Method::GET, url, None, false).await?;
+        // Such a list also has what readers do not see yet, so it wants the token.
+        let auth = self.is_wordpress();
+        let page: Page = self.retrying(Method::GET, url, None, auth).await?;
         Ok(page.data)
     }
 
     pub async fn chapters(&self, manga_id: &str) -> Result<Vec<Chapter>> {
         let url = self.url(&["chapters", "by-manga", manga_id]);
-        self.retrying(Method::GET, url, None, false).await
+        self.retrying(Method::GET, url, None, self.is_wordpress())
+            .await
     }
 
     pub async fn presign(&self, request: &PresignRequest<'_>) -> Result<Vec<Presigned>> {
@@ -506,12 +526,17 @@ impl Api {
             .ok()
             .filter(is_safe_url)
             .ok_or_else(|| Error::BadResponse("unusable upload address".into()))?;
+        // Some WordPress hosts refuse every PUT.
+        let method = match self.is_wordpress() {
+            true => Method::POST,
+            false => Method::PUT,
+        };
         let mut attempt = 0;
         loop {
             let body = tokio::fs::File::open(file).await?;
             let sent = self
                 .storage
-                .put(url.clone())
+                .request(method.clone(), url.clone())
                 .header(CONTENT_TYPE, content_type)
                 .header(CONTENT_LENGTH, size)
                 .body(body)
@@ -582,6 +607,9 @@ impl Api {
         if auth {
             let token = self.token().ok_or(Error::NotSignedIn)?;
             request = request.header(AUTHORIZATION, format!("Bearer {}", token.expose()));
+            if self.is_wordpress() {
+                request = request.header(TOKEN_HEADER, token.expose());
+            }
         }
         if let Some(body) = body {
             request = request.json(body);

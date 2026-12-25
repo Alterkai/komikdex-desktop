@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use serde_json::{Value, json};
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn ok(data: Value) -> ResponseTemplate {
@@ -292,4 +292,61 @@ async fn a_refused_replacement_says_the_version_is_too_old() {
         let error = api.replace_pages("c1", &[]).await.unwrap_err();
         assert!(matches!(error, Error::Outdated { .. }), "{error:?}");
     }
+}
+
+#[tokio::test]
+async fn a_wordpress_site_gets_the_route_in_the_query() {
+    let server = MockServer::start().await;
+    let ajax = "/wp-admin/admin-ajax.php";
+    let route = |name: &str| {
+        Mock::given(path(ajax))
+            .and(query_param("action", "komikdex"))
+            .and(query_param("route", name))
+            .and(header("x-komikdex-token", "kdxwp_secret"))
+    };
+    route("chapters/by-manga/12")
+        .respond_with(ok(json!([{"number": 1.5, "groupId": 1}])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // The website lists titles for everyone; here that takes the token too.
+    route("manga")
+        .and(query_param("search", "toko & buku"))
+        .respond_with(ok(json!({"data": [
+            {"id": "12", "title": "Toko", "alternativeTitles": []}
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let site = format!("{}{ajax}", server.uri());
+    let api = Api::new(&site, Some(Secret::new("kdxwp_secret"))).unwrap();
+    assert!(api.is_wordpress());
+    assert_eq!(api.chapters("12").await.unwrap()[0].number, 1.5);
+    assert_eq!(
+        api.search_manga("toko & buku", 5).await.unwrap()[0].id,
+        "12"
+    );
+}
+
+#[tokio::test]
+async fn the_website_gets_neither_the_extra_header_nor_the_token_for_public_lists() {
+    let server = MockServer::start().await;
+    Mock::given(path("/groups/mine"))
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    Mock::given(path("/chapters/by-manga/12"))
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    let api = client(&server);
+    assert!(!api.is_wordpress());
+    api.groups().await.unwrap();
+    api.chapters("12").await.unwrap();
+    let seen = server.received_requests().await.unwrap();
+    assert!(
+        seen.iter()
+            .all(|r| !r.headers.contains_key("x-komikdex-token"))
+    );
+    assert!(!seen[1].headers.contains_key("authorization"));
 }

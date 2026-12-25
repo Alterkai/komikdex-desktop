@@ -72,6 +72,20 @@ A folder is one chapter: its jpg, png and webp files in name order (2 before 10)
 The sign-in token is kept in the Windows Credential Manager. On other systems it is a
 private file in the data directory, meant for development only.
 
+## WordPress
+
+`wordpress/komikdex-uploader` is a plugin that answers the same requests as the KomikDex
+website, for sites with a Themesia manga theme (MangaReader, MangaStream). It goes through
+`wp-admin/admin-ajax.php`, so neither the REST API nor a password for the app is needed.
+Zip that folder and add it under Plugins > Add New > Upload Plugin. Then, for now, only `kdx`
+can use it:
+
+```sh
+kdx --api https://situs.example/wp-admin/admin-ajax.php masuk
+```
+
+`wordpress/tests/run.sh` tests the plugin on a real WordPress; it says what it needs.
+
 ## Releasing
 
 1. Set the version in `[workspace.package]` of `Cargo.toml`, and run `cargo check` so

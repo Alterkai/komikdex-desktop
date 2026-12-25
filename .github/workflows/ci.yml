@@ -44,7 +44,8 @@ jobs:
           - { php: '7.4', wordpress: '5.6' }
           - { php: '8.3', wordpress: '7.2' }
     runs-on: ubuntu-latest
-    container: php:${{ matrix.php }}-cli
+    # Alpine, as it keeps the packages of its old versions.
+    container: php:${{ matrix.php }}-cli-alpine
     services:
       db:
         image: mariadb:10.11
@@ -56,8 +57,7 @@ jobs:
     steps:
       - name: Install what PHP needs
         run: |
-          apt-get update
-          apt-get install -y git libjpeg-dev libpng-dev libwebp-dev
+          apk add bash git libjpeg-turbo-dev libpng-dev libwebp-dev
           docker-php-ext-configure gd --with-jpeg --with-webp
           docker-php-ext-install gd mysqli
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

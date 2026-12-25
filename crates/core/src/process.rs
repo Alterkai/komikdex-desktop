@@ -23,6 +23,8 @@ pub(crate) use budget::Budget;
 pub(crate) use priority::LowPriority;
 
 pub(crate) const MAX_INPUT_PIXELS: u64 = 400_000_000;
+/// 400 megapixels at 4 bytes; more only comes from 16-bit pictures.
+pub(crate) const MAX_DECODED_BYTES: u64 = MAX_INPUT_PIXELS * 4;
 pub(crate) const WEBP_MAX_SIDE: u32 = 16_383;
 
 #[derive(Debug, Clone)]
@@ -261,6 +263,11 @@ impl Job<'_> {
             return Err(Failure::Page(format!(
                 "Gambar terlalu besar ({raw_width}×{raw_height}, lebih dari 400 megapiksel). Kecilkan dulu."
             )));
+        }
+        if decoder.total_bytes() > MAX_DECODED_BYTES {
+            return Err(Failure::Page(
+                "Gambar 16-bit ini terlalu besar. Simpan sebagai 8-bit atau kecilkan dulu.".into(),
+            ));
         }
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
         let turned = matches!(

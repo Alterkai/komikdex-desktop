@@ -196,7 +196,7 @@ pub(super) fn shrink(
     };
     let (raw_width, raw_height) = decoder.dimensions();
     let pixels = u64::from(raw_width) * u64::from(raw_height);
-    if pixels > process::MAX_INPUT_PIXELS {
+    if pixels > process::MAX_INPUT_PIXELS || decoder.total_bytes() > process::MAX_DECODED_BYTES {
         return Ok(Converted::NotWorth);
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);

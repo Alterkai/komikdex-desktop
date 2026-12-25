@@ -48,6 +48,9 @@ pub(super) fn decode(data: &[u8]) -> Option<Picture> {
         .ok()?;
     reader.no_limits();
     let mut decoder = reader.into_decoder().ok()?;
+    if decoder.total_bytes() > process::MAX_DECODED_BYTES {
+        return None;
+    }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);

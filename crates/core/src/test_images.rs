@@ -44,12 +44,13 @@ pub fn with_orientation(jpeg: Vec<u8>, orientation: u8) -> Vec<u8> {
     out
 }
 
-/// A PNG claiming the given size, with no pixel data behind it.
-pub fn huge_png_header(width: u32, height: u32) -> Vec<u8> {
+/// A PNG claiming the given size and bits per channel (RGBA for 16), with no
+/// pixel data behind it.
+pub fn huge_png_header(width: u32, height: u32, depth: u8) -> Vec<u8> {
     let mut chunk = b"IHDR".to_vec();
     chunk.extend(width.to_be_bytes());
     chunk.extend(height.to_be_bytes());
-    chunk.extend([8, 2, 0, 0, 0]);
+    chunk.extend([depth, if depth == 16 { 6 } else { 2 }, 0, 0, 0]);
     let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\x0d".to_vec();
     let crc = crc32(&chunk);
     out.extend(chunk);

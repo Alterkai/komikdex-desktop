@@ -181,16 +181,21 @@ fn reports_every_bad_file_by_name() {
         ("1.jpg", jpeg(600, 800)),
         ("2.jpg", b"not an image".to_vec()),
         ("3.png", png(200, 400)),
-        ("4.png", huge_png_header(30_000, 30_000)),
+        ("4.png", huge_png_header(30_000, 30_000, 8)),
         ("5.webp", animated_webp()),
         ("6.png", png(400, 400)[..60].to_vec()),
+        ("7.png", huge_png_header(20_000, 20_000, 16)),
     ]);
     let failed = failures(run.run());
     let files: Vec<&str> = failed.iter().map(|f| f.file.as_str()).collect();
-    assert_eq!(files, ["2.jpg", "3.png", "4.png", "5.webp", "6.png"]);
+    assert_eq!(
+        files,
+        ["2.jpg", "3.png", "4.png", "5.webp", "6.png", "7.png"]
+    );
     assert!(failed[1].reason.contains("300px"));
     assert!(failed[2].reason.contains("megapiksel"));
     assert!(failed[3].reason.contains("animasi"));
+    assert!(failed[5].reason.contains("16-bit"));
 }
 
 #[test]

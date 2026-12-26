@@ -204,6 +204,11 @@ fn more_than_a_thousand_chapters_go_in_parts() {
     bench.set(|w| w.library.network.as_mut().unwrap().fails_after = Some(1));
     bench.joined();
     bench.visit();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bench.set(|w| w.library.network.as_ref().unwrap().failed) == 0 {
+        assert!(Instant::now() < deadline, "the second part never went out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(bench.posts().len(), 1);
     bench.set(|w| w.library.network.as_mut().unwrap().fails_after = None);
     bench.visit();

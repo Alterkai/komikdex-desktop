@@ -44,6 +44,8 @@ pub struct NetworkWorld {
     pub copies: Vec<(String, usize)>,
     /// Reports that go through before every further one fails.
     pub fails_after: Option<usize>,
+    /// Reports that failed so.
+    pub failed: usize,
 }
 
 /// Putting back files that are gone: missing are the pages whose entry has no object.
@@ -412,6 +414,7 @@ async fn report(
         .fails_after
         .is_some_and(|most| network.posts.len() >= most)
     {
+        network.failed += 1;
         return fail(503, "down");
     }
     let saved = body["saved"].as_array().unwrap();

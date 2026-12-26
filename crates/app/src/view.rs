@@ -6,8 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use komikdex_core::engine::{
-    Account, ChapterId, Draft, DraftTarget, KOMIKDEX, MangaMatch, MangaRef, Outdated, Problem,
-    Queued, QueuedState, Search, Site, SiteId, Snapshot, Update, UpdateState,
+    Account, ChapterId, Draft, DraftTarget, KOMIKDEX, Lookup, MangaMatch, MangaRef, Outdated,
+    Problem, Queued, QueuedState, Search, Site, SiteId, Snapshot, TitleInfo, Update, UpdateState,
 };
 
 use komikdex_core::schedule::{Plan, Publish};
@@ -943,6 +943,113 @@ pub fn search(search: &Search, site: SiteId, typed: &str, suggestions: &[MangaRe
         view.results = search.results.clone();
     }
     view
+}
+
+/// The line shown while an admin views as another role; empty otherwise.
+pub fn viewing_as(snapshot: &Snapshot, clock: Clock) -> String {
+    let Some(view) = &snapshot.komikdex().view_as else {
+        return String::new();
+    };
+    let until = view.until.map_or_else(String::new, |until| {
+        let wall = clock.zone.to_wall(until);
+        format!(" sampai {:02}.{:02}", wall.hour, wall.minute)
+    });
+    format!(
+        "Kamu melihat sebagai {}{until}. Kembali ke Admin lewat website.",
+        view.label
+    )
+}
+
+/// What the manga dialogs are about.
+pub fn picking_subject(series: &str, chapters: usize) -> String {
+    let series = if series.is_empty() {
+        "Tanpa nama"
+    } else {
+        series
+    };
+    format!("Untuk: {series} ({chapters} chapter)")
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct TitlesView {
+    pub results: Vec<TitleInfo>,
+    /// Shown instead of results; empty when there is nothing to say.
+    pub status: String,
+    pub failed: bool,
+    /// What is listed answers what the field says.
+    pub fresh: bool,
+}
+
+/// The AniList results; `lookup` is `None` while the engine has not heard of the dialog.
+pub fn titles(lookup: Option<&Lookup>, typed: &str) -> TitlesView {
+    let mut view = TitlesView::default();
+    let Some(lookup) = lookup else {
+        view.status = "Mencari…".into();
+        return view;
+    };
+    view.fresh = !lookup.busy && lookup.query == typed.trim();
+    if lookup.busy {
+        view.status = "Mencari…".into();
+    } else if let Some(error) = &lookup.error {
+        view.status = error.clone();
+        view.failed = true;
+    } else if lookup.query.is_empty() {
+        view.status = "Ketik judulnya, lalu tekan Enter.".into();
+    } else if lookup.results.is_empty() {
+        view.status = "Tidak ada di AniList. Coba kata lain, atau pilih \"Isi sendiri\".".into();
+    } else {
+        view.results = lookup.results.clone();
+    }
+    view
+}
+
+/// Such as "Manga · 2020 · Kanehito Yamada".
+pub fn title_note(info: &TitleInfo) -> String {
+    let year = info.year.map(|year| year.to_string()).unwrap_or_default();
+    let author = info.authors.first().cloned().unwrap_or_default();
+    let parts = [info.kind.clone(), year, author];
+    let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    parts.join(" · ")
+}
+
+/// In the order of the choices of the form.
+const STATUSES: [&str; 4] = ["ONGOING", "COMPLETED", "HIATUS", "CANCELLED"];
+
+pub fn status_index(status: Option<&str>) -> i32 {
+    let at = STATUSES.iter().position(|&s| Some(s) == status);
+    at.map_or(-1, |at| at as i32)
+}
+
+pub fn status_name(index: i32) -> Option<String> {
+    let name = STATUSES.get(usize::try_from(index).ok()?)?;
+    Some(name.to_string())
+}
+
+/// A list as typed in one field.
+pub fn split(text: &str, separator: char) -> Vec<String> {
+    let entries = text.split(separator).map(str::trim);
+    entries
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The name a title typed by hand starts with: what was searched, unless that is a
+/// link or a number.
+pub fn manual_name(typed: &str, series: &str) -> String {
+    let typed = typed.trim();
+    let reference = typed.contains("://")
+        || typed.contains("anilist.co")
+        || typed.chars().all(|c| c.is_ascii_digit());
+    match reference {
+        true => series.to_string(),
+        false => typed.to_string(),
+    }
+}
+
+/// Safe to hand to the browser.
+pub fn is_web(url: &str) -> bool {
+    url.starts_with("https://")
 }
 
 #[cfg(test)]

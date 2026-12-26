@@ -1,5 +1,13 @@
+#[path = "library/network.rs"]
+mod network;
+#[path = "library/repair.rs"]
+mod repair;
 #[path = "library/scheduled.rs"]
 mod scheduled;
+#[path = "library/scope.rs"]
+mod scope;
+#[path = "library/viewer.rs"]
+mod viewer;
 
 mod common;
 
@@ -193,6 +201,7 @@ impl Bench {
                 reconnect_max: Duration::from_millis(80),
                 notify: Duration::from_millis(2),
                 undo: Duration::from_millis(20),
+                recheck: Duration::from_secs(30),
             },
         }
     }

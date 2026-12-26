@@ -65,6 +65,8 @@ pub(crate) struct SiteOrder {
     pub job: Job,
     /// Manga ids; `None` is all of them.
     pub mangas: Option<Vec<String>>,
+    /// Only chapters of groups the account is a member of.
+    pub only_mine: bool,
     /// Chapters that lacked pages the last time, as in [`Miss::lacks_page`].
     pub known: HashMap<String, String>,
 }
@@ -157,21 +159,21 @@ pub(crate) async fn run(root: &Path, order: Order, cancel: &CancellationToken) -
         // One that does not answer must not keep the others waiting.
         site.job
             .set_patience(several.then_some(Duration::ZERO).or(order.patience));
-        match site.job.online(|| site.job.api.library()).await {
-            Ok(library) => ready.push((site, library)),
+        match wanted(&site).await {
+            Ok((library, groups)) => ready.push((site, library, groups)),
             Err(Error::Network(_)) if several => later.push(site),
             Err(error) => run.done(&site, Err(error), Missed::default())?,
         }
     }
-    for (site, _) in &ready {
+    for (site, ..) in &ready {
         site.job.set_patience(order.patience);
     }
     run.copy(ready).await?;
     let mut patience = order.patience;
     for site in later {
         site.job.set_patience(patience);
-        match site.job.online(|| site.job.api.library()).await {
-            Ok(library) => run.copy(vec![(site, library)]).await?,
+        match wanted(&site).await {
+            Ok((library, groups)) => run.copy(vec![(site, library, groups)]).await?,
             Err(error) => {
                 if matches!(error, Error::Network(_)) {
                     // Waited long enough for the next one as well.
@@ -182,6 +184,17 @@ pub(crate) async fn run(root: &Path, order: Order, cancel: &CancellationToken) -
         }
     }
     Ok(())
+}
+
+/// What is in the library of a site, and the groups it is limited to.
+async fn wanted(site: &SiteOrder) -> Result<(LibraryData, Option<HashSet<i64>>)> {
+    let library = site.job.online(|| site.job.api.library()).await?;
+    if !site.only_mine {
+        return Ok((library, None));
+    }
+    let groups = site.job.online(|| site.job.api.groups()).await?;
+    let mine = groups.iter().filter(|g| g.is_member()).map(|g| g.id);
+    Ok((library, Some(mine.collect())))
 }
 
 struct Run<'a> {
@@ -205,8 +218,8 @@ impl Run<'_> {
         }
     }
 
-    async fn copy(&self, sites: Vec<(SiteOrder, LibraryData)>) -> Result<()> {
-        let Some((first, _)) = sites.first() else {
+    async fn copy(&self, sites: Vec<(SiteOrder, LibraryData, Option<HashSet<i64>>)>) -> Result<()> {
+        let Some((first, ..)) = sites.first() else {
             return Ok(());
         };
         let (folder, at) = (self.root.to_path_buf(), now(&first.job));
@@ -220,7 +233,7 @@ impl Run<'_> {
         })
         .await?;
         let mut writers = Vec::new();
-        for (site, library) in &sites {
+        for (site, library, groups) in &sites {
             let home = site::home(site.job.api.base().as_str());
             let index = contents.take(&home);
             let versions = index.versions();
@@ -229,7 +242,10 @@ impl Run<'_> {
                 .iter()
                 .filter(|c| {
                     let wanted = site.mangas.as_ref();
+                    let of_group =
+                        |mine: &HashSet<i64>| c.group_id.is_some_and(|group| mine.contains(&group));
                     wanted.is_none_or(|w| w.contains(&c.manga_id))
+                        && groups.as_ref().is_none_or(of_group)
                 })
                 .partition(|c| versions.get(&c.id).is_some_and(|v| v.contains(&c.version)));
             site.job.report(Report::Totals {

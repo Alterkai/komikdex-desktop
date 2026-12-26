@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use komikdex_core::engine::{
-    Command, KOMIKDEX, LibraryJobKind, MangaKey, OptimizeFormat, OptimizeSettings, Sample,
-    SampleSide, Snapshot,
+    BackupScope, Command, KOMIKDEX, LibraryJobKind, MangaKey, OptimizeFormat, OptimizeSettings,
+    Sample, SampleSide, Snapshot,
 };
 use slint::{
     ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
@@ -71,13 +71,19 @@ impl Controller {
         let job = lib.job.as_ref();
         let left = job.map_or(0, |job| library::work(job).1);
         let remaining = local.job_estimator.remaining(left);
-        let of = |kind| job.filter(move |job| job.kind == kind);
+        // The backup page also shows the check and the repair of files.
+        let page_of = |kind| match kind {
+            LibraryJobKind::Optimize => SLIM,
+            _ => BACKUP,
+        };
+        let of = |kind| job.filter(move |job| page_of(job.kind) == page_of(kind));
         let blocked = state.get_blocked();
         let panel = |kind, page: i32| {
             let at = library::index(page);
             of(kind).map_or_else(JobView::default, |job| {
                 let stopped = if page == SLIM { outdated } else { blocked };
-                let can_retry = !stopped && !choices.last[at].is_empty();
+                let again = matches!(job.kind, LibraryJobKind::Backup | LibraryJobKind::Optimize);
+                let can_retry = again && !stopped && !choices.last[at].is_empty();
                 library::job_view(job, choices.failures_open[at], can_retry, remaining)
             })
         };
@@ -118,6 +124,25 @@ impl Controller {
         state.set_backup_all(backup.all);
         state.set_backup_empty(backup.empty.into());
         state.set_backup_button(backup.button.into());
+        let scope = library::SCOPES.iter().position(|s| *s == choices.scope);
+        state.set_backup_scope(scope.unwrap_or_default() as i32);
+        let network = library::network(lib, local.memory.clock);
+        state.set_network_shown(network.is_some());
+        if let Some(network) = network {
+            state.set_network_joined(network.joined);
+            state.set_network_title(network.title.into());
+            state.set_network_status(network.status.into());
+            state.set_network_missing(network.missing.into());
+            state.set_network_can_save(!busy && !blocked && !network.save.is_empty());
+        }
+        let checkable = library::checkable(lib, choices);
+        state.set_repair_shown(lib.repair.is_some());
+        if let Some(repair) = lib.repair {
+            state.set_repair_result(library::repair_words(repair).into());
+            state.set_repair_missing(repair.images > 0);
+            state.set_repair_check_ready(!busy && !blocked && !checkable.is_empty());
+            state.set_repair_ready(!busy && !blocked && repair.usable > 0);
+        }
         state.set_backup_ready(!busy && !blocked && !backup.start.is_empty());
         state.set_backup_hint(match of(LibraryJobKind::Optimize) {
             Some(_) if busy => "Tunggu sampai optimasi selesai.".into(),
@@ -135,6 +160,9 @@ impl Controller {
         state.set_slim_button(slim.button.into());
         state.set_slim_ready(!busy && !outdated && !slim.start.is_empty());
         state.set_slim_hint(match of(LibraryJobKind::Backup) {
+            Some(job) if busy && job.kind != LibraryJobKind::Backup => {
+                "Tunggu sampai gambar yang hilang selesai diurus.".into()
+            }
             Some(_) if busy => "Tunggu sampai cadangan selesai disimpan.".into(),
             _ => slim.hint.into(),
         });
@@ -226,6 +254,7 @@ impl Controller {
         if page != 0 {
             self.load_library();
         }
+        self.maybe_ask_network();
     }
 
     /// Ctrl+1, 2 and 3.
@@ -259,14 +288,99 @@ impl Controller {
         self.refresh();
     }
 
-    fn start(&self, page: i32, mangas: Vec<MangaKey>) {
+    pub(super) fn set_backup_scope(&self, at: i32) {
+        let scope = usize::try_from(at)
+            .ok()
+            .and_then(|at| library::SCOPES.get(at));
+        if let Some(&scope) = scope {
+            self.local.borrow_mut().choices.scope = scope;
+            self.refresh();
+        }
+    }
+
+    /// Asks once whether to take part in the backup network: on the backup page,
+    /// once something was saved and nothing else is going on.
+    pub(super) fn maybe_ask_network(&self) {
+        let ask = {
+            let local = self.local.borrow();
+            let lib = &local.snapshot.library;
+            let unanswered = lib.network.as_ref();
+            let unanswered = unanswered.is_some_and(|n| n.joined.is_none() && !n.asked);
+            unanswered
+                && !local.asked_network
+                && self.window.global::<State>().get_page() == BACKUP
+                && lib
+                    .chapters
+                    .iter()
+                    .any(|c| c.site == KOMIKDEX && c.backed_up)
+                && !job_running(&local.snapshot)
+                && local.confirm.is_none()
+                && !local.looking_at_something()
+        };
+        if ask {
+            self.local.borrow_mut().asked_network = true;
+            self.send(Command::NetworkAsked);
+            self.ask_network();
+        }
+    }
+
+    pub(super) fn ask_network(&self) {
+        if self.local.borrow().confirm.is_some() {
+            return;
+        }
+        self.ask(
+            Confirm::Network,
+            "Ikut jaringan cadangan?",
+            "KomikDex mencatat siapa menyimpan chapter apa, supaya yang hilang bisa dicari. \
+             Yang dikirim: akunmu, nama PC ini, chapter yang tersimpan beserta versinya, ukurannya, \
+             pilihan cadanganmu, dan waktunya. Lokasi folder dan isi lain di komputer tidak dikirim. \
+             Admin melihat semuanya, pemimpin grup melihat milik grupnya. \
+             Bisa diubah kapan saja di halaman Cadangan.",
+            "Ikut",
+            "Tidak",
+        );
+    }
+
+    pub(super) fn check_missing(&self) {
+        let mangas = {
+            let local = self.local.borrow();
+            if job_running(&local.snapshot) {
+                return;
+            }
+            library::checkable(&local.snapshot.library, &local.choices)
+        };
+        if !mangas.is_empty() {
+            self.send(Command::CheckMissing(mangas));
+        }
+    }
+
+    pub(super) fn save_uncopied(&self) {
+        let save = {
+            let local = self.local.borrow();
+            if job_running(&local.snapshot) {
+                return;
+            }
+            library::network(&local.snapshot.library, local.memory.clock).map(|n| n.save)
+        };
+        if let Some(save) = save.filter(|save| !save.is_empty()) {
+            self.start(BACKUP, save, BackupScope::Chosen);
+        }
+    }
+
+    fn start(&self, page: i32, mangas: Vec<MangaKey>, scope: BackupScope) {
         {
             let choices = &mut self.local.borrow_mut().choices;
             choices.last[library::index(page)].clone_from(&mangas);
+            if page == BACKUP {
+                choices.last_scope = scope;
+            }
             choices.failures_open = [false; 2];
         }
         self.send(if page == BACKUP {
-            Command::StartBackup(mangas)
+            match scope {
+                BackupScope::Chosen => Command::StartBackup(mangas),
+                scope => Command::StartBackupOf(scope),
+            }
         } else {
             Command::StartOptimize(ids(mangas))
         });
@@ -292,7 +406,8 @@ impl Controller {
         if page == SLIM {
             self.analyse(ids(start));
         } else {
-            self.start(page, start);
+            let scope = self.local.borrow().choices.scope;
+            self.start(page, start, scope);
         }
     }
 
@@ -412,7 +527,11 @@ impl Controller {
         self.close_analysis();
         self.send(Command::SetOptimizeSettings(dialog_settings(&state)));
         let key = |id| MangaKey { site: KOMIKDEX, id };
-        self.start(SLIM, mangas.into_iter().map(key).collect());
+        self.start(
+            SLIM,
+            mangas.into_iter().map(key).collect(),
+            BackupScope::Chosen,
+        );
     }
 
     /// Lists the pages that the last method left alone once more.
@@ -436,6 +555,7 @@ impl Controller {
     }
 
     pub(super) fn retry_job(&self, page: i32) {
+        let scope = self.local.borrow().choices.last_scope;
         let mangas = {
             let local = self.local.borrow();
             if job_running(&local.snapshot) {
@@ -444,7 +564,7 @@ impl Controller {
             local.choices.last[library::index(page)].clone()
         };
         if !mangas.is_empty() {
-            self.start(page, mangas);
+            self.start(page, mangas, scope);
         }
     }
 

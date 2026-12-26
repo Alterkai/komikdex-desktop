@@ -115,7 +115,8 @@ impl Actor {
         let ids = self.sites.iter().map(|site| site.id);
         let sites = ids.filter(|id| due.contains_key(id));
         let sites = sites.map(|id| (id, auto.plan.mangas_of(id))).collect();
-        if self.run_backup(sites, Some(self.uploading.subscribe())) {
+        let (scope, uploading) = (auto.plan.scope(), self.uploading.subscribe());
+        if self.run_backup(sites, scope, Some(uploading)) {
             let auto = &mut self.library.auto;
             auto.running = due;
             auto.by_itself = true;

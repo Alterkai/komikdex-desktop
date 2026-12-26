@@ -1,15 +1,15 @@
 //! The library routes of the stand-in server.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use super::{Shared, World, authorized, fail, ok};
@@ -32,8 +32,41 @@ impl RemoteChapter {
     }
 }
 
+/// The record of who holds what; only this computer reports to it here.
+#[derive(Default)]
+pub struct NetworkWorld {
+    /// Chapter id to version, of this computer.
+    pub reported: BTreeMap<String, String>,
+    /// Bodies of every report.
+    pub posts: Vec<Value>,
+    pub deletes: usize,
+    /// (manga id, copies) as answered.
+    pub copies: Vec<(String, usize)>,
+    /// Reports that go through before every further one fails.
+    pub fails_after: Option<usize>,
+    /// Reports that failed so.
+    pub failed: usize,
+}
+
+/// Putting back files that are gone: missing are the pages whose entry has no object.
+#[derive(Default)]
+pub struct RepairWorld {
+    /// Bodies of every repair.
+    pub posts: Vec<Value>,
+    /// Positions every repair is refused for.
+    pub reject: Vec<usize>,
+    /// The next repair finds that the chapter changed.
+    pub changed: bool,
+    /// Answers for a check are this slow.
+    pub delay: Duration,
+}
+
 #[derive(Default)]
 pub struct LibraryWorld {
+    /// `None` is a website without these routes.
+    pub repair: Option<RepairWorld>,
+    /// `None` is a website without the backup network.
+    pub network: Option<NetworkWorld>,
     pub chapters: Vec<RemoteChapter>,
     pub can_optimize: bool,
     /// The website has none of these routes yet.
@@ -337,10 +370,215 @@ async fn manga(State(world): State<Shared>, Path(id): Path<String>) -> Response 
     }
 }
 
+fn network<'a>(
+    world: &'a mut World,
+    headers: &HeaderMap,
+) -> Result<&'a mut NetworkWorld, Response> {
+    if !authorized(world, headers) {
+        return Err(fail(401, "Unauthorized"));
+    }
+    let network = world.library.network.as_mut();
+    network.ok_or_else(|| fail(404, "Not found"))
+}
+
+async fn backups(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    let mut world = world.lock().unwrap();
+    let network = match network(&mut world, &headers) {
+        Ok(network) => network,
+        Err(refused) => return refused,
+    };
+    let copies: Vec<Value> = network
+        .copies
+        .iter()
+        .map(|(manga, copies)| json!({"mangaId": manga, "chapters": 1, "copies": copies}))
+        .collect();
+    let at = (!network.reported.is_empty()).then_some("2026-12-26T07:05:00.000Z");
+    let reported = network.reported.len();
+    ok(
+        200,
+        json!({"reported": reported, "reportedAt": at, "network": copies}),
+    )
+}
+
+async fn report(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    let network = match network(&mut world, &headers) {
+        Ok(network) => network,
+        Err(refused) => return refused,
+    };
+    if network
+        .fails_after
+        .is_some_and(|most| network.posts.len() >= most)
+    {
+        network.failed += 1;
+        // Not one that is tried again: one failure ends the report.
+        return fail(400, "no");
+    }
+    let saved = body["saved"].as_array().unwrap();
+    let removed = body["removed"].as_array().unwrap();
+    assert!(saved.len() <= 1000 && removed.len() <= 1000);
+    if body["full"] == json!(true) {
+        network.reported.clear();
+    }
+    for chapter in saved {
+        let text = |key: &str| chapter[key].as_str().unwrap().to_string();
+        network.reported.insert(text("id"), text("version"));
+    }
+    for id in removed {
+        network.reported.remove(id.as_str().unwrap());
+    }
+    let count = saved.len();
+    network.posts.push(body);
+    ok(200, json!({"saved": count}))
+}
+
+async fn forget(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    let mut world = world.lock().unwrap();
+    let network = match network(&mut world, &headers) {
+        Ok(network) => network,
+        Err(refused) => return refused,
+    };
+    let removed = network.reported.len();
+    network.reported.clear();
+    network.deletes += 1;
+    ok(200, json!({"removed": removed}))
+}
+
+fn kind_of(entry: &str) -> &'static str {
+    match entry.rsplit('.').next() {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        _ => "image/jpeg",
+    }
+}
+
+/// The chapter, where the website has these routes.
+fn repaired<'a>(
+    world: &'a World,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<&'a RemoteChapter, Response> {
+    if !authorized(world, headers) {
+        return Err(fail(401, "Unauthorized"));
+    }
+    let chapter = world.library.chapters.iter().find(|c| c.id == id);
+    match chapter.filter(|_| world.library.repair.is_some()) {
+        Some(chapter) => Ok(chapter),
+        None => Err(fail(404, "Not found")),
+    }
+}
+
+async fn missing(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let delay = world
+        .lock()
+        .unwrap()
+        .library
+        .repair
+        .as_ref()
+        .map(|r| r.delay);
+    tokio::time::sleep(delay.unwrap_or_default()).await;
+    let world = world.lock().unwrap();
+    let chapter = match repaired(&world, &headers, &id) {
+        Ok(chapter) => chapter,
+        Err(refused) => return refused,
+    };
+    let missing: Vec<Value> = chapter
+        .pages
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| !world.objects.contains_key(*entry))
+        .map(|(index, entry)| json!({"index": index, "type": kind_of(entry)}))
+        .collect();
+    ok(
+        200,
+        json!({"version": chapter.version(), "missing": missing}),
+    )
+}
+
+async fn presign_repair(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    let pages = match repaired(&world, &headers, &id) {
+        Ok(chapter) => chapter.pages.clone(),
+        Err(refused) => return refused,
+    };
+    let files = body["files"].as_array().unwrap().clone();
+    assert!((1..=200).contains(&files.len()), "{}", files.len());
+    let urls: Vec<Value> = files
+        .iter()
+        .map(|file| {
+            let index = file["index"].as_u64().unwrap() as usize;
+            let size = file["size"].as_u64().unwrap();
+            world.next_key += 1;
+            let key = format!("staging/repair/{}", world.next_key);
+            let kind = kind_of(&pages[index]).to_string();
+            world.presigned.insert(key.clone(), (size, kind));
+            let url = format!("{}/storage/{key}?X-Amz-Signature=s", world.base);
+            json!({"index": index, "key": key, "url": url})
+        })
+        .collect();
+    ok(201, json!(urls))
+}
+
+async fn repair(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    let (entries, version) = match repaired(&world, &headers, &id) {
+        Ok(chapter) => (chapter.pages.clone(), chapter.version()),
+        Err(refused) => return refused,
+    };
+    let repair = world.library.repair.as_mut().unwrap();
+    repair.posts.push(body.clone());
+    let changed = std::mem::take(&mut repair.changed);
+    let reject = repair.reject.clone();
+    if changed || body["version"] != json!(version) {
+        return refused(409, json!({"code": "PAGES_CHANGED", "message": "berubah"}));
+    }
+    let pages = body["pages"].as_array().unwrap();
+    assert!((1..=50).contains(&pages.len()), "{}", pages.len());
+    let errors: Vec<Value> = reject
+        .iter()
+        .map(|index| json!({"index": index, "message": "file ditolak"}))
+        .collect();
+    if !errors.is_empty() {
+        let body = json!({"code": "BAD_PAGE", "message": "ditolak", "errors": errors});
+        return refused(422, body);
+    }
+    for page in pages {
+        let index = page["index"].as_u64().unwrap() as usize;
+        let data = world.objects.remove(page["key"].as_str().unwrap());
+        world.objects.insert(entries[index].clone(), data.unwrap());
+    }
+    ok(200, json!({"repaired": pages.len()}))
+}
+
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/manga/{id}", get(manga))
         .route("/desktop/library", get(library))
+        .route("/desktop/library/chapters/{id}/missing", get(missing))
+        .route(
+            "/desktop/library/chapters/{id}/repair/presign",
+            post(presign_repair),
+        )
+        .route("/desktop/library/chapters/{id}/repair", post(repair))
+        .route("/desktop/backups", get(backups).post(report).delete(forget))
         .route("/desktop/library/chapters/{id}", get(chapter))
         .route(
             "/desktop/library/chapters/{id}/replacements/presign",

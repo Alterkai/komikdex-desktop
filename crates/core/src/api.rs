@@ -19,10 +19,14 @@ use crate::library::time::http_date;
 use crate::rules::ImageRules;
 use crate::secret::Secret;
 
+mod titles;
+pub use titles::{CreatedTitle, Existing, Metadata, NewTitle, TitleAccess, TitleGroup};
+
 mod library;
 pub use library::{
-    BadPage, ChapterPages, LibraryChapter, LibraryData, LibraryGroup, LibraryTitle, RemotePage,
-    ReplaceOutcome, Replaced, Replacement, Restored,
+    BackupReport, Backups, BadPage, ChapterPages, Copies, LibraryChapter, LibraryData,
+    LibraryGroup, LibraryTitle, MissingPage, MissingPages, RemotePage, RepairOutcome, RepairSlot,
+    ReplaceOutcome, Replaced, Replacement, Restored, SavedChapter,
 };
 
 pub const DEFAULT_API: &str = "https://komikdex.net/api";
@@ -100,6 +104,17 @@ pub struct Device {
 pub struct Me {
     pub user: User,
     pub device: Device,
+    /// Set while an admin uses the rights of another role. Older servers leave it out.
+    #[serde(default, rename = "viewAs")]
+    pub view_as: Option<ViewAs>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewAs {
+    pub label: String,
+    /// ISO 8601.
+    pub expires_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,6 +141,23 @@ pub struct Group {
     pub id: i64,
     pub slug: String,
     pub name: String,
+    /// `Some(None)` is a group of which this account is no member, such as any
+    /// for staff. Servers that send no role list only the groups it is in.
+    #[serde(default, deserialize_with = "present")]
+    pub role: Option<Option<String>>,
+}
+
+impl Group {
+    pub fn is_member(&self) -> bool {
+        self.role != Some(None)
+    }
+}
+
+/// Keeps a field that is null apart from one that is missing.
+fn present<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -136,6 +168,9 @@ pub struct Manga {
     /// Whatever shape the server uses for it; read it through [`Manga::other_titles`].
     #[serde(default)]
     pub alternative_titles: serde_json::Value,
+    /// Staff did not review it yet; only its group sees it.
+    #[serde(default, rename = "isDraft")]
+    pub is_draft: bool,
 }
 
 impl Manga {
@@ -276,6 +311,7 @@ pub struct Api {
     /// Set once the server refused this version; nothing is sent while it is.
     outdated: RwLock<Option<Outdated>>,
     on_outdated: Option<Hook>,
+    on_forbidden: Option<Hook>,
     /// The time in its last answer, and when that came.
     clock: RwLock<Option<(i64, Instant)>>,
     /// How many pages in a row could not be had from another host.
@@ -338,6 +374,7 @@ impl Api {
             timing: Timing::default(),
             outdated: RwLock::default(),
             on_outdated: None,
+            on_forbidden: None,
             clock: RwLock::default(),
             unreachable: Mutex::default(),
             base,
@@ -353,6 +390,12 @@ impl Api {
     /// that found out returns.
     pub fn with_outdated_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
         self.on_outdated = Some(Box::new(hook));
+        self
+    }
+
+    /// Called when the server answers that the account may not do something.
+    pub fn with_forbidden_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_forbidden = Some(Box::new(hook));
         self
     }
 
@@ -401,6 +444,11 @@ impl Api {
                 hook();
             }
             return Error::Outdated { min_version };
+        }
+        if status == StatusCode::FORBIDDEN.as_u16()
+            && let Some(hook) = &self.on_forbidden
+        {
+            hook();
         }
         Error::Server {
             status,
@@ -488,6 +536,13 @@ impl Api {
         #[derive(Deserialize)]
         struct Page {
             data: Vec<Manga>,
+        }
+        // Signed in to KomikDex, drafts of the own groups are found too.
+        if !self.is_wordpress()
+            && self.has_token()
+            && let Some(list) = self.own_titles(query, limit).await?
+        {
+            return Ok(list);
         }
         let mut url = self.url(&["manga"]);
         url.query_pairs_mut()

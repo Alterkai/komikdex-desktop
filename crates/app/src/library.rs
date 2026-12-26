@@ -1,16 +1,18 @@
 //! The backup page and the optimising page: from the engine's [`Library`]
 //! to rows and words. Pure, like [`crate::view`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use komikdex_core::engine::{
-    Estimate, KOMIKDEX, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
-    MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, SampleSide, Site, SiteId,
+    BackupScope, Estimate, KOMIKDEX, Library, LibraryJob, LibraryJobKind, LibraryJobState,
+    LibraryManga, MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, RepairState,
+    SampleSide, Site, SiteId,
 };
 
 use crate::eta;
 use crate::view::size_words;
+use crate::when::{self, Clock};
 use crate::{JobView, LibraryState, MangaRow, PresetRow, RecentRow};
 
 pub const BACKUP: i32 = 1;
@@ -22,6 +24,10 @@ const SEARCHABLE: usize = 12;
 /// What was chosen on the two pages, kept while the app runs.
 #[derive(Default)]
 pub struct Choices {
+    /// What "Simpan" is of.
+    pub scope: BackupScope,
+    /// That of the last backup, for trying again.
+    pub last_scope: BackupScope,
     /// Backup starts with every manga ticked.
     unticked: HashSet<String>,
     /// Making images smaller starts with none ticked.
@@ -100,6 +106,113 @@ impl Choices {
     }
 }
 
+/// Where the choices stand in the window.
+pub const SCOPES: [BackupScope; 3] = [BackupScope::Mine, BackupScope::All, BackupScope::Chosen];
+
+pub const NO_GROUPS_THERE: &str =
+    "Situs WordPress tidak punya grup, jadi tidak ada yang dicadangkan dari sana.";
+
+/// The mangas with chapters of one's own groups, counted by those alone.
+fn of_my_groups(library: &Library) -> Vec<LibraryManga> {
+    let mut counts: HashMap<(SiteId, &str), (usize, usize)> = HashMap::new();
+    for chapter in library.chapters.iter().filter(|c| c.mine) {
+        let count = counts.entry((chapter.site, &chapter.manga)).or_default();
+        count.0 += 1;
+        count.1 += usize::from(chapter.backed_up);
+    }
+    let counted = library.mangas.iter().filter_map(|manga| {
+        let &(chapters, backed_up) = counts.get(&(manga.site, manga.id.as_str()))?;
+        Some(LibraryManga {
+            chapters,
+            backed_up,
+            ..manga.clone()
+        })
+    });
+    counted.collect()
+}
+
+/// The KomikDex mangas the button for missing files looks at: those listed, and
+/// of the ticked kind only the ticked.
+pub fn checkable(library: &Library, choices: &Choices) -> Vec<String> {
+    let mine = match choices.scope {
+        BackupScope::Mine => of_my_groups(library),
+        _ => Vec::new(),
+    };
+    let listed = match choices.scope {
+        BackupScope::Mine => &mine,
+        _ => &library.mangas,
+    };
+    let all = choices.scope != BackupScope::Chosen;
+    listed
+        .iter()
+        .filter(|m| m.site == KOMIKDEX && (all || choices.is_ticked(BACKUP, &row_key(m))))
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+/// What the last check for missing files found; empty before there was one.
+pub fn repair_words(repair: RepairState) -> String {
+    if !repair.checked {
+        return String::new();
+    }
+    if repair.chapters == 0 {
+        return "Tidak ada gambar yang hilang.".into();
+    }
+    let mut words = format!(
+        "{} chapter kehilangan {} gambar.",
+        repair.chapters, repair.images
+    );
+    let without = repair.images.saturating_sub(repair.usable);
+    if without > 0 {
+        words += &format!(" {without} tidak ada di cadangan.");
+    }
+    words
+}
+
+/// What the backup page says of the backup network.
+pub struct NetworkPanel {
+    pub joined: bool,
+    pub title: &'static str,
+    pub status: String,
+    /// About titles nobody holds; empty when there are none.
+    pub missing: String,
+    /// Those of them that are not completely saved here.
+    pub save: Vec<MangaKey>,
+}
+
+pub fn network(library: &Library, clock: Clock) -> Option<NetworkPanel> {
+    let network = library.network.as_ref()?;
+    let joined = network.joined == Some(true);
+    let status = match network.reported_at {
+        _ if !joined => "KomikDex tidak tahu apa yang tersimpan di komputer ini.".into(),
+        Some(at) => format!(
+            "Laporan terakhir {}: {} chapter.",
+            when::words(at, clock.zone),
+            network.reported
+        ),
+        None => "Belum ada yang dilaporkan.".into(),
+    };
+    let missing = match network.without_copy.len() {
+        0 => String::new(),
+        n => format!("{n} judul belum punya salinan di siapa pun."),
+    };
+    let without =
+        |manga: &&LibraryManga| manga.site == KOMIKDEX && network.without_copy.contains(&manga.id);
+    let save = library.mangas.iter().filter(without);
+    let save = save.filter(|manga| self::missing(manga) > 0);
+    Some(NetworkPanel {
+        joined,
+        title: if joined {
+            "Jaringan cadangan: ikut"
+        } else {
+            "Jaringan cadangan: tidak ikut"
+        },
+        status,
+        missing,
+        save: save.map(LibraryManga::key).collect(),
+    })
+}
+
 /// The list and the main button of one page.
 #[derive(Default)]
 pub struct PageView {
@@ -158,8 +271,16 @@ fn fill_rows(
 
 pub fn backup(library: &Library, choices: &Choices, sites: &[Site]) -> PageView {
     let mut view = PageView::default();
+    let chosen = choices.scope == BackupScope::Chosen;
+    let mine = match choices.scope {
+        BackupScope::Mine => of_my_groups(library),
+        _ => Vec::new(),
+    };
     // Incomplete ones first; the titles are already in order.
-    let mut mangas: Vec<&LibraryManga> = library.mangas.iter().collect();
+    let mut mangas: Vec<&LibraryManga> = match choices.scope {
+        BackupScope::Mine => mine.iter().collect(),
+        _ => library.mangas.iter().collect(),
+    };
     mangas.sort_by_key(|manga| missing(manga) == 0);
     fill_rows(&mut view, BACKUP, &mangas, choices, sites, |manga| {
         let state = match missing(manga) {
@@ -175,15 +296,21 @@ pub fn backup(library: &Library, choices: &Choices, sites: &[Site]) -> PageView 
 
     let total: usize = mangas.iter().map(|manga| manga.chapters).sum();
     let left: usize = mangas.iter().map(|manga| missing(manga)).sum();
+    if choices.scope == BackupScope::Mine && sites.iter().any(|site| site.wordpress) {
+        view.hint = NO_GROUPS_THERE;
+    }
     if total == 0 {
-        view.empty = "Belum ada chapter di situs.";
+        view.empty = match choices.scope {
+            BackupScope::Mine => "Belum ada chapter dari grupmu di situs.",
+            _ => "Belum ada chapter di situs.",
+        };
         view.button = "Simpan".into();
         return view;
     }
     view.summary = format!("{} dari {total} chapter sudah tersimpan", total - left);
     let wanted: Vec<&&LibraryManga> = mangas
         .iter()
-        .filter(|m| missing(m) > 0 && choices.is_ticked(BACKUP, &row_key(m)))
+        .filter(|m| missing(m) > 0 && (!chosen || choices.is_ticked(BACKUP, &row_key(m))))
         .filter(|m| {
             // Such a site is left out until the app is updated.
             let site = sites.iter().find(|site| site.id == m.site);
@@ -506,6 +633,8 @@ pub fn job_view(
     remaining: Option<Duration>,
 ) -> JobView {
     let (doing, done_word) = match job.kind {
+        LibraryJobKind::Check => ("Memeriksa", "diperiksa"),
+        LibraryJobKind::Repair => ("Memulihkan", "diproses"),
         LibraryJobKind::Backup => ("Menyimpan", "tersimpan"),
         LibraryJobKind::Optimize => ("Mengoptimalkan", "dioptimalkan"),
     };
@@ -544,6 +673,7 @@ pub fn job_view(
         let size = size_words(job.bytes);
         amount.push(match job.kind {
             LibraryJobKind::Backup => format!("{size} disalin"),
+            LibraryJobKind::Check | LibraryJobKind::Repair => format!("{size} dikirim"),
             LibraryJobKind::Optimize if amount.is_empty() => format!("Hemat {size}"),
             LibraryJobKind::Optimize => format!("hemat {size}"),
         });
@@ -687,6 +817,8 @@ pub fn at_work(library: &Library) -> Option<&'static str> {
     match &library.job {
         Some(job) if running(job) => Some(match job.kind {
             LibraryJobKind::Backup => "cadangan yang sedang disimpan",
+            LibraryJobKind::Check => "pemeriksaan gambar yang sedang berjalan",
+            LibraryJobKind::Repair => "gambar yang sedang dipulihkan",
             LibraryJobKind::Optimize => "gambar yang sedang dioptimalkan",
         }),
         _ if library.optimized.iter().any(|c| c.restoring) => {

@@ -40,8 +40,12 @@ mod auto_actions;
 mod library_actions;
 #[path = "app/sites.rs"]
 mod site_actions;
+#[path = "app/titles.rs"]
+mod title_actions;
 #[path = "app/update.rs"]
 mod update_actions;
+#[path = "app/viewer.rs"]
+mod viewer_actions;
 #[path = "app/when.rs"]
 mod when_actions;
 
@@ -70,6 +74,8 @@ enum Confirm {
     RestoreImages(String),
     /// While something is at work; "no" means afterwards.
     Update,
+    /// The backup network; "no" is an answer, closing the question is none.
+    Network,
 }
 
 enum Menu {
@@ -85,7 +91,20 @@ struct Picking {
     ids: Vec<ChapterId>,
     suggestions: Vec<MangaRef>,
     typed: String,
+    /// The guessed name of the series, which may be empty.
+    series: String,
     shown: Vec<MangaRef>,
+}
+
+impl Local {
+    /// A dialog that a question must not land on.
+    fn looking_at_something(&self) -> bool {
+        self.picking.is_some()
+            || self.editing.is_some()
+            || self.adding.is_some()
+            || self.planning.is_some()
+            || self.looking.busy()
+    }
 }
 
 #[derive(Default)]
@@ -101,6 +120,9 @@ struct Local {
     job_estimator: Estimator,
     dismissed_notice: Option<String>,
     picking: Option<Picking>,
+    adding: Option<title_actions::Adding>,
+    /// Of the last title dialog.
+    round: u64,
     planning: Option<when_actions::Planning>,
     menu: Option<Menu>,
     confirm: Option<Confirm>,
@@ -108,6 +130,9 @@ struct Local {
     dropped: Vec<PathBuf>,
     geometry: Option<Geometry>,
     choices: Choices,
+    looking: viewer_actions::Looking,
+    /// The question about the backup network was put in this run.
+    asked_network: bool,
     auto: auto_actions::Settings,
     /// Manga ids being analysed, and which page of them is shown.
     preview_from: Vec<String>,
@@ -219,6 +244,7 @@ impl Controller {
         }
         controller.bind();
         controller.bind_auto();
+        controller.bind_viewer();
         match (&controller.engine, failure) {
             (Some(engine), _) => controller.apply(engine.snapshot(), Instant::now()),
             (None, failure) => {
@@ -276,14 +302,17 @@ impl Controller {
         }
         if signed_out {
             self.window.invoke_close_popups();
+            self.forget_looking();
             let mut local = self.local.borrow_mut();
             local.memory = Memory::default();
             local.editing = None;
             local.picking = None;
+            local.adding = None;
             local.planning = None;
             local.confirm = None;
             local.choices = Choices::default();
             local.asked_library = false;
+            local.asked_network = false;
             self.window.global::<State>().set_page(0);
         }
         if no_images {
@@ -295,6 +324,8 @@ impl Controller {
             self.window.invoke_close_library(restoring);
         }
         self.refresh();
+        self.refresh_viewer();
+        self.maybe_ask_network();
         if let Some(news) = news.flatten() {
             self.tell(news);
         }
@@ -373,6 +404,8 @@ impl Controller {
         }
         local.memory.editing = local.editing.is_some();
         local.memory.clock.now = schedule::now();
+        let banner = view::viewing_as(snapshot, local.memory.clock);
+        state.set_viewing_as(banner.into());
         let list = view::drafts(snapshot, &mut local.memory);
         state.set_draft_count(snapshot.drafts.len() as i32);
         state.set_start_count(list.start.len() as i32);
@@ -400,6 +433,7 @@ impl Controller {
         state.set_has_finished(snapshot.queue.iter().any(|c| c.state == QueuedState::Done));
         self.refresh_library(local);
         self.refresh_auto(local);
+        self.refresh_new_title(local);
         let snapshot = &local.snapshot;
 
         if let Some(picking) = &mut local.picking {
@@ -418,6 +452,8 @@ impl Controller {
                     .iter()
                     .map(|manga| SearchItem {
                         title: manga.title.as_str().into(),
+                        waiting: picking.site == KOMIKDEX
+                            && snapshot.unreviewed.contains(&manga.id),
                     })
                     .collect();
                 state.set_search_results(ModelRc::new(VecModel::from(items)));
@@ -442,7 +478,11 @@ impl Controller {
     }
 
     fn pick_manga(&self, key: &str) {
-        let (ids, site) = (self.chapters(key), view::site_of_key(key));
+        self.pick(self.chapters(key), view::site_of_key(key), None);
+    }
+
+    /// Opens the manga search for chapters, with `search` in its field if given.
+    fn pick(&self, ids: Vec<ChapterId>, site: SiteId, search: Option<String>) {
         let (series, suggestions, at) = {
             let local = self.local.borrow();
             let members: Vec<_> = local
@@ -466,23 +506,13 @@ impl Controller {
         };
         let state = self.window.global::<State>();
         state.set_search_title(format!("Pilih manga{at}").into());
-        state.set_search_series(
-            format!(
-                "Untuk: {} ({} chapter)",
-                if series.is_empty() {
-                    "Tanpa nama"
-                } else {
-                    &series
-                },
-                ids.len()
-            )
-            .into(),
-        );
+        state.set_search_series(view::picking_subject(&series, ids.len()).into());
+        state.set_search_can_add(site == KOMIKDEX);
         // With suggestions to show, the field starts empty.
-        let typed = if suggestions.is_empty() {
-            series
-        } else {
-            String::new()
+        let typed = match search {
+            Some(search) => search,
+            None if suggestions.is_empty() => series.clone(),
+            None => String::new(),
         };
         state.set_search_initial(typed.as_str().into());
         state.set_search_results(ModelRc::default());
@@ -491,6 +521,7 @@ impl Controller {
             ids,
             suggestions,
             typed: typed.clone(),
+            series,
             shown: Vec::new(),
         });
         if !typed.is_empty() {
@@ -627,6 +658,7 @@ impl Controller {
             Some(Confirm::Close) => self.quit(),
             Some(Confirm::Update) => self.install(),
             Some(Confirm::RestoreImages(id)) => self.send(Command::RestoreImages(id)),
+            Some(Confirm::Network) => self.send(Command::AnswerNetwork(true)),
             None => {}
         }
     }
@@ -796,6 +828,17 @@ impl Controller {
         on!(on_pick_manga, |this, key| this.pick_manga(&key));
         on!(on_search_edited, |this, text| this.search_edited(text));
         on!(on_choose_manga, |this, index| this.choose_manga(index));
+        on!(on_open_new_title, |this| this.open_new_title());
+        on!(on_retry_titles, |this| this.retry_titles());
+        on!(on_look_up_title, |this| this.look_up_title());
+        on!(on_choose_title, |this, index| this.choose_title(index));
+        on!(on_fill_title, |this| this.fill_title());
+        on!(on_back_to_titles, |this| this.back_to_titles());
+        on!(on_title_edited, |this| this.refresh());
+        on!(on_open_anilist, |this| this.open_anilist());
+        on!(on_add_title, |this| this.add_title());
+        on!(on_use_existing_title, |this| this.use_existing_title());
+        on!(on_find_title, |this| this.find_title());
         on!(on_pause_resume, |this| {
             let paused = this.local.borrow().snapshot.paused;
             this.send(if paused {
@@ -867,6 +910,13 @@ impl Controller {
         on!(on_stop_job, |this| this.send(Command::StopLibraryJob));
         on!(on_retry_job, |this, page| this.retry_job(page));
         on!(on_toggle_failures, |this, page| this.toggle_failures(page));
+        on!(on_set_backup_scope, |this, at| this.set_backup_scope(at));
+        on!(on_join_network, |this| this.ask_network());
+        on!(on_leave_network, |this| this
+            .send(Command::AnswerNetwork(false)));
+        on!(on_save_uncopied, |this| this.save_uncopied());
+        on!(on_check_missing, |this| this.check_missing());
+        on!(on_repair_missing, |this| this.send(Command::RepairMissing));
         on!(on_close_analysis, |this| this.close_analysis());
         on!(on_optimize, |this| this.optimize());
         on!(on_try_stronger, |this| this.try_stronger());
@@ -962,7 +1012,7 @@ impl Controller {
                     this.window.global::<State>().set_drop_hover(false)
                 }
                 WindowEvent::DroppedFile(path) => this.dropped(path.clone()),
-                WindowEvent::Focused(focused) => this.local.borrow_mut().away = !focused,
+                WindowEvent::Focused(focused) => this.focused(*focused),
                 WindowEvent::ModifiersChanged(modifiers) => {
                     this.local.borrow_mut().modifiers = modifiers.state();
                 }
@@ -984,6 +1034,13 @@ impl Controller {
             }
             EventResult::Propagate
         });
+    }
+
+    fn focused(&self, focused: bool) {
+        self.local.borrow_mut().away = !focused;
+        if focused {
+            self.send(Command::CheckAccount);
+        }
     }
 
     fn dropped(self: &Rc<Self>, path: PathBuf) {

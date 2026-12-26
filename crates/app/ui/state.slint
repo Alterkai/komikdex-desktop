@@ -1,5 +1,7 @@
 export enum Screen { loading, signed-out, signing-in, main, broken }
 
+export enum TitleStep { checking, refused, failed, search, form, existing }
+
 export enum MangaState { found, choose, searching }
 
 // A site in the list of sites.
@@ -86,6 +88,15 @@ export struct QueueItem {
 
 export struct SearchItem {
     title: string,
+    // Staff did not review it yet.
+    waiting: bool,
+}
+
+export struct TitleItem {
+    title: string,
+    note: string,
+    // KomikDex has it already.
+    existing: bool,
 }
 
 // Loading and failed only until the first answer; after that the old data stays.
@@ -163,6 +174,8 @@ export global State {
     // And there is no other one to go on with.
     in property <bool> blocked;
     in property <string> outdated-detail;
+    // An admin uses the rights of another role; empty otherwise.
+    in property <string> viewing-as;
 
     // A newer version: the bar over the pages, and the button of the banner above.
     in property <bool> update-bar;
@@ -211,6 +224,34 @@ export global State {
     in property <string> search-status;
     in property <bool> search-failed;
     in property <string> search-caption;
+    // Titles can be added from this search: only on KomikDex.
+    in property <bool> search-can-add;
+
+    // The dialog that adds a title; what is in-out is what the person fills in.
+    in property <TitleStep> title-step;
+    in property <string> title-message;
+    in property <string> title-series;
+    in-out property <string> title-query;
+    // The results are for what the field says.
+    in property <bool> title-fresh;
+    in property <[TitleItem]> title-results;
+    in property <string> title-status;
+    in property <bool> title-failed;
+    in-out property <string> title-name;
+    in-out property <string> title-author;
+    in-out property <int> title-state: -1;
+    in-out property <string> title-genres;
+    in-out property <string> title-others;
+    in-out property <string> title-synopsis;
+    in property <[string]> title-groups;
+    in-out property <int> title-group;
+    in property <string> title-note;
+    in property <bool> title-has-page;
+    in property <bool> title-ready;
+    in property <bool> title-saving;
+    in property <string> title-problem;
+    in property <bool> title-unsure;
+    in property <string> title-existing;
 
     // The dialog for a schedule, or for the time of one chapter.
     in property <string> when-title;
@@ -251,6 +292,22 @@ export global State {
     in property <string> backup-button;
     in property <bool> backup-ready;
     in property <string> backup-hint;
+    // 0 is of one's own groups, 1 all, 2 what is ticked.
+    in property <int> backup-scope: 2;
+    // Files gone from the website; only where it can take them back.
+    in property <bool> repair-shown;
+    // What the last check found; empty before one.
+    in property <string> repair-result;
+    in property <bool> repair-missing;
+    in property <bool> repair-check-ready;
+    in property <bool> repair-ready;
+    // The backup network, where the website has one.
+    in property <bool> network-shown;
+    in property <bool> network-joined;
+    in property <string> network-title;
+    in property <string> network-status;
+    in property <string> network-missing;
+    in property <bool> network-can-save;
     in property <JobView> backup-job;
 
     in property <[MangaRow]> slim-rows;
@@ -340,6 +397,19 @@ export global Actions {
     callback search-edited(text: string);
     callback choose-manga(index: int);
 
+    // Adding a title that is not there.
+    callback open-new-title();
+    callback retry-titles();
+    callback look-up-title();
+    callback choose-title(index: int);
+    callback fill-title();
+    callback back-to-titles();
+    callback title-edited();
+    callback open-anilist();
+    callback add-title();
+    callback use-existing-title();
+    callback find-title();
+
     // The time of one chapter.
     callback edit-time(key: string);
     callback when-edited();
@@ -381,6 +451,17 @@ export global Actions {
     callback toggle-failures(page: int);
     callback restore-backup(choose: bool);
     callback restore-images(key: string);
+
+    // A draft or queued chapter, or a manga of the backup page.
+    callback check-missing();
+    callback repair-missing();
+    callback join-network();
+    callback leave-network();
+    callback save-uncopied();
+    callback set-backup-scope(at: int);
+    callback preview-draft(key: string);
+    callback preview-queued(key: string);
+    callback show-chapters(key: string);
 
     callback close-analysis();
     callback optimize();

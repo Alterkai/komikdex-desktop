@@ -301,6 +301,16 @@ component DraftRow inherits Rectangle {
         Button {
             height: 32px;
             kind: ButtonKind.ghost;
+            text: "Pratinjau";
+            label: "Pratinjau " + root.item.folder;
+            font-size: 13px;
+            text-color: Theme.blue-text;
+            clicked => { Actions.preview-draft(root.item.key); }
+            focused => { root.focused(); }
+        }
+        Button {
+            height: 32px;
+            kind: ButtonKind.ghost;
             icon: @image-url("icons/close.svg");
             label: "Buang " + root.item.folder;
             clicked => { Actions.remove-draft(root.item.key); }

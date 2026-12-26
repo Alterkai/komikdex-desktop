@@ -91,7 +91,7 @@ impl Picture {
         })
     }
 
-    fn rows(&self, top: u32, height: u32) -> Vec<u8> {
+    pub(super) fn rows(&self, top: u32, height: u32) -> Vec<u8> {
         let row = self.width as usize * 3;
         self.pixels[top as usize * row..(top + height) as usize * row].to_vec()
     }

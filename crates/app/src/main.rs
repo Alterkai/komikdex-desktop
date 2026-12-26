@@ -20,6 +20,7 @@ mod sync;
 mod task;
 mod tour;
 mod view;
+mod viewer;
 mod when;
 
 use std::process::ExitCode;

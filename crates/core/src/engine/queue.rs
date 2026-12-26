@@ -434,7 +434,9 @@ impl Actor {
         let Some(site) = self.sites.iter().find(|site| site.id == id) else {
             return;
         };
-        if !site.signed_in() || site.groups.is_empty() {
+        // While another role is viewed the groups are not those of the account:
+        // the server says what it refuses.
+        if !site.signed_in() || site.view_as.is_some() || site.groups.is_empty() {
             return;
         }
         for item in self.queue.iter_mut().filter(|item| item.site == id) {

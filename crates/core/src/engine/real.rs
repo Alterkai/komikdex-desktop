@@ -41,6 +41,9 @@ pub struct Delays {
     pub notify: Duration,
     /// How long something removed can be put back.
     pub undo: Duration,
+    /// Shortest time between two looks at the account because the window came
+    /// back; after a refusal a sixth of it.
+    pub recheck: Duration,
 }
 
 impl Default for Delays {
@@ -52,6 +55,7 @@ impl Default for Delays {
             reconnect_max: Duration::from_secs(5 * 60),
             notify: Duration::from_millis(50),
             undo: Duration::from_secs(10),
+            recheck: Duration::from_secs(30),
         }
     }
 }

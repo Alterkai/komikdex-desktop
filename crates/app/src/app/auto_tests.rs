@@ -55,7 +55,7 @@ fn a_schedule_is_chosen_and_kept() {
 
     auto.set_every(2);
     auto.set_time("7".into());
-    auto.set_which(1);
+    auto.set_which(2);
     auto.invoke_edited();
     assert!(!auto.get_ready() && auto.get_warning(), "no manga yet");
     auto.invoke_save();
@@ -79,6 +79,7 @@ fn a_schedule_is_chosen_and_kept() {
             site: KOMIKDEX,
             id: "ceri".into(),
         }]),
+        mine: false,
         keep_days: Some(90),
     };
     assert_eq!(harness.take(), [Command::SetBackupPlan(plan.clone())]);
@@ -87,7 +88,7 @@ fn a_schedule_is_chosen_and_kept() {
     harness.apply(with(plan));
     auto.set_time("salah".into());
     auto.invoke_open();
-    assert_eq!((auto.get_time(), auto.get_which()), ("07.00".into(), 1));
+    assert_eq!((auto.get_time(), auto.get_which()), ("07.00".into(), 2));
     assert!(auto.get_mangas().row_data(2).unwrap().ticked);
 }
 
@@ -128,4 +129,23 @@ fn the_task_follows_the_plan() {
     assert_eq!(wait_for(2), [Some((20, 0)), None]);
     harness.apply(with(BackupPlan::default()));
     assert!(!auto(&harness).get_closed_warning());
+}
+
+#[test]
+fn a_schedule_of_ones_own_groups_names_no_manga() {
+    let harness = Harness::new(with(BackupPlan::default()));
+    harness.controller.shortcut(1);
+    harness.draw();
+    harness.take();
+    let auto = auto(&harness);
+    auto.invoke_open();
+    auto.set_every(1);
+    auto.set_which(0);
+    auto.invoke_edited();
+    assert!(auto.get_ready());
+    auto.invoke_save();
+    let [Command::SetBackupPlan(plan)] = &harness.take()[..] else {
+        panic!("no plan");
+    };
+    assert_eq!((plan.mine, &plan.mangas), (true, &None));
 }

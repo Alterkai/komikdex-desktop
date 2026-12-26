@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::SiteId;
+use crate::engine::{KOMIKDEX, SiteId};
 use crate::error::{Error, Result};
 use crate::library::backup::Missed;
 use crate::library::store::LibraryStore;
@@ -42,6 +42,29 @@ pub struct MangaKey {
     pub id: String,
 }
 
+/// Which chapters a backup is of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BackupScope {
+    /// Those of the groups the account is a member of.
+    Mine,
+    /// All it can reach.
+    All,
+    /// Mangas the person ticked.
+    #[default]
+    Chosen,
+}
+
+impl BackupScope {
+    /// As the website names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mine => "GROUPS",
+            Self::All => "ALL",
+            Self::Chosen => "CHOSEN",
+        }
+    }
+}
+
 /// When backups start by themselves, for all sites at once, and how long old versions stay after any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -52,6 +75,9 @@ pub struct BackupPlan {
     pub minute: u8,
     /// `None` is all of them, also those and the sites that come later.
     pub mangas: Option<Vec<MangaKey>>,
+    /// Only chapters of the groups the account is a member of; `mangas` is
+    /// `None` then. Plans of older versions have no such field.
+    pub mine: bool,
     /// `None` is for good.
     pub keep_days: Option<u32>,
 }
@@ -63,6 +89,7 @@ impl Default for BackupPlan {
             hour: 20,
             minute: 0,
             mangas: None,
+            mine: false,
             keep_days: Some(DEFAULT_KEEP_DAYS),
         }
     }
@@ -109,14 +136,31 @@ impl BackupPlan {
             .find(|at| *at > now)
     }
 
+    pub fn scope(&self) -> BackupScope {
+        match (self.mine, &self.mangas) {
+            (true, _) => BackupScope::Mine,
+            (false, None) => BackupScope::All,
+            (false, Some(_)) => BackupScope::Chosen,
+        }
+    }
+
     pub fn wants(&self, site: SiteId) -> bool {
+        // Only KomikDex has groups.
+        if self.mine {
+            return site == KOMIKDEX;
+        }
         let mangas = self.mangas.as_ref();
         mangas.is_none_or(|mangas| mangas.iter().any(|manga| manga.site == site))
     }
 
     pub(crate) fn mangas_of(&self, site: SiteId) -> Option<Vec<String>> {
         let of = |manga: &&MangaKey| manga.site == site;
-        let mangas = self.mangas.as_ref()?.iter().filter(of);
+        let mangas = self
+            .mangas
+            .as_ref()
+            .filter(|_| !self.mine)?
+            .iter()
+            .filter(of);
         Some(mangas.map(|manga| manga.id.clone()).collect())
     }
 

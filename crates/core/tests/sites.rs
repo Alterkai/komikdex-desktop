@@ -13,8 +13,8 @@ use common::{Finalize, Shared};
 use komikdex_core::api::Timing;
 use komikdex_core::auth::TokenStore;
 use komikdex_core::engine::{
-    Account, Command, Config, Delays, Engine, KOMIKDEX, MangaMatch, Problem, Queued, QueuedState,
-    RealEngine, SiteId, Snapshot,
+    Account, BackupScope, Command, Config, Delays, Engine, KOMIKDEX, MangaMatch, Problem, Queued,
+    QueuedState, RealEngine, SiteId, Snapshot,
 };
 use komikdex_core::process::ProcessOptions;
 use komikdex_core::schedule::{Plan, Publish, Zone};
@@ -120,6 +120,7 @@ impl Bench {
                 notify: Duration::from_millis(2),
                 // As good as never: what ends it earlier is what matters here.
                 undo: Duration::from_secs(60),
+                recheck: Duration::from_secs(30),
             },
         }
     }
@@ -603,4 +604,16 @@ fn only_a_wordpress_site_is_enough() {
     let s = bench.wait(|s| done(s, WP));
     assert_eq!(s.queue.len(), 1);
     assert_eq!(bench.published(), [vec![], vec![1.0]]);
+}
+
+#[test]
+fn a_backup_of_ones_own_groups_leaves_wordpress_out() {
+    let bench = Bench::both();
+    let folder = bench.files.path().join("cadangan");
+    std::fs::create_dir_all(&folder).unwrap();
+    bench.send(Command::SetBackupFolder(folder.clone()));
+    bench.wait(|s| s.library.backup_folder.as_deref() == Some(folder.as_path()));
+    bench.send(Command::StartBackupOf(BackupScope::Mine));
+    let s = bench.wait(|s| s.library.job.is_some());
+    assert_eq!(s.library.job.unwrap().sites, [KOMIKDEX]);
 }

@@ -11,7 +11,7 @@ use slint::{ComponentHandle, Model};
 
 use crate::headless::{self, settle};
 use crate::task::Registered;
-use crate::{Actions, Auto, State, Tour, app, demo};
+use crate::{Actions, Auto, State, Tour, Viewer, app, demo};
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (mut light, mut size, mut scale) = (false, (1080.0f32, 720.0f32), 2.0f32);
@@ -90,7 +90,35 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let actions = window.global::<Actions>();
     match name.as_str() {
+        "viewer" | "viewer-problem" | "viewer-error" => {
+            let rows = state.get_drafts();
+            let row = rows.iter().find(|row| !row.header && !row.site);
+            actions.invoke_preview_draft(row.ok_or("no chapter to preview")?.key);
+            // The area is measured, then its parts are asked for.
+            for _ in 0..3 {
+                settle();
+                controller.apply(engine.snapshot(), Instant::now());
+            }
+            if name == "viewer-problem" {
+                window.global::<Viewer>().invoke_jump("4".into());
+                settle();
+                controller.apply(engine.snapshot(), Instant::now());
+            }
+        }
+        "backup-chapters" => {
+            let frieren = demo::manga("Frieren: Beyond Journey's End");
+            actions.invoke_show_chapters(format!("0/{}", frieren.id).into());
+        }
         "backup-settings" | "backup-sites-settings" => window.global::<Auto>().invoke_open(),
+        "backup-mine" | "backup-sites-mine" => actions.invoke_set_backup_scope(0),
+        "backup-network-ask" => controller.apply(engine.snapshot(), Instant::now()),
+        "backup-settings-mine" => {
+            let auto = window.global::<Auto>();
+            auto.invoke_open();
+            auto.set_every(1);
+            auto.set_which(0);
+            auto.invoke_edited();
+        }
         "backup-auto-failed" => {
             controller.follow_task(|_| Registered::Failed);
             // It answers from another thread.
@@ -129,6 +157,30 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 actions.invoke_settings_edited();
             }
         }
+        name if name.starts_with("add-title") => {
+            let header = state
+                .get_drafts()
+                .iter()
+                .find(|row| row.header && row.series == "Frieren")
+                .ok_or("no series to add")?;
+            actions.invoke_pick_manga(header.key.clone());
+            settle();
+            actions.invoke_open_new_title();
+            controller.apply(engine.snapshot(), Instant::now());
+            settle();
+            if name == "add-title-existing" {
+                actions.invoke_choose_title(1);
+            } else if name == "add-title-manual" {
+                actions.invoke_fill_title();
+            } else if name != "add-title" {
+                actions.invoke_choose_title(0);
+            }
+            settle();
+            if name == "add-title-lost" {
+                actions.invoke_add_title();
+                controller.apply(engine.snapshot(), Instant::now());
+            }
+        }
         "search" => {
             let header = state
                 .get_drafts()
@@ -159,6 +211,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     title: "Frieren: Prelude".into(),
                 },
             ];
+            found.unreviewed.insert("3".into());
             controller.apply(found, Instant::now());
         }
         "queue" => {

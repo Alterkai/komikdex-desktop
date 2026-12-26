@@ -6,12 +6,13 @@ import { Button, ButtonKind, TextField, CheckBox, ProgressBar, Surface, Muted, L
 
 // The page in one column, starting where the upload page does.
 export component Column inherits Rectangle {
+    in property <length> gap: 10px;
     VerticalLayout {
         x: 16px;
         width: min(root.width - 32px, 1100px);
         padding-top: 12px;
         padding-bottom: 12px;
-        spacing: 10px;
+        spacing: root.gap;
         @children
     }
 }
@@ -164,12 +165,14 @@ export component JobPanel inherits Surface {
 component PickRow inherits Rectangle {
     in property <MangaRow> item;
     in property <int> page;
+    in property <bool> readonly;
     callback focused;
 
     height: 40px;
     background: touch.has-hover ? Theme.surface-2 : transparent;
     // Under the check box, so a click anywhere on the row ticks it.
     touch := TouchArea {
+        enabled: !root.readonly;
         mouse-cursor: pointer;
         clicked => { Actions.tick-manga(root.page, root.item.key); }
     }
@@ -177,7 +180,13 @@ component PickRow inherits Rectangle {
         padding-left: 10px;
         padding-right: 14px;
         spacing: 8px;
-        VerticalLayout {
+        // With no box to say it, the row does.
+        if root.readonly: Rectangle {
+            width: 0;
+            accessible-role: text;
+            accessible-label: root.item.title + ", " + root.item.note;
+        }
+        if !root.readonly: VerticalLayout {
             alignment: center;
             CheckBox {
                 checked: root.item.ticked;
@@ -199,6 +208,19 @@ component PickRow inherits Rectangle {
             color: root.item.done ? Theme.success : Theme.text-secondary;
             accessible-role: none;
         }
+        if root.page == 1: VerticalLayout {
+            alignment: center;
+            Button {
+                height: 30px;
+                kind: ButtonKind.ghost;
+                font-size: 13px;
+                text: "Pratinjau";
+                label: "Pratinjau chapter " + root.item.title;
+                text-color: Theme.blue-text;
+                clicked => { Actions.show-chapters(root.item.key); }
+                focused => { root.focused(); }
+            }
+        }
     }
 }
 
@@ -209,24 +231,26 @@ export component PickList inherits Surface {
     in property <string> search;
     in property <bool> all;
     in property <string> empty;
+    // Nothing to tick: what is listed is what counts.
+    in property <bool> readonly;
 
     vertical-stretch: 1;
     min-height: 96px;
     VerticalLayout {
         padding-top: 2px;
         padding-bottom: 2px;
-        if root.rows.length > 0 || root.searchable: HorizontalLayout {
+        if (root.rows.length > 0 && !root.readonly) || root.searchable: HorizontalLayout {
             height: 46px;
             padding: 6px;
             padding-left: 10px;
             spacing: 8px;
-            CheckBox {
+            if !root.readonly: CheckBox {
                 checked: root.all;
                 enabled: root.rows.length > 0;
                 label: "Pilih semua";
                 toggled => { Actions.tick-all(root.page); }
             }
-            Label {
+            if !root.readonly: Label {
                 text: "Pilih semua";
                 color: Theme.text-secondary;
                 accessible-role: none;
@@ -247,7 +271,7 @@ export component PickList inherits Surface {
                 edited(t) => { Actions.search-mangas(root.page, t); }
             }
         }
-        if root.rows.length > 0 || root.searchable: Rectangle {
+        if (root.rows.length > 0 && !root.readonly) || root.searchable: Rectangle {
             height: 1px;
             background: Theme.border;
         }
@@ -275,6 +299,7 @@ export component PickList inherits Surface {
             for item[index] in root.rows: PickRow {
                 item: item;
                 page: root.page;
+                readonly: root.readonly;
                 focused => { list.reveal(index); }
             }
         }

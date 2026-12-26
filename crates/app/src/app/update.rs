@@ -108,6 +108,9 @@ impl Controller {
 
     pub(super) fn confirm_closed(&self, declined: bool) {
         let kind = self.local.borrow_mut().confirm.take();
+        if declined && matches!(kind, Some(Confirm::Network)) {
+            self.send(Command::AnswerNetwork(false));
+        }
         if declined && matches!(kind, Some(Confirm::Update)) {
             self.local.borrow_mut().update_after = true;
             self.refresh();

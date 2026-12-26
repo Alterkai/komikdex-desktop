@@ -164,7 +164,7 @@ export component SearchDialog inherits Dialog {
                 border-width: index == root.active ? 1px : 0px;
                 border-color: Theme.blue-text;
                 accessible-role: list-item;
-                accessible-label: item.title;
+                accessible-label: item.title + (item.waiting ? ", menunggu ditinjau" : "");
                 accessible-item-selectable: true;
                 accessible-item-selected: index == root.active;
                 accessible-item-index: index;
@@ -173,9 +173,15 @@ export component SearchDialog inherits Dialog {
                 HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
+                    spacing: 10px;
                     Label {
                         text: item.title;
                         overflow: elide;
+                        horizontal-stretch: 1;
+                        accessible-role: none;
+                    }
+                    if item.waiting: Muted {
+                        text: "Menunggu ditinjau";
                         accessible-role: none;
                     }
                 }
@@ -187,7 +193,12 @@ export component SearchDialog inherits Dialog {
         }
     }
     HorizontalLayout {
-        alignment: end;
+        spacing: 8px;
+        if State.search-can-add: Button {
+            text: "Judul belum ada? Tambahkan";
+            clicked => { Actions.open-new-title(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
         Button {
             text: "Batal";
             clicked => { root.dismissed(); }

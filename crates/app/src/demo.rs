@@ -6,11 +6,13 @@ use std::time::Duration;
 
 use komikdex_core::PageFailure;
 use komikdex_core::engine::{
-    Account, Adding, AutoBackup, BackupPlan, BackupTrouble, ChapterId, Command, Draft, DraftTarget,
-    Engine, Estimate, Every, GroupRef, JobSteps, KOMIKDEX, Library, LibraryFailure, LibraryJob,
-    LibraryJobKind, LibraryJobState, LibraryManga, MangaKey, MangaMatch, MangaRef, OnChange,
-    OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Removed, Sample,
-    SampleSide, Site, SiteBackup, SiteId, Snapshot, Update, UpdateState,
+    AccessState, Account, Adding, AddingTitle, AutoBackup, BackupPlan, BackupTrouble, ChapterId,
+    Command, Draft, DraftTarget, Engine, Estimate, Every, GroupRef, JobSteps, KOMIKDEX, Library,
+    LibraryEntry, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
+    Lookup, MangaKey, MangaMatch, MangaRef, Network, OnChange, OptimizeSettings, OptimizedChapter,
+    Outdated, Problem, Queued, QueuedState, Removed, RepairState, Sample, SampleSide, SaveProblem,
+    Site, SiteBackup, SiteId, Snapshot, TILE, TitleInfo, Update, UpdateState, ViewAs, ViewPage,
+    ViewSource, ViewTile, Viewing, shown_height, shown_width,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -46,6 +48,8 @@ struct Demo {
     /// Ticks left until dropped folders are read.
     scanning: u32,
     added: Vec<PathBuf>,
+    /// Of the scene.
+    name: String,
 }
 
 pub struct DemoEngine {
@@ -112,7 +116,44 @@ fn blog(account: Account) -> Site {
         groups_known: true,
         offline: false,
         outdated: None,
+        view_as: None,
     }
+}
+
+/// What AniList would say: one new title, one KomikDex has and one more.
+fn anilist() -> Vec<TitleInfo> {
+    let synopsis = "Frieren, seorang penyihir elf, ikut pahlawan Himmel mengalahkan Raja Iblis. \
+                    Puluhan tahun kemudian ia memulai perjalanan baru untuk mengenal manusia.";
+    let entry = |title: &str, year, author: &str| TitleInfo {
+        anilist_id: Some(118586),
+        title: title.into(),
+        status: Some("ONGOING".into()),
+        kind: "Manga".into(),
+        year: Some(year),
+        authors: vec![author.into()],
+        url: "https://anilist.co/manga/118586".into(),
+        ..Default::default()
+    };
+    vec![
+        TitleInfo {
+            alternative_titles: vec!["Sousou no Frieren".into(), "葬送のフリーレン".into()],
+            synopsis: synopsis.into(),
+            genres: vec!["Adventure".into(), "Drama".into(), "Fantasy".into()],
+            ..entry("Frieren: Beyond Journey's End", 2020, "Kanehito Yamada")
+        },
+        TitleInfo {
+            existing: Some(manga("Frieren: Prelude")),
+            ..entry("Frieren: Prelude", 2024, "Mei Hachimoku")
+        },
+        TitleInfo {
+            kind: "One Shot".into(),
+            ..entry(
+                "Frieren Official Anthology with a Title Too Long to Fit",
+                2023,
+                "Various Artists",
+            )
+        },
+    ]
 }
 
 fn rani() -> Account {
@@ -320,13 +361,93 @@ fn sample_library() -> Library {
         })
         .collect();
     mangas.sort_by(|a, b| a.title.cmp(&b.title));
+    // Every other manga is of the account's group, and so is half of one.
+    let chapters = mangas
+        .iter()
+        .enumerate()
+        .flat_map(|(at, manga)| {
+            (1..=manga.chapters).map(move |number| LibraryEntry {
+                site: KOMIKDEX,
+                manga: manga.id.clone(),
+                id: format!("{}-{number}", manga.id),
+                number: number as f64,
+                group: "Tim Senja".into(),
+                pages: 36,
+                backed_up: number <= manga.backed_up,
+                mine: at % 2 == 1 || (at == 0 && number > manga.chapters / 2),
+            })
+        })
+        .collect();
     Library {
+        chapters: Arc::new(chapters),
         loaded: true,
         can_optimize: true,
         backup_folder: Some(PathBuf::from("C:/Users/rani/Documents/KomikDex Cadangan")),
         mangas,
         ..Default::default()
     }
+}
+
+/// A chapter with a strip among its pages and one that is broken.
+fn viewing(scene: &str, round: u64, title: String) -> Viewing {
+    let page = |name: String, size| ViewPage {
+        name,
+        size,
+        problem: None,
+    };
+    let mut pages: Vec<ViewPage> = (1..=38)
+        .map(|n| page(format!("{n:03}.png"), Some((760, 1080))))
+        .collect();
+    pages[1] = page("002.png".into(), Some((760, 5200)));
+    pages[3].size = None;
+    pages[3].problem = Some("Gambar ini tidak bisa dibaca. Filenya mungkin rusak.".into());
+    let failed = scene == "viewer-error";
+    Viewing {
+        round,
+        title,
+        busy: false,
+        error: failed.then(|| "Tidak ada internet. Coba lagi nanti.".into()),
+        pages: Arc::new(if failed { Vec::new() } else { pages }),
+        tiles: Arc::default(),
+    }
+}
+
+/// Panels with something in them, as far as this part of the page goes.
+fn view_tile(page: &ViewPage, index: usize, tile: u32, wanted: u32) -> Option<ViewTile> {
+    let natural = page.size?;
+    let width = shown_width(natural.0, wanted);
+    let full = shown_height(natural, width);
+    let from = tile.checked_mul(TILE)?;
+    let height = full.checked_sub(from).filter(|h| *h > 0)?.min(TILE);
+    let unit = width as f32 / 760.0;
+    let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+    for y in 0..height {
+        let down = (from + y) as f32 / unit;
+        let (panel, within) = ((down / 360.0) as usize, down % 360.0);
+        for x in 0..width {
+            let across = x as f32 / unit;
+            let inside = (36.0..724.0).contains(&across) && (24.0..336.0).contains(&within);
+            let edge =
+                inside && !((40.0..720.0).contains(&across) && (28.0..332.0).contains(&within));
+            let cx = 180.0 + ((panel + index) % 3) as f32 * 190.0;
+            let far = ((across - cx).powi(2) + (within - 180.0).powi(2)).sqrt();
+            let shade = match () {
+                _ if edge => 30,
+                _ if !inside => 250,
+                _ if (78.0..82.0).contains(&far) => 40,
+                _ if far < 80.0 => 236,
+                _ => 150 + (((across + within * 2.0) / 40.0) as u32 % 5) as u8 * 18,
+            };
+            pixels.extend([shade; 3]);
+        }
+    }
+    Some(ViewTile {
+        page: index,
+        tile,
+        width,
+        height,
+        pixels: Arc::new(pixels),
+    })
 }
 
 /// Screentone, line art and noise, with some of it gone afterwards.
@@ -470,7 +591,7 @@ fn library_scene(name: &str) -> Library {
         "backup-auto" | "backup-auto-failed" | "backup-settings" => {
             library.auto = auto_backup(name);
         }
-        "backup-sites" | "backup-sites-settings" => {
+        "backup-sites" | "backup-sites-settings" | "backup-sites-mine" => {
             library.auto = auto_backup(name);
             let titles = ["Frieren: Beyond Journey's End", "Vinland Saga"];
             library.mangas.extend(titles.map(|title| LibraryManga {
@@ -539,6 +660,40 @@ fn library_scene(name: &str) -> Library {
             library.optimized = optimized();
         }
         "slim-recent" => library.optimized = optimized(),
+        "backup-repair" | "backup-repair-found" | "backup-repair-checking" | "backup-repairing" => {
+            let found = name == "backup-repair-found";
+            library.repair = Some(RepairState {
+                checked: found,
+                chapters: if found { 3 } else { 0 },
+                images: if found { 12 } else { 0 },
+                usable: if found { 10 } else { 0 },
+            });
+            let kind = match name {
+                "backup-repair-checking" => Some(LibraryJobKind::Check),
+                "backup-repairing" => Some(LibraryJobKind::Repair),
+                _ => None,
+            };
+            library.job = kind.map(|kind| {
+                let checking = kind == LibraryJobKind::Check;
+                LibraryJob {
+                    pages_done: if checking { 0 } else { 6 },
+                    pages_total: if checking { 0 } else { 10 },
+                    bytes: if checking { 0 } else { 2_300_000 },
+                    ..library_job(kind, LibraryJobState::Running)
+                }
+            });
+        }
+        "backup-network" | "backup-network-ask" | "backup-network-off" => {
+            let asking = name == "backup-network-ask";
+            let joined = (!asking).then_some(name == "backup-network");
+            library.network = Some(Network {
+                joined,
+                asked: !asking,
+                reported: if joined == Some(true) { 117 } else { 0 },
+                reported_at: (joined == Some(true)).then(|| schedule::now() - 3600),
+                without_copy: [TITLES[0], TITLES[2]].map(|t| manga(t).id).to_vec(),
+            });
+        }
         _ => {}
     }
     library
@@ -556,6 +711,16 @@ pub fn scene(name: &str) -> Snapshot {
             }
         }
         "drafts" | "search" => snapshot.drafts = sample_drafts(),
+        name if name.starts_with("viewer") => snapshot.drafts = sample_drafts(),
+        name if name.starts_with("add-title") => snapshot.drafts = sample_drafts(),
+        "view-as" => {
+            snapshot.drafts = sample_drafts();
+            snapshot.queue = sample_queue();
+            snapshot.sites[0].view_as = Some(ViewAs {
+                label: "Uploader".into(),
+                until: Some(schedule::now() + 3600),
+            });
+        }
         "queue" => snapshot.queue = sample_queue(),
         "both" => {
             snapshot.drafts = sample_drafts();
@@ -1016,6 +1181,85 @@ impl Demo {
                 }
                 check(snapshot);
             }
+            // Imitated without the wait.
+            Command::CheckMissing(_) => {
+                snapshot.library.job =
+                    Some(library_job(LibraryJobKind::Check, LibraryJobState::Running));
+            }
+            Command::RepairMissing => {
+                snapshot.library.job = Some(library_job(
+                    LibraryJobKind::Repair,
+                    LibraryJobState::Running,
+                ));
+            }
+            Command::NetworkAsked => {
+                if let Some(network) = &mut snapshot.library.network {
+                    network.asked = true;
+                }
+            }
+            Command::AnswerNetwork(join) => {
+                if let Some(network) = &mut snapshot.library.network {
+                    network.joined = Some(join);
+                    network.asked = true;
+                    network.reported = if join { 117 } else { 0 };
+                    network.reported_at = join.then(schedule::now);
+                }
+            }
+            Command::OpenViewer(source) => {
+                let title = match source {
+                    ViewSource::Folder { title, .. } | ViewSource::Chapter { title, .. } => title,
+                };
+                let round = snapshot.viewing.as_ref().map_or(0, |v| v.round);
+                snapshot.viewing = Some(viewing(&self.name, round + 1, title));
+            }
+            Command::ViewPages(want) => {
+                if let Some(viewing) = &mut snapshot.viewing {
+                    let tiles = want.tiles.iter().filter_map(|&(page, tile)| {
+                        view_tile(viewing.pages.get(page)?, page, tile, want.width)
+                    });
+                    viewing.tiles = Arc::new(tiles.collect());
+                }
+            }
+            Command::CloseViewer => snapshot.viewing = None,
+            Command::OpenNewTitle(round, query) => {
+                let groups = snapshot.komikdex().groups.clone();
+                let refused = self.name == "add-title-denied";
+                snapshot.adding_title = AddingTitle {
+                    round,
+                    access: match refused {
+                        true => AccessState::No,
+                        false => AccessState::Groups(groups),
+                    },
+                    lookup: Lookup {
+                        results: anilist(),
+                        query,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+            }
+            Command::LookUpTitle(query) => {
+                snapshot.adding_title.lookup = Lookup {
+                    results: anilist(),
+                    query,
+                    ..Default::default()
+                };
+            }
+            // Loses the answer in the scene that shows that.
+            Command::AddTitle(ids, title) if self.name != "add-title-lost" => {
+                let manga = manga(&title.title);
+                snapshot.unreviewed.insert(manga.id.clone());
+                snapshot.adding_title.added = true;
+                self.apply(Command::SetManga(ids, KOMIKDEX, manga));
+            }
+            Command::AddTitle(..) => {
+                snapshot.adding_title.problem = Some(SaveProblem {
+                    message: "Jawaban situs tidak sampai, jadi belum pasti judulnya sudah dibuat. \
+                              Cari dulu judulnya sebelum menambahkan lagi."
+                        .into(),
+                    unsure: true,
+                });
+            }
             Command::SetNumber(id, number) => {
                 if let Some(d) = snapshot.drafts.iter_mut().find(|d| d.id == id) {
                     d.number = number;
@@ -1113,7 +1357,7 @@ impl Demo {
                 auto.next = plan.next(schedule::now(), Zone::default());
                 auto.plan = plan;
             }
-            Command::StartBackup(_) => {
+            Command::StartBackup(_) | Command::StartBackupOf(_) => {
                 snapshot.library.job = Some(library_job(
                     LibraryJobKind::Backup,
                     LibraryJobState::Running,
@@ -1155,6 +1399,7 @@ impl Demo {
             Command::RestoreBackup(_) => {}
             Command::RestoreImages(id) => snapshot.library.optimized.retain(|c| c.id != id),
             Command::CheckVersion => snapshot.sites[0].outdated = None,
+            Command::CheckAccount => {}
             Command::DownloadUpdate => {
                 if let Some(update) = &mut snapshot.update {
                     update.state = UpdateState::Downloading { percent: 0 };
@@ -1187,6 +1432,7 @@ impl DemoEngine {
                 searching: 0,
                 scanning: 0,
                 added: Vec::new(),
+                name: name.into(),
             }),
             wake: Condvar::new(),
             on_change,

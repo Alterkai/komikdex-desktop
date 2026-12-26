@@ -416,3 +416,106 @@ async fn a_host_that_is_gone_is_not_asked_four_times_for_every_page() {
     assert!(api.get_page(&page, &to).await.is_err());
     assert_eq!(asked().await, before + 4);
 }
+
+#[tokio::test]
+async fn signed_out_the_old_search_is_used() {
+    let server = MockServer::start().await;
+    Mock::given(path("/manga"))
+        .respond_with(ok(json!({"data": [{"id": "a", "title": "A"}]})))
+        .mount(&server)
+        .await;
+    let api = Api::new(&server.uri(), None).unwrap();
+    assert_eq!(api.search_manga("a", 10).await.unwrap()[0].id, "a");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn signed_in_drafts_are_found_and_an_older_server_still_works() {
+    let server = MockServer::start().await;
+    Mock::given(path("/desktop/titles"))
+        .and(header("authorization", "Bearer kdxd_secret"))
+        .and(query_param("search", "a"))
+        .respond_with(ok(json!([{"id": "d", "title": "A", "isDraft": true}])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/desktop/titles"))
+        .respond_with(fail(404, "Not Found"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/manga"))
+        .respond_with(ok(json!({"data": [{"id": "a", "title": "A"}]})))
+        .mount(&server)
+        .await;
+    let api = client(&server);
+    let new = api.search_manga("a", 10).await.unwrap();
+    assert!(new[0].is_draft);
+    let old = api.search_manga("a", 10).await.unwrap();
+    assert_eq!((old[0].id.as_str(), old[0].is_draft), ("a", false));
+}
+
+#[tokio::test]
+async fn an_older_server_lets_nobody_add_titles() {
+    let server = MockServer::start().await;
+    Mock::given(path("/desktop/titles/access"))
+        .respond_with(fail(404, "Not Found"))
+        .mount(&server)
+        .await;
+    let access = client(&server).title_access().await.unwrap();
+    assert!(!access.direct && access.groups.is_empty());
+}
+
+#[tokio::test]
+async fn titles_and_lookups_are_never_sent_twice() {
+    let server = MockServer::start().await;
+    Mock::given(path("/desktop/titles"))
+        .respond_with(fail(503, "down"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/desktop/titles/metadata"))
+        .and(query_param("title", "https://anilist.co/manga/7"))
+        .respond_with(fail(429, "Terlalu sering.").insert_header("retry-after", "20"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let api = client(&server);
+    let title = NewTitle {
+        title: "A".into(),
+        ..Default::default()
+    };
+    assert!(api.create_title(&title).await.is_err());
+    let error = api
+        .title_metadata("https://anilist.co/manga/7")
+        .await
+        .unwrap_err();
+    assert_eq!(error.message(), "Terlalu sering. Coba lagi dalam 20 detik.");
+}
+
+#[test]
+fn view_as_may_be_missing_null_or_filled() {
+    let me = |extra: Value| {
+        let mut body = json!({
+            "user": {"id": 1, "username": "a", "displayName": null},
+            "device": {"id": 1, "name": "PC"},
+        });
+        if let Value::Object(extra) = extra {
+            body.as_object_mut().unwrap().extend(extra);
+        }
+        serde_json::from_value::<Me>(body).unwrap().view_as
+    };
+    assert!(me(json!({})).is_none());
+    assert!(me(json!({"viewAs": null})).is_none());
+    let filled = me(json!({"viewAs": {"label": "Uploader", "expiresAt": "2027-01-21T00:00:00Z"}}));
+    assert_eq!(filled.unwrap().label, "Uploader");
+}
+
+#[test]
+fn a_group_without_a_role_is_ones_own_unless_it_says_otherwise() {
+    let group = |role: &str| -> Group {
+        serde_json::from_str(&format!(r#"{{"id":1,"slug":"a","name":"A"{role}}}"#)).unwrap()
+    };
+    assert!(group("").is_member());
+    assert!(group(r#","role":"LEADER""#).is_member());
+    assert!(!group(r#","role":null"#).is_member());
+}

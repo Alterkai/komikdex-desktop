@@ -3,14 +3,16 @@
 //! The window sends [`Command`]s and draws the latest [`Snapshot`]; it holds no
 //! upload state of its own. Commands return at once, work happens elsewhere.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::schedule::{Plan, Publish};
 
+pub use crate::api::NewTitle;
 pub use crate::library::auto::{
-    AutoBackup, BackupPlan, BackupTrouble, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS, MangaKey,
-    SiteBackup,
+    AutoBackup, BackupPlan, BackupScope, BackupTrouble, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS,
+    MangaKey, SiteBackup,
 };
 pub(crate) use queue::is_offline;
 pub use real::{Config, Delays, KeepAwake, OpenBrowser, RealEngine, SiteTokens};
@@ -46,6 +48,13 @@ pub enum Command {
     SearchManga(SiteId, String),
     /// Applies to every listed chapter, so a whole series is corrected at once.
     SetManga(Vec<ChapterId>, SiteId, MangaRef),
+    /// Starts [`Snapshot::adding_title`] over under this number: asks what the
+    /// account may do on KomikDex, and looks the text up on AniList.
+    OpenNewTitle(u64, String),
+    /// A title, an AniList link or its number.
+    LookUpTitle(String),
+    /// Adds a title to KomikDex, which these chapters then get as if chosen.
+    AddTitle(Vec<ChapterId>, Box<NewTitle>),
     /// The text as typed; an unusable one is kept and reported in `problems`.
     SetNumber(ChapterId, String),
     SetTitle(ChapterId, String),
@@ -73,6 +82,16 @@ pub enum Command {
     SetBackupPlan(BackupPlan),
     /// Copies what the backup folder does not have yet.
     StartBackup(Vec<MangaKey>),
+    /// Backs up without ticking: all of it, or what is of the account's groups.
+    StartBackupOf(BackupScope),
+    /// The question about the backup network was shown.
+    NetworkAsked,
+    /// Looks for chapters of these KomikDex mangas whose files are gone.
+    CheckMissing(Vec<String>),
+    /// Puts back from the backup what the last check found.
+    RepairMissing,
+    /// Whether to tell KomikDex what this computer holds; no takes it back.
+    AnswerNetwork(bool),
     /// Manga ids, as below of KomikDex. Replaces heavy pages on the website with smaller ones.
     StartOptimize(Vec<String>),
     /// How later optimising converts pages; ignored while one runs.
@@ -98,8 +117,17 @@ pub enum Command {
     RestoreBackup(PathBuf),
     /// Chapter id. Puts back the pages that an optimisation replaced.
     RestoreImages(String),
+    /// Shows the pages of a chapter, see [`Snapshot::viewing`].
+    OpenViewer(ViewSource),
+    /// The parts of it that the window shows now.
+    ViewPages(ViewWant),
+    /// Stops all work for it.
+    CloseViewer,
     /// Leaves [`Site::outdated`] and asks those servers once more.
     CheckVersion,
+    /// The window is in front again: what the account may do may have changed.
+    /// Asked of KomikDex at most once per [`Delays::recheck`].
+    CheckAccount,
     /// Fetches the installer of [`Snapshot::update`].
     DownloadUpdate,
     CancelUpdate,
@@ -119,6 +147,9 @@ pub struct Snapshot {
     pub removed: Option<Removed>,
     pub paused: bool,
     pub search: Search,
+    pub adding_title: AddingTitle,
+    /// Ids of KomikDex titles that staff did not review yet, as far as seen.
+    pub unreviewed: BTreeSet<String>,
     /// True while dropped folders are being read.
     pub scanning: bool,
     /// Something the person should know that belongs to no single chapter.
@@ -127,6 +158,8 @@ pub struct Snapshot {
     pub library: Library,
     /// A newer version that was published.
     pub update: Option<Update>,
+    /// The chapter whose pages are being looked at.
+    pub viewing: Option<Viewing>,
 }
 
 impl Default for Snapshot {
@@ -139,10 +172,13 @@ impl Default for Snapshot {
             removed: None,
             paused: false,
             search: Search::default(),
+            adding_title: AddingTitle::default(),
+            unreviewed: BTreeSet::new(),
             scanning: false,
             notice: None,
             library: Library::default(),
             update: None,
+            viewing: None,
         }
     }
 }
@@ -177,6 +213,17 @@ pub struct Site {
     /// The server no longer accepts this version: nothing is sent to it, and
     /// what was running waits.
     pub outdated: Option<Outdated>,
+    /// An admin uses the rights of another role. Only on KomikDex.
+    pub view_as: Option<ViewAs>,
+}
+
+/// Only the website can end it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewAs {
+    /// Of the role.
+    pub label: String,
+    /// Unix seconds; `None` when the server's text could not be read.
+    pub until: Option<i64>,
 }
 
 impl Site {
@@ -192,6 +239,7 @@ impl Site {
             groups_known: false,
             offline: false,
             outdated: None,
+            view_as: None,
         }
     }
 
@@ -290,6 +338,68 @@ pub struct Search {
     pub busy: bool,
     pub results: Vec<MangaRef>,
     pub error: Option<String>,
+}
+
+/// The latest [`Command::OpenNewTitle`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AddingTitle {
+    pub round: u64,
+    pub access: AccessState,
+    pub lookup: Lookup,
+    pub saving: bool,
+    pub problem: Option<SaveProblem>,
+    /// The title is there and the chapters have it.
+    pub added: bool,
+}
+
+/// Whether the account may add titles.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum AccessState {
+    #[default]
+    Checking,
+    No,
+    /// Staff: a new title is public at once.
+    Direct,
+    /// For one of these groups, and staff review it.
+    Groups(Vec<GroupRef>),
+    Failed(String),
+}
+
+/// The latest [`Command::LookUpTitle`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Lookup {
+    pub query: String,
+    pub busy: bool,
+    pub results: Vec<TitleInfo>,
+    pub error: Option<String>,
+}
+
+/// A title as AniList has it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TitleInfo {
+    pub anilist_id: Option<i64>,
+    pub mal_id: Option<i64>,
+    pub title: String,
+    pub alternative_titles: Vec<String>,
+    pub synopsis: String,
+    pub genres: Vec<String>,
+    /// "ONGOING", "COMPLETED", "HIATUS" or "CANCELLED".
+    pub status: Option<String>,
+    /// Such as "Manhwa"; may be empty.
+    pub kind: String,
+    pub year: Option<i32>,
+    pub authors: Vec<String>,
+    /// Its page on AniList.
+    pub url: String,
+    /// KomikDex has it already.
+    pub existing: Option<MangaRef>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveProblem {
+    pub message: String,
+    /// The title may have been made all the same.
+    pub unsure: bool,
 }
 
 /// A folder that was added but not started yet.
@@ -419,6 +529,8 @@ pub struct Library {
     pub error: Option<String>,
     /// Those of one site together, by title.
     pub mangas: Vec<LibraryManga>,
+    /// Their chapters, by site, manga and number.
+    pub chapters: Arc<Vec<LibraryEntry>>,
     /// Whether this account may replace pages.
     pub can_optimize: bool,
     pub settings: OptimizeSettings,
@@ -433,6 +545,10 @@ pub struct Library {
     pub optimized: Vec<OptimizedChapter>,
     /// Backups that start by themselves.
     pub auto: AutoBackup,
+    /// `None` where there is no backup network to speak of.
+    pub network: Option<Network>,
+    /// `None` where the website cannot take back missing files.
+    pub repair: Option<RepairState>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -544,6 +660,22 @@ pub struct LibraryManga {
     pub heavy_pages: usize,
 }
 
+/// A chapter of a [`LibraryManga`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LibraryEntry {
+    pub site: SiteId,
+    pub manga: String,
+    pub id: String,
+    pub number: f64,
+    /// Empty where there are no groups.
+    pub group: String,
+    pub pages: usize,
+    /// The backup folder holds its present version.
+    pub backed_up: bool,
+    /// Of a group the account is a member of.
+    pub mine: bool,
+}
+
 impl LibraryManga {
     pub fn key(&self) -> MangaKey {
         MangaKey {
@@ -557,6 +689,10 @@ impl LibraryManga {
 pub enum LibraryJobKind {
     Backup,
     Optimize,
+    /// Looking for missing files.
+    Check,
+    /// Putting them back.
+    Repair,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -575,6 +711,18 @@ pub struct LibraryJob {
     pub bytes: u64,
     pub steps: JobSteps,
     pub failures: Vec<LibraryFailure>,
+}
+
+/// What the last check for missing files found.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RepairState {
+    /// A check has run.
+    pub checked: bool,
+    /// Chapters that lack files.
+    pub chapters: usize,
+    pub images: usize,
+    /// Of those images, the ones a backup can give back.
+    pub usable: usize,
 }
 
 /// Optimise: how many pages are at each step right now.
@@ -617,6 +765,81 @@ pub struct OptimizedChapter {
     pub restoring: bool,
 }
 
+/// What [`Command::OpenViewer`] shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ViewSource {
+    /// A folder that is (about to be) uploaded, with a heading for it.
+    Folder { folder: PathBuf, title: String },
+    /// A chapter on a website; files of the backup folder are used where it has
+    /// the same ones.
+    Chapter {
+        site: SiteId,
+        id: String,
+        title: String,
+    },
+}
+
+/// Rows of a tile; see [`ViewTile`].
+pub const TILE: u32 = 1024;
+
+pub use crate::library::network::Network;
+pub use crate::library::viewer::{shown_height, shown_width};
+
+/// What the window shows of a chapter.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewWant {
+    /// The widest a page is shown, in pixels.
+    pub width: u32,
+    /// (page, tile), the most important first.
+    pub tiles: Vec<(usize, u32)>,
+}
+
+/// The latest [`Command::OpenViewer`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Viewing {
+    /// Goes up with every chapter opened.
+    pub round: u64,
+    pub title: String,
+    /// The list of pages is not there yet.
+    pub busy: bool,
+    pub error: Option<String>,
+    /// In reading order, which is that of an upload.
+    pub pages: Arc<Vec<ViewPage>>,
+    /// Of the parts asked for, what is ready.
+    pub tiles: Arc<Vec<ViewTile>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewPage {
+    /// The file name.
+    pub name: String,
+    /// Upright width and height; unknown until a page is downloaded.
+    pub size: Option<(u32, u32)>,
+    /// Why it cannot be shown.
+    pub problem: Option<String>,
+}
+
+/// [`TILE`] rows, or what is left, of a page scaled to the width it is shown at.
+#[derive(Debug, Clone)]
+pub struct ViewTile {
+    pub page: usize,
+    /// Counted from the top.
+    pub tile: u32,
+    /// Also that of the whole page.
+    pub width: u32,
+    pub height: u32,
+    /// RGB, row by row.
+    pub pixels: Arc<Vec<u8>>,
+}
+
+impl PartialEq for ViewTile {
+    /// The same pixels are the same allocation; comparing them would take long.
+    fn eq(&self, other: &Self) -> bool {
+        (self.page, self.tile) == (other.page, other.tile)
+            && Arc::ptr_eq(&self.pixels, &other.pixels)
+    }
+}
+
 /// Called from any thread with the newest state, at most about 20 times a second.
 pub type OnChange = Arc<dyn Fn(Snapshot) + Send + Sync>;
 
@@ -631,6 +854,7 @@ mod db;
 mod library;
 mod model;
 mod names;
+mod network;
 mod publish;
 mod queue;
 pub(crate) mod real;
@@ -638,4 +862,6 @@ mod removed;
 mod scan;
 pub(crate) mod sites;
 mod timing;
+mod titles;
 mod updates;
+mod viewer;

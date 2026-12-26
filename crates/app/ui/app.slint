@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView } from "state.slint";
+import { State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView } from "state.slint";
 import { Button, ButtonKind, Surface, Logo, Wordmark, Label, Muted } from "components.slint";
 import { SignInScreen } from "signin.slint";
 import { OutdatedBanner } from "outdated.slint";
@@ -12,11 +12,13 @@ import { SlimPage } from "slim.slint";
 import { AnalysisDialog } from "analysis.slint";
 import { ConfirmDialog, SearchDialog, AboutDialog, Menu } from "dialogs.slint";
 import { WhenDialog } from "when.slint";
+import { NewTitleDialog } from "titles.slint";
 import { Auto, AutoDialog } from "auto.slint";
+import { Viewer, ViewerScreen, ChaptersDialog, ViewItem, ViewPicture, ChapterRow } from "viewer.slint";
 import { SitesDialog } from "sites.slint";
 import { Tour, TourSpot, TourCard, Spot } from "tour.slint";
 
-export { Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { Viewer, ViewItem, ViewPicture, ChapterRow, Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -221,12 +223,18 @@ export component AppWindow inherits Window {
     }
     public function open-search() { search.show(); }
     public function close-search() { search.close(); }
+    public function open-new-title() { new-title.show(); }
+    public function close-new-title() { new-title.close(); }
     public function open-when() { when.show(); }
     public function close-when() { when.close(); }
     public function open-auto() { auto.show(); }
     public function close-auto() { auto.close(); }
     public function open-confirm() { confirm.show(); }
     public function open-analysis() { analysis.show(); }
+    public function open-viewer() { viewer.show(); }
+    public function close-viewer() { viewer.close(); }
+    public function open-chapters() { chapters.show(); }
+    public function close-chapters() { chapters.close(); }
     public function open-about() { about.show(); }
     public function open-tour() {
         Tour.running = true;
@@ -246,18 +254,38 @@ export component AppWindow inherits Window {
     public function close-popups() {
         menu.close();
         search.close();
+        new-title.close();
         when.close();
         auto.close();
         confirm.close();
         about.close();
         analysis.close();
         sites.close();
+        viewer.close();
+        chapters.close();
         self.close-tour();
     }
 
     VerticalLayout {
         if State.outdated: OutdatedBanner { }
         if State.update-bar: UpdateBar { }
+        if State.viewing-as != "" && State.screen == Screen.main: Rectangle {
+            background: Theme.blue-tint;
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 16px;
+                padding-right: 16px;
+                Label {
+                    text: State.viewing-as;
+                    color: Theme.blue-text;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-live-region: polite;
+                }
+            }
+        }
         Rectangle {
             vertical-stretch: 1;
             if State.screen != Screen.main: SignInScreen {
@@ -431,6 +459,22 @@ export component AppWindow inherits Window {
         }
     }
 
+    new-title := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        NewTitleDialog {
+            width: 100%;
+            height: 100%;
+            // Not while the answer is on its way: it says what becomes of the chapters.
+            dismissed => {
+                if !State.title-saving { new-title.close(); }
+            }
+        }
+    }
+
     when := PopupWindow {
         x: 0;
         y: 0;
@@ -523,6 +567,35 @@ export component AppWindow inherits Window {
                 root.close-tour();
                 Actions.open-page(0);
                 Actions.tour-ended();
+            }
+        }
+    }
+
+    chapters := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        ChaptersDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => { chapters.close(); }
+        }
+    }
+
+    viewer := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        ViewerScreen {
+            width: 100%;
+            height: 100%;
+            closed => {
+                viewer.close();
+                Viewer.close();
             }
         }
     }

@@ -94,6 +94,12 @@ impl LibraryStore {
         Ok(())
     }
 
+    pub fn forget_setting(&self, key: &str) -> Result<()> {
+        self.db()
+            .execute("DELETE FROM library_settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub fn backup_folder(&self) -> Result<Option<PathBuf>> {
         Ok(self.setting(BACKUP_FOLDER)?.map(PathBuf::from))
     }

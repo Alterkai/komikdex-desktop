@@ -1,9 +1,9 @@
 //! The two library pages, driven through the real window.
 
 use komikdex_core::engine::{
-    Estimate, JobSteps, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
-    MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, Outdated, Queued, Sample,
-    SampleSide,
+    BackupScope, Estimate, JobSteps, Library, LibraryJob, LibraryJobKind, LibraryJobState,
+    LibraryManga, MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, Outdated, Queued,
+    RepairState, Sample, SampleSide,
 };
 
 use super::*;
@@ -492,4 +492,160 @@ fn an_old_version_shows_on_every_page_and_holds_what_needs_the_website() {
     snapshot.sites[0].outdated = None;
     harness.apply(snapshot);
     assert!(!state.get_outdated());
+}
+
+#[test]
+fn ones_own_groups_are_counted_and_saved_without_ticking() {
+    let chapter = |number: u32, mine: bool, backed_up: bool| komikdex_core::engine::LibraryEntry {
+        site: KOMIKDEX,
+        manga: "a".into(),
+        id: format!("a-{number}"),
+        number: number.into(),
+        group: String::new(),
+        pages: 20,
+        backed_up,
+        mine,
+    };
+    let mut lib = library();
+    lib.chapters = Arc::new(vec![
+        chapter(1, true, true),
+        chapter(2, true, false),
+        chapter(3, false, false),
+    ]);
+    let harness = Harness::new(with(lib));
+    harness.controller.shortcut(1);
+    harness.take();
+    assert_eq!(state(&harness).get_backup_button(), "Simpan 2 chapter");
+
+    actions(&harness).invoke_set_backup_scope(0);
+    assert_eq!(state(&harness).get_backup_button(), "Simpan 1 chapter");
+    assert_eq!(
+        state(&harness).get_backup_summary(),
+        "1 dari 2 chapter sudah tersimpan"
+    );
+    actions(&harness).invoke_start_job(1);
+    assert_eq!(harness.take(), [Command::StartBackupOf(BackupScope::Mine)]);
+
+    actions(&harness).invoke_set_backup_scope(1);
+    actions(&harness).invoke_start_job(1);
+    assert_eq!(harness.take(), [Command::StartBackupOf(BackupScope::All)]);
+}
+
+/// One saved chapter, and nobody asked about the network yet.
+fn unanswered() -> Library {
+    let mut lib = library();
+    lib.chapters = Arc::new(vec![komikdex_core::engine::LibraryEntry {
+        site: KOMIKDEX,
+        manga: "a".into(),
+        id: "a-1".into(),
+        number: 1.0,
+        group: String::new(),
+        pages: 20,
+        backed_up: true,
+        mine: true,
+    }]);
+    lib.network = Some(komikdex_core::engine::Network {
+        without_copy: vec!["a".into()],
+        ..Default::default()
+    });
+    lib
+}
+
+/// A window has room for one of these per test.
+fn answering(answer: Option<bool>) {
+    let harness = Harness::new(with(unanswered()));
+    harness.controller.shortcut(1);
+    let sent = harness.take();
+    assert!(sent.contains(&Command::NetworkAsked), "{sent:?}");
+    assert_eq!(
+        state(&harness).get_confirm_title(),
+        "Ikut jaringan cadangan?"
+    );
+    match answer {
+        Some(true) => actions(&harness).invoke_confirmed(),
+        Some(false) => actions(&harness).invoke_confirm_closed(true),
+        None => actions(&harness).invoke_confirm_closed(false),
+    }
+    let wanted = answer.map(Command::AnswerNetwork);
+    assert_eq!(harness.take(), wanted.into_iter().collect::<Vec<_>>());
+    harness.apply(with(unanswered()));
+    assert_eq!(harness.take(), []);
+}
+
+#[test]
+fn yes_to_the_backup_network_is_an_answer() {
+    answering(Some(true));
+}
+
+#[test]
+fn no_to_the_backup_network_is_an_answer_too() {
+    answering(Some(false));
+}
+
+#[test]
+fn closing_the_question_about_the_network_answers_nothing() {
+    answering(None);
+}
+
+#[test]
+fn titles_nobody_holds_can_be_saved_from_the_panel() {
+    let harness = Harness::new(with(unanswered()));
+    harness.controller.shortcut(1);
+    actions(&harness).invoke_confirm_closed(false);
+    harness.take();
+    assert!(state(&harness).get_network_shown() && state(&harness).get_network_can_save());
+    actions(&harness).invoke_save_uncopied();
+    assert_eq!(
+        harness.take(),
+        [Command::StartBackup(vec![MangaKey {
+            site: KOMIKDEX,
+            id: "a".into(),
+        }])]
+    );
+
+    let mut without = unanswered();
+    without.network = None;
+    harness.apply(with(without));
+    assert!(!state(&harness).get_network_shown(), "an old website");
+}
+
+#[test]
+fn missing_images_are_checked_for_the_listed_and_put_back() {
+    let harness = Harness::new(with(library()));
+    let state = harness.controller.window().global::<State>();
+    let actions = harness.controller.window().global::<Actions>();
+    // A website without the routes shows nothing of it.
+    assert!(!state.get_repair_shown());
+
+    let mut library = library();
+    library.repair = Some(RepairState::default());
+    harness.apply(with(library.clone()));
+    assert!(state.get_repair_shown() && state.get_repair_check_ready());
+    assert_eq!(state.get_repair_result(), "");
+    assert!(!state.get_repair_ready());
+    harness.take();
+    actions.invoke_check_missing();
+    assert_eq!(harness.take(), [Command::CheckMissing(vec!["a".into()])]);
+
+    library.repair = Some(RepairState {
+        checked: true,
+        chapters: 3,
+        images: 12,
+        usable: 10,
+    });
+    harness.apply(with(library.clone()));
+    assert_eq!(
+        state.get_repair_result(),
+        "3 chapter kehilangan 12 gambar. 2 tidak ada di cadangan."
+    );
+    assert!(state.get_repair_ready());
+    actions.invoke_repair_missing();
+    assert_eq!(harness.take(), [Command::RepairMissing]);
+
+    library.job = Some(job(LibraryJobKind::Check, LibraryJobState::Running));
+    harness.apply(with(library));
+    assert!(!state.get_repair_check_ready() && !state.get_repair_ready());
+    let panel = state.get_backup_job();
+    assert!(panel.shown && !panel.can_retry);
+    assert_eq!(panel.title, "Memeriksa 2 dari 2 chapter");
 }

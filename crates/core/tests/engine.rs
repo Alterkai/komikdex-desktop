@@ -8,8 +8,9 @@ use common::{Finalize, Shared};
 use komikdex_core::api::Timing;
 use komikdex_core::auth::TokenStore;
 use komikdex_core::engine::{
-    Account, Command, Config, Delays, Draft, Engine, KOMIKDEX, KeepAwake, MangaMatch, MangaRef,
-    Problem, QueuedState, RealEngine, Snapshot, UpdateState,
+    AccessState, Account, Command, Config, Delays, Draft, Engine, GroupRef, KOMIKDEX, KeepAwake,
+    MangaMatch, MangaRef, NewTitle, Problem, QueuedState, RealEngine, Snapshot, UpdateState,
+    ViewAs,
 };
 use komikdex_core::process::ProcessOptions;
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
@@ -64,6 +65,7 @@ fn delays() -> Delays {
         reconnect_max: Duration::from_millis(80),
         notify: Duration::from_millis(2),
         undo: Duration::from_millis(20),
+        recheck: Duration::from_millis(30),
     }
 }
 
@@ -968,7 +970,7 @@ fn checking_again_while_still_too_old_holds_the_queue_again() {
 #[test]
 fn a_title_search_can_find_the_version_too_old() {
     let bench = Bench::started();
-    bench.set(|w| w.outdated_from = Some(("/manga", 1)));
+    bench.set(|w| w.outdated_from = Some(("/desktop/titles", 1)));
     bench.chapter("Judul Manga/Ch 1", 2);
     bench.add(&[&bench.path("Judul Manga")]);
     bench.wait(|s| refused(s) && s.drafts.len() == 1);
@@ -1563,4 +1565,268 @@ fn a_number_taken_by_an_unlisted_draft_says_so() {
     bench.wait(failed);
     bench.restart();
     bench.wait(failed);
+}
+
+/// Drafts of a series that is not on the website.
+fn unknown_series(bench: &Bench) -> Snapshot {
+    for n in [1, 2] {
+        bench.chapter(&format!("Sousou/Ch {n}"), 1);
+    }
+    bench.add(&[&bench.path("Sousou")]);
+    bench.wait(|s| s.drafts.len() == 2 && s.drafts.iter().all(|d| d.problems == [Problem::NoManga]))
+}
+
+fn new_title() -> Box<NewTitle> {
+    Box::new(NewTitle {
+        title: "Frieren".into(),
+        group_id: Some(5),
+        genres: vec!["Drama".into()],
+        anilist_id: Some(7),
+        ..Default::default()
+    })
+}
+
+fn frieren() -> serde_json::Value {
+    json!({
+        "anilistId": 7, "malId": null, "title": "Frieren", "alternativeTitles": ["Sousou"],
+        "synopsis": null, "genres": ["Drama"], "status": "ONGOING", "type": "Manga",
+        "year": 2020, "authors": ["Yamada"], "siteUrl": "https://anilist.co/manga/7",
+        "existing": null,
+    })
+}
+
+#[test]
+fn a_title_is_added_and_the_waiting_drafts_get_it() {
+    let bench = Bench::started();
+    bench.set(|w| w.anilist = vec![frieren()]);
+    let s = unknown_series(&bench);
+    bench.send(Command::OpenNewTitle(1, "Sousou".into()));
+    let s2 = bench
+        .wait(|s| s.adding_title.access != AccessState::Checking && !s.adding_title.lookup.busy);
+    assert_eq!(
+        s2.adding_title.access,
+        AccessState::Groups(vec![GroupRef {
+            id: 5,
+            name: "Grup Lima".into()
+        }])
+    );
+    let found = &s2.adding_title.lookup.results[0];
+    assert_eq!(
+        (found.title.as_str(), found.anilist_id),
+        ("Frieren", Some(7))
+    );
+    assert_eq!(found.authors, ["Yamada"]);
+
+    bench.send(Command::AddTitle(ids(&s), new_title()));
+    let s = bench.wait(|s| s.adding_title.added && ready(2)(s));
+    let manga = MangaRef {
+        id: "new-1".into(),
+        title: "Frieren".into(),
+    };
+    for draft in &s.drafts {
+        assert_eq!(draft.targets[0].manga, MangaMatch::Found(manga.clone()));
+    }
+    assert!(s.unreviewed.contains("new-1"));
+    assert_eq!(
+        bench.world.lock().unwrap().added_titles,
+        [json!({"title": "Frieren", "groupId": 5, "genres": ["Drama"], "anilistId": 7})]
+    );
+    // Another chapter of the series gets it too.
+    let third = bench.chapter("Sousou/Ch 3", 1);
+    bench.add(&[&third]);
+    let s = bench.wait(ready(3));
+    assert_eq!(
+        s.drafts[2].targets[0].manga,
+        MangaMatch::Found(manga.clone())
+    );
+    // Its group finds it, marked.
+    bench.send(Command::SearchManga(KOMIKDEX, "frieren".into()));
+    let s = bench.wait(|s| !s.search.busy && !s.search.results.is_empty());
+    assert_eq!(s.search.results, [manga]);
+    assert!(s.unreviewed.contains("new-1"));
+}
+
+#[test]
+fn a_refused_title_shows_why_and_is_not_sent_again() {
+    let bench = Bench::started();
+    bench.set(|w| w.refuse_title = Some((409, "Judul ini sudah ada.")));
+    let s = unknown_series(&bench);
+    bench.send(Command::AddTitle(ids(&s), new_title()));
+    let s = bench.wait(|s| s.adding_title.problem.is_some());
+    let problem = s.adding_title.problem.unwrap();
+    assert_eq!(
+        (problem.message.as_str(), problem.unsure),
+        ("Judul ini sudah ada.", false)
+    );
+    assert!(!s.adding_title.saving && !s.adding_title.added);
+    assert_eq!(s.drafts[0].problems, [Problem::NoManga]);
+    assert_eq!(bench.world.lock().unwrap().added_titles.len(), 1);
+}
+
+#[test]
+fn a_title_whose_answer_is_lost_is_not_sent_again() {
+    let bench = Bench::started();
+    bench.set(|w| w.lose_title = true);
+    let s = unknown_series(&bench);
+    bench.send(Command::AddTitle(ids(&s), new_title()));
+    let s = bench.wait(|s| s.adding_title.problem.is_some());
+    assert!(s.adding_title.problem.unwrap().unsure);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(bench.world.lock().unwrap().added_titles.len(), 1);
+    // The search shows that it is there after all.
+    bench.send(Command::SearchManga(KOMIKDEX, "frieren".into()));
+    let s = bench.wait(|s| !s.search.busy && !s.search.results.is_empty());
+    assert_eq!(s.search.results[0].id, "new-1");
+}
+
+#[test]
+fn adding_titles_is_for_leaders_and_staff() {
+    let bench = Bench::started();
+    let ask = |round| {
+        bench.send(Command::OpenNewTitle(round, String::new()));
+        bench
+            .wait(|s| {
+                s.adding_title.round == round && s.adding_title.access != AccessState::Checking
+            })
+            .adding_title
+            .access
+    };
+    bench.set(|w| w.leads.clear());
+    assert_eq!(ask(1), AccessState::No);
+    bench.set(|w| w.direct = true);
+    assert_eq!(ask(2), AccessState::Direct);
+    bench.set(|w| w.old_server = true);
+    assert_eq!(ask(3), AccessState::No);
+}
+
+#[test]
+fn an_older_server_is_searched_the_old_way() {
+    let mut bench = Bench::new();
+    bench.set(|w| w.old_server = true);
+    bench.start();
+    bench.wait(signed_in);
+    bench.drafts(&[1]);
+    let requests = bench.world.lock().unwrap().requests.clone();
+    let at = |path: &str| requests.iter().position(|p| p == path).unwrap();
+    assert!(at("/desktop/titles") < at("/manga"));
+}
+
+#[test]
+fn a_failed_lookup_says_why() {
+    let bench = Bench::started();
+    bench.set(|w| w.anilist_down = true);
+    bench.send(Command::OpenNewTitle(1, "frieren".into()));
+    let s = bench.wait(|s| s.adding_title.lookup.error.is_some());
+    assert_eq!(
+        s.adding_title.lookup.error.as_deref(),
+        Some("AniList sedang tidak bisa dihubungi.")
+    );
+    assert!(!s.adding_title.lookup.busy);
+}
+
+fn viewing(label: &str, seconds: i64) -> serde_json::Value {
+    json!({"label": label, "expiresAt": schedule::iso(schedule::now() + seconds)})
+}
+
+fn view_of(s: &Snapshot) -> Option<&ViewAs> {
+    s.komikdex().view_as.as_ref()
+}
+
+fn asked(bench: &Bench, path: &str) -> usize {
+    let world = bench.world.lock().unwrap();
+    world.requests.iter().filter(|p| *p == path).count()
+}
+
+/// The window came back, after the pause between two looks.
+fn come_back(bench: &Bench) {
+    std::thread::sleep(Duration::from_millis(40));
+    bench.send(Command::CheckAccount);
+}
+
+#[test]
+fn without_view_as_or_with_null_nothing_is_marked() {
+    let bench = Bench::started();
+    assert_eq!(view_of(&bench.wait(signed_in)), None);
+    let groups = asked(&bench, "/groups/mine");
+    bench.set(|w| w.view_as = Some(serde_json::Value::Null));
+    let looks = asked(&bench, "/desktop/me");
+    come_back(&bench);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(asked(&bench, "/desktop/me"), looks + 1);
+    assert_eq!(asked(&bench, "/groups/mine"), groups);
+}
+
+#[test]
+fn viewing_as_another_role_is_marked_and_the_rights_are_asked_again() {
+    let bench = Bench::started();
+    let s = bench.drafts(&[1]);
+    bench.send(Command::Pause);
+    bench.send(Command::Start(ids(&s)));
+    bench.wait(|s| s.queue.len() == 1);
+    bench.send(Command::OpenNewTitle(1, String::new()));
+    bench.wait(|s| matches!(s.adding_title.access, AccessState::Groups(_)));
+
+    bench.set(|w| {
+        w.view_as = Some(viewing("Uploader", 3600));
+        w.groups = vec![(9, "Grup Lain".into())];
+        w.leads.clear();
+    });
+    come_back(&bench);
+    let s = bench.wait(|s| {
+        s.komikdex().groups.first().is_some_and(|g| g.id == 9)
+            && s.adding_title.access == AccessState::No
+    });
+    let view = view_of(&s).unwrap();
+    assert_eq!(view.label, "Uploader");
+    assert!(view.until.unwrap() > schedule::now() + 3500);
+    // The chapter of the group that is gone for now waits on.
+    assert_eq!(state_of(&s), [&QueuedState::Waiting]);
+
+    // Ended on the website.
+    bench.set(|w| {
+        w.view_as = None;
+        w.groups = vec![(5, "Grup Lima".into())];
+        w.leads = w.groups.clone();
+    });
+    come_back(&bench);
+    let s = bench.wait(|s| view_of(s).is_none() && s.komikdex().groups[0].id == 5);
+    assert_eq!(state_of(&s), [&QueuedState::Waiting]);
+}
+
+#[test]
+fn a_view_that_has_passed_is_not_marked_and_one_ends_by_itself() {
+    let mut bench = Bench::new();
+    bench.set(|w| w.view_as = Some(viewing("Uploader", -10)));
+    bench.start();
+    assert_eq!(view_of(&bench.wait(signed_in)), None);
+
+    bench.set(|w| w.view_as = Some(viewing("Uploader", 2)));
+    come_back(&bench);
+    bench.wait(|s| view_of(s).is_some());
+    let groups = asked(&bench, "/groups/mine");
+    // The server is not asked to say so.
+    bench.wait(|s| view_of(s).is_none());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(asked(&bench, "/groups/mine") > groups);
+}
+
+#[test]
+fn a_refusal_makes_the_account_be_looked_at_again() {
+    let bench = Bench::started();
+    let s = bench.drafts(&[1]);
+    bench.set(|w| {
+        w.view_as = Some(viewing("Uploader", 3600));
+        w.forbid_presign = Some("Role ini tidak boleh mengunggah.");
+    });
+    std::thread::sleep(Duration::from_millis(40));
+    bench.send(Command::Start(ids(&s)));
+    let s = bench
+        .wait(|s| view_of(s).is_some() && matches!(state_of(s)[..], [QueuedState::Failed { .. }]));
+    let QueuedState::Failed { message, .. } = &s.queue[0].state else {
+        unreachable!();
+    };
+    assert!(
+        message.contains("Role ini tidak boleh mengunggah."),
+        "{message}"
+    );
 }

@@ -1,8 +1,61 @@
 import { Theme } from "theme.slint";
 import { State, Actions, LibraryState } from "state.slint";
-import { Button, ButtonKind, Surface, Muted, Label } from "components.slint";
+import { Button, ButtonKind, Choice, Surface, Muted, Label } from "components.slint";
 import { AutoPanel } from "auto.slint";
 import { Column, WaitingForList, StaleWarning, JobPanel, PickList } from "library.slint";
+
+component NetworkPanel inherits Surface {
+    // Only the first line, in a low window.
+    in property <bool> compact;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        padding: root.compact ? 4px : 10px;
+        padding-left: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Label {
+                text: root.compact && State.network-missing != ""
+                    ? State.network-title + ". " + State.network-missing : State.network-title;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if !root.compact: Muted {
+                text: State.network-status;
+                wrap: word-wrap;
+            }
+            if State.network-missing != "" && !root.compact: Label {
+                text: State.network-missing;
+                font-size: 13px;
+                color: Theme.warning;
+                wrap: word-wrap;
+            }
+        }
+        if State.network-can-save: VerticalLayout {
+            alignment: center;
+            Button {
+                height: 32px;
+                text: "Cadangkan itu";
+                label: "Cadangkan judul yang belum punya salinan";
+                clicked => { Actions.save-uncopied(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                height: 32px;
+                kind: ButtonKind.ghost;
+                text: State.network-joined ? "Berhenti ikut" : "Ikut";
+                label: State.network-joined ? "Berhenti ikut jaringan cadangan" : "Ikut jaringan cadangan";
+                clicked => {
+                    if State.network-joined { Actions.leave-network(); } else { Actions.join-network(); }
+                }
+            }
+        }
+    }
+}
 
 component Restore inherits VerticalLayout {
     spacing: 8px;
@@ -16,11 +69,24 @@ component Restore inherits VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             Label {
-                text: "Chapter yang hilang di situs ditaruh di halaman Unggah untuk kamu cek dulu.";
-                color: Theme.text-secondary;
+                text: State.repair-shown && State.repair-result != "" ? State.repair-result
+                    : "Chapter yang hilang di situs ditaruh di halaman Unggah untuk kamu cek dulu.";
+                color: State.repair-shown && State.repair-missing ? Theme.warning : Theme.text-secondary;
                 font-size: 13px;
                 wrap: word-wrap;
+                accessible-live-region: polite;
             }
+        }
+        if State.repair-shown && State.repair-ready: Button {
+            text: "Pulihkan";
+            label: "Pulihkan gambar yang hilang";
+            kind: ButtonKind.primary;
+            clicked => { Actions.repair-missing(); }
+        }
+        if State.repair-shown: Button {
+            text: "Cek gambar yang hilang";
+            enabled: State.repair-check-ready;
+            clicked => { Actions.check-missing(); }
         }
         Button {
             text: "Pulihkan dari cadangan";
@@ -40,6 +106,10 @@ component Restore inherits VerticalLayout {
 export component BackupPage inherits Column {
     // No room for everything beside a job.
     property <bool> tight: root.height < 500px && State.backup-job.shown;
+    property <bool> low: root.height < 620px;
+    // Not even the captions fit beside the network.
+    property <bool> cramped: root.height < 460px && State.network-shown;
+    gap: root.cramped ? 6px : 10px;
 
     if State.library-state != LibraryState.ready: WaitingForList { }
     if State.library-state == LibraryState.ready && State.library-error != "": StaleWarning { }
@@ -82,7 +152,7 @@ export component BackupPage inherits Column {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            Muted { text: "Folder cadangan"; }
+            if !root.cramped: Muted { text: "Folder cadangan"; }
             Rectangle {
                 height: path.preferred-height;
                 path := Label {
@@ -111,10 +181,29 @@ export component BackupPage inherits Column {
         }
     }
     if State.library-state == LibraryState.ready && State.backup-folder != "" && !State.backup-job.expanded: AutoPanel {
-        compact: State.backup-job.failed != "";
+        compact: State.backup-job.failed != "" || (root.low && State.network-shown);
+    }
+    if State.library-state == LibraryState.ready && State.backup-folder != "" && State.network-shown
+        && !State.backup-job.expanded && !root.tight: NetworkPanel {
+        compact: root.low;
+    }
+    if State.library-state == LibraryState.ready && State.backup-folder != "" && !State.backup-job.expanded: HorizontalLayout {
+        height: 34px;
+        spacing: 8px;
+        alignment: start;
+        Label {
+            text: "Yang disimpan";
+            color: Theme.text-secondary;
+        }
+        Choice {
+            label: "Yang disimpan";
+            options: ["Judul grupku", "Semua yang bisa kuakses", "Pilih sendiri"];
+            selected: State.backup-scope;
+            chosen(i) => { Actions.set-backup-scope(i); }
+        }
     }
     if State.library-state == LibraryState.ready && State.backup-folder != "" && State.backup-summary != ""
-        && !(root.tight && State.backup-job.expanded): Label {
+        && !(root.tight && State.backup-job.expanded) && !root.cramped: Label {
         text: State.backup-summary;
         font-size: 16px;
         font-weight: 600;
@@ -131,6 +220,7 @@ export component BackupPage inherits Column {
         search: State.backup-search;
         all: State.backup-all;
         empty: State.backup-empty;
+        readonly: State.backup-scope != 2;
     }
     if State.library-state == LibraryState.ready && State.backup-folder != "" && !State.backup-job.running: HorizontalLayout {
         height: 40px;

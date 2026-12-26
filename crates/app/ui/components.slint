@@ -446,3 +446,59 @@ export component Wordmark inherits HorizontalLayout {
         accessible-role: none;
     }
 }
+
+// Several lines of text, wrapped; scrolls to follow the cursor.
+export component TextArea inherits Rectangle {
+    in property <string> value;
+    in property <string> label;
+    in property <bool> read-only;
+    callback edited(string);
+
+    min-width: 48px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.blue-text : Theme.border-strong;
+    background: Theme.canvas;
+    forward-focus: input;
+
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-value <=> input.text;
+    accessible-read-only: root.read-only;
+    accessible-action-set-value(v) => {
+        input.text = v;
+        root.edited(v);
+    }
+
+    changed value => { if !input.has-focus { input.text = root.value; } }
+    init => { input.text = root.value; }
+
+    view := Flickable {
+        x: 10px;
+        y: 6px;
+        width: parent.width - 20px;
+        height: parent.height - 12px;
+        content-width: self.width;
+        content-height: input.height;
+        input := TextInput {
+            width: view.width;
+            height: max(view.height, self.preferred-height);
+            single-line: false;
+            wrap: word-wrap;
+            read-only: root.read-only;
+            color: Theme.text;
+            selection-background-color: Theme.blue;
+            selection-foreground-color: white;
+            accessible-role: none;
+            cursor-position-changed(p) => {
+                if p.y + view.content-y < 0px {
+                    view.content-y = -p.y;
+                } else if p.y + view.content-y > view.height - 18px {
+                    view.content-y = view.height - 18px - p.y;
+                }
+            }
+            edited => { root.edited(self.text); }
+        }
+    }
+}

@@ -23,6 +23,71 @@ const MAX_PAGE_BYTES: u64 = 200 * 1024 * 1024;
 const UNREACHABLE_AFTER: u32 = 3;
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct MissingPages {
+    pub version: String,
+    pub missing: Vec<MissingPage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MissingPage {
+    /// From 0, in reading order.
+    pub index: usize,
+    /// Such as `image/webp`.
+    #[serde(rename = "type")]
+    pub content_type: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RepairSlot {
+    pub index: usize,
+    pub key: String,
+    pub url: Secret,
+}
+
+#[derive(Debug)]
+pub enum RepairOutcome {
+    Repaired,
+    /// The chapter is another version by now.
+    Changed,
+    Rejected(Vec<BadPage>),
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Backups {
+    /// Chapters on record for this computer.
+    pub reported: usize,
+    pub reported_at: Option<String>,
+    /// Titles the account can reach.
+    pub network: Vec<Copies>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Copies {
+    pub manga_id: String,
+    /// Accounts that hold the chapter of it that the fewest hold.
+    pub copies: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupReport {
+    /// Forget what was on record before.
+    pub full: bool,
+    pub scope: &'static str,
+    /// Of the whole backup.
+    pub bytes: u64,
+    pub saved: Vec<SavedChapter>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SavedChapter {
+    pub id: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryData {
     pub can_optimize: bool,
@@ -181,6 +246,77 @@ impl Api {
         }
     }
 
+    /// Pages of a chapter whose files the website no longer has.
+    pub async fn missing_pages(&self, chapter: &str) -> Result<MissingPages> {
+        self.get(&["desktop", "library", "chapters", chapter, "missing"])
+            .await
+    }
+
+    /// Upload addresses for the files of missing pages, as (index, size).
+    pub async fn presign_repair(
+        &self,
+        chapter: &str,
+        files: &[(usize, u64)],
+    ) -> Result<Vec<RepairSlot>> {
+        let url = self.url(&[
+            "desktop", "library", "chapters", chapter, "repair", "presign",
+        ]);
+        let files: Vec<Value> = files
+            .iter()
+            .map(|(index, size)| json!({ "index": index, "size": size }))
+            .collect();
+        let body = json!({ "files": files });
+        self.retrying(Method::POST, url, Some(&body), true).await
+    }
+
+    /// Not retried: what is still missing is asked again instead.
+    pub async fn repair(
+        &self,
+        chapter: &str,
+        version: &str,
+        pages: &[(usize, String)],
+    ) -> Result<RepairOutcome> {
+        #[derive(Default, Deserialize)]
+        struct Rejection {
+            #[serde(default)]
+            errors: Vec<BadPage>,
+        }
+        let url = self.url(&["desktop", "library", "chapters", chapter, "repair"]);
+        self.check_version()?;
+        let token = self.token().ok_or(Error::NotSignedIn)?;
+        let pages: Vec<Value> = pages
+            .iter()
+            .map(|(index, key)| json!({ "index": index, "key": key }))
+            .collect();
+        let response = self
+            .http
+            .post(url)
+            // The website checks every file before it answers.
+            .timeout(self.timing.request * 4)
+            .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+            .json(&json!({ "version": version, "pages": pages }))
+            .send()
+            .await
+            .map_err(network)?;
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(Error::SignedOut);
+        }
+        let bytes = response.bytes().await.map_err(network)?;
+        if status.is_success() {
+            return Ok(RepairOutcome::Repaired);
+        }
+        let body: ErrorBody = serde_json::from_slice(&bytes).unwrap_or_default();
+        match (status.as_u16(), body.code.as_deref()) {
+            (409, Some("PAGES_CHANGED")) => Ok(RepairOutcome::Changed),
+            (422, _) => {
+                let rejection: Rejection = serde_json::from_slice(&bytes).unwrap_or_default();
+                Ok(RepairOutcome::Rejected(rejection.errors))
+            }
+            (code, _) => Err(self.refusal(code, body, None)),
+        }
+    }
+
     pub async fn restore_images(&self, chapter: &str) -> Result<Restored> {
         let url = self.url(&["desktop", "library", "chapters", chapter, "restore-images"]);
         self.retrying(Method::POST, url, None, true).await
@@ -191,6 +327,27 @@ impl Api {
         let url = self.url(&["manga", id]);
         self.retrying(Method::GET, url, None, self.is_wordpress())
             .await
+    }
+
+    /// What is on record of the backups of this computer and of the others.
+    pub async fn backups(&self) -> Result<Backups> {
+        self.get(&["desktop", "backups"]).await
+    }
+
+    /// Adds to and takes from the record of this computer.
+    pub async fn report_backups(&self, report: &BackupReport) -> Result<()> {
+        let url = self.url(&["desktop", "backups"]);
+        let body = serde_json::to_value(report).unwrap_or_default();
+        // Sending the same again changes nothing.
+        let _: Value = self.retrying(Method::POST, url, Some(&body), true).await?;
+        Ok(())
+    }
+
+    /// Removes the record of this computer.
+    pub async fn forget_backups(&self) -> Result<()> {
+        let url = self.url(&["desktop", "backups"]);
+        let _: Value = self.retrying(Method::DELETE, url, None, true).await?;
+        Ok(())
     }
 
     /// Saves one presigned file, without the API token; returns its size.

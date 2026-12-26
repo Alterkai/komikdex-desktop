@@ -614,6 +614,14 @@ impl Actor {
         });
     }
 
+    /// Whether files can be put back is asked again, and what a check found
+    /// no longer holds.
+    pub(super) fn forget_repair(&mut self) {
+        let state = &mut self.library;
+        (state.repairable, state.checked) = (None, false);
+        state.gaps.clear();
+    }
+
     /// Asks about one chapter, to learn whether the website has the route.
     fn ask_repairable(&mut self) {
         if self.library.repairable.is_some() {
@@ -883,9 +891,8 @@ impl Actor {
         }
         if id == KOMIKDEX {
             self.forget_network();
+            self.forget_repair();
             let state = &mut self.library;
-            (state.repairable, state.checked) = (None, false);
-            state.gaps.clear();
             state.previews.0 += 1;
             state.previews.1.cancel();
             state.preview = Preview::default();

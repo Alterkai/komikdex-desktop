@@ -557,6 +557,9 @@ impl Actor {
         self.ask(id, async move { api.groups().await }, move |result| {
             SiteMsg::Groups(session, result)
         });
+        if id == KOMIKDEX {
+            self.forget_repair();
+        }
         self.reload_library(id);
         for index in 0..self.drafts.len() {
             if let Some(to) = self.drafts[index].to_mut(id)

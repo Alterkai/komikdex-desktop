@@ -50,7 +50,7 @@ Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `bot
 The library pages:
 `backup-empty`, `backup-list`, `backup-running`, `backup-done`,
 `backup-done-closed`, `backup-auto`, `backup-auto-failed`, `backup-settings`, `backup-sites`,
-`backup-sites-settings`, `backup-chapters`, `backup-mine`, `backup-sites-mine`, `backup-settings-mine`, `slim-list`, `slim-running`, `slim-recent`, `slim-analysing`,
+`backup-sites-settings`, `backup-chapters`, `backup-mine`, `backup-network`, `backup-network-ask`, `backup-network-off`, `backup-sites-mine`, `backup-settings-mine`, `slim-list`, `slim-running`, `slim-recent`, `slim-analysing`,
 `slim-analysis` and `slim-manual`.
 
 It draws in software, so it needs no graphics driver and stays small in memory.

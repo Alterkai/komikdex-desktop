@@ -251,6 +251,7 @@ impl Actor {
             job: state.job.clone(),
             optimized,
             auto: self.auto_view(),
+            network: self.network.view.clone(),
         }
     }
 
@@ -425,6 +426,7 @@ impl Actor {
         self.recount();
         self.read_backup_folder();
         self.library.auto.try_again();
+        self.sync_network();
     }
 
     /// One job at a time; returns what it needs for each of the sites that can
@@ -499,7 +501,7 @@ impl Actor {
         let sites = self.sites.iter().map(|site| (site.id, of(site.id)));
         let sites = sites.filter(|(_, mangas)| !mangas.is_empty());
         let sites = sites.map(|(id, mangas)| (id, Some(mangas))).collect();
-        self.run_backup(sites, false, None);
+        self.run_backup(sites, BackupScope::Chosen, None);
     }
 
     pub fn start_backup_of(&mut self, scope: BackupScope) {
@@ -516,14 +518,14 @@ impl Actor {
         let sites = self.sites.iter().map(|site| site.id);
         let sites = sites.filter(|id| !only_mine || *id == KOMIKDEX);
         let sites = sites.map(|id| (id, None)).collect();
-        self.run_backup(sites, only_mine, None);
+        self.run_backup(sites, scope, None);
     }
 
     /// Of each site these manga ids, or all. Returns whether it started.
     pub fn run_backup(
         &mut self,
         mut sites: Vec<(SiteId, Option<Vec<String>>)>,
-        only_mine: bool,
+        scope: BackupScope,
         uploading: Option<watch::Receiver<bool>>,
     ) -> bool {
         let Some(folder) = self.library.folder.clone() else {
@@ -534,6 +536,12 @@ impl Actor {
             return false;
         };
         self.backup_starts();
+        let only_mine = scope == BackupScope::Mine;
+        if ids.contains(&KOMIKDEX)
+            && let Err(error) = self.library.store.set_backup_scope(scope.name())
+        {
+            self.notice = Some(error.message());
+        }
         // A site that is down must not keep the others from being saved.
         let patience = (new.jobs.len() > 1).then(|| self.delays.reconnect_max * 2);
         let orders = new.jobs.into_iter().map(|(site, name, job)| {
@@ -775,6 +783,8 @@ impl Actor {
             state.job = None;
         }
         if id == KOMIKDEX {
+            self.forget_network();
+            let state = &mut self.library;
             state.previews.0 += 1;
             state.previews.1.cancel();
             state.preview = Preview::default();
@@ -1161,6 +1171,9 @@ impl Actor {
                     self.notice = Some(error.message());
                 }
                 self.recount();
+                if id == KOMIKDEX {
+                    self.sync_network();
+                }
             }
             Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
                 self.end_session(id, Some(error.message()));

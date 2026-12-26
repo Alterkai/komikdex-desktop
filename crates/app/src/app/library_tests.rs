@@ -530,3 +530,81 @@ fn ones_own_groups_are_counted_and_saved_without_ticking() {
     actions(&harness).invoke_start_job(1);
     assert_eq!(harness.take(), [Command::StartBackupOf(BackupScope::All)]);
 }
+
+/// One saved chapter, and nobody asked about the network yet.
+fn unanswered() -> Library {
+    let mut lib = library();
+    lib.chapters = Arc::new(vec![komikdex_core::engine::LibraryEntry {
+        site: KOMIKDEX,
+        manga: "a".into(),
+        id: "a-1".into(),
+        number: 1.0,
+        group: String::new(),
+        pages: 20,
+        backed_up: true,
+        mine: true,
+    }]);
+    lib.network = Some(komikdex_core::engine::Network {
+        without_copy: vec!["a".into()],
+        ..Default::default()
+    });
+    lib
+}
+
+/// A window has room for one of these per test.
+fn answering(answer: Option<bool>) {
+    let harness = Harness::new(with(unanswered()));
+    harness.controller.shortcut(1);
+    let sent = harness.take();
+    assert!(sent.contains(&Command::NetworkAsked), "{sent:?}");
+    assert_eq!(
+        state(&harness).get_confirm_title(),
+        "Ikut jaringan cadangan?"
+    );
+    match answer {
+        Some(true) => actions(&harness).invoke_confirmed(),
+        Some(false) => actions(&harness).invoke_confirm_closed(true),
+        None => actions(&harness).invoke_confirm_closed(false),
+    }
+    let wanted = answer.map(Command::AnswerNetwork);
+    assert_eq!(harness.take(), wanted.into_iter().collect::<Vec<_>>());
+    harness.apply(with(unanswered()));
+    assert_eq!(harness.take(), []);
+}
+
+#[test]
+fn yes_to_the_backup_network_is_an_answer() {
+    answering(Some(true));
+}
+
+#[test]
+fn no_to_the_backup_network_is_an_answer_too() {
+    answering(Some(false));
+}
+
+#[test]
+fn closing_the_question_about_the_network_answers_nothing() {
+    answering(None);
+}
+
+#[test]
+fn titles_nobody_holds_can_be_saved_from_the_panel() {
+    let harness = Harness::new(with(unanswered()));
+    harness.controller.shortcut(1);
+    actions(&harness).invoke_confirm_closed(false);
+    harness.take();
+    assert!(state(&harness).get_network_shown() && state(&harness).get_network_can_save());
+    actions(&harness).invoke_save_uncopied();
+    assert_eq!(
+        harness.take(),
+        [Command::StartBackup(vec![MangaKey {
+            site: KOMIKDEX,
+            id: "a".into(),
+        }])]
+    );
+
+    let mut without = unanswered();
+    without.network = None;
+    harness.apply(with(without));
+    assert!(!state(&harness).get_network_shown(), "an old website");
+}

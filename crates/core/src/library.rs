@@ -7,6 +7,7 @@ pub(crate) mod estimate;
 pub(crate) mod index;
 pub(crate) mod manifest;
 mod names;
+pub(crate) mod network;
 pub(crate) mod optimize;
 pub(crate) mod preview;
 pub(crate) mod restore;

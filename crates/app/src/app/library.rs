@@ -120,6 +120,15 @@ impl Controller {
         state.set_backup_button(backup.button.into());
         let scope = library::SCOPES.iter().position(|s| *s == choices.scope);
         state.set_backup_scope(scope.unwrap_or_default() as i32);
+        let network = library::network(lib, local.memory.clock);
+        state.set_network_shown(network.is_some());
+        if let Some(network) = network {
+            state.set_network_joined(network.joined);
+            state.set_network_title(network.title.into());
+            state.set_network_status(network.status.into());
+            state.set_network_missing(network.missing.into());
+            state.set_network_can_save(!busy && !blocked && !network.save.is_empty());
+        }
         state.set_backup_ready(!busy && !blocked && !backup.start.is_empty());
         state.set_backup_hint(match of(LibraryJobKind::Optimize) {
             Some(_) if busy => "Tunggu sampai optimasi selesai.".into(),
@@ -228,6 +237,7 @@ impl Controller {
         if page != 0 {
             self.load_library();
         }
+        self.maybe_ask_network();
     }
 
     /// Ctrl+1, 2 and 3.
@@ -268,6 +278,62 @@ impl Controller {
         if let Some(&scope) = scope {
             self.local.borrow_mut().choices.scope = scope;
             self.refresh();
+        }
+    }
+
+    /// Asks once whether to take part in the backup network: on the backup page,
+    /// once something was saved and nothing else is going on.
+    pub(super) fn maybe_ask_network(&self) {
+        let ask = {
+            let local = self.local.borrow();
+            let lib = &local.snapshot.library;
+            let unanswered = lib.network.as_ref();
+            let unanswered = unanswered.is_some_and(|n| n.joined.is_none() && !n.asked);
+            unanswered
+                && !local.asked_network
+                && self.window.global::<State>().get_page() == BACKUP
+                && lib
+                    .chapters
+                    .iter()
+                    .any(|c| c.site == KOMIKDEX && c.backed_up)
+                && !job_running(&local.snapshot)
+                && local.confirm.is_none()
+                && !local.looking_at_something()
+        };
+        if ask {
+            self.local.borrow_mut().asked_network = true;
+            self.send(Command::NetworkAsked);
+            self.ask_network();
+        }
+    }
+
+    pub(super) fn ask_network(&self) {
+        if self.local.borrow().confirm.is_some() {
+            return;
+        }
+        self.ask(
+            Confirm::Network,
+            "Ikut jaringan cadangan?",
+            "KomikDex mencatat siapa menyimpan chapter apa, supaya yang hilang bisa dicari. \
+             Yang dikirim: akunmu, nama PC ini, chapter yang tersimpan beserta versinya, ukurannya, \
+             pilihan cadanganmu, dan waktunya. Lokasi folder dan isi lain di komputer tidak dikirim. \
+             Admin melihat semuanya, pemimpin grup melihat milik grupnya. \
+             Bisa diubah kapan saja di halaman Cadangan.",
+            "Ikut",
+            "Tidak",
+        );
+    }
+
+    pub(super) fn save_uncopied(&self) {
+        let save = {
+            let local = self.local.borrow();
+            if job_running(&local.snapshot) {
+                return;
+            }
+            library::network(&local.snapshot.library, local.memory.clock).map(|n| n.save)
+        };
+        if let Some(save) = save.filter(|save| !save.is_empty()) {
+            self.start(BACKUP, save, BackupScope::Chosen);
         }
     }
 

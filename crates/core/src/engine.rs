@@ -84,6 +84,10 @@ pub enum Command {
     StartBackup(Vec<MangaKey>),
     /// Backs up without ticking: all of it, or what is of the account's groups.
     StartBackupOf(BackupScope),
+    /// The question about the backup network was shown.
+    NetworkAsked,
+    /// Whether to tell KomikDex what this computer holds; no takes it back.
+    AnswerNetwork(bool),
     /// Manga ids, as below of KomikDex. Replaces heavy pages on the website with smaller ones.
     StartOptimize(Vec<String>),
     /// How later optimising converts pages; ignored while one runs.
@@ -537,6 +541,8 @@ pub struct Library {
     pub optimized: Vec<OptimizedChapter>,
     /// Backups that start by themselves.
     pub auto: AutoBackup,
+    /// `None` where there is no backup network to speak of.
+    pub network: Option<Network>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -754,6 +760,7 @@ pub enum ViewSource {
 /// Rows of a tile; see [`ViewTile`].
 pub const TILE: u32 = 1024;
 
+pub use crate::library::network::Network;
 pub use crate::library::viewer::{shown_height, shown_width};
 
 /// What the window shows of a chapter.
@@ -825,6 +832,7 @@ mod db;
 mod library;
 mod model;
 mod names;
+mod network;
 mod publish;
 mod queue;
 pub(crate) mod real;

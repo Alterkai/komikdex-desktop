@@ -6,12 +6,13 @@ import { Button, ButtonKind, TextField, CheckBox, ProgressBar, Surface, Muted, L
 
 // The page in one column, starting where the upload page does.
 export component Column inherits Rectangle {
+    in property <length> gap: 10px;
     VerticalLayout {
         x: 16px;
         width: min(root.width - 32px, 1100px);
         padding-top: 12px;
         padding-bottom: 12px;
-        spacing: 10px;
+        spacing: root.gap;
         @children
     }
 }

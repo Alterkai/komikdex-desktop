@@ -12,6 +12,7 @@ use komikdex_core::engine::{
 
 use crate::eta;
 use crate::view::size_words;
+use crate::when::{self, Clock};
 use crate::{JobView, LibraryState, MangaRow, PresetRow, RecentRow};
 
 pub const BACKUP: i32 = 1;
@@ -128,6 +129,50 @@ fn of_my_groups(library: &Library) -> Vec<LibraryManga> {
         })
     });
     counted.collect()
+}
+
+/// What the backup page says of the backup network.
+pub struct NetworkPanel {
+    pub joined: bool,
+    pub title: &'static str,
+    pub status: String,
+    /// About titles nobody holds; empty when there are none.
+    pub missing: String,
+    /// Those of them that are not completely saved here.
+    pub save: Vec<MangaKey>,
+}
+
+pub fn network(library: &Library, clock: Clock) -> Option<NetworkPanel> {
+    let network = library.network.as_ref()?;
+    let joined = network.joined == Some(true);
+    let status = match network.reported_at {
+        _ if !joined => "KomikDex tidak tahu apa yang tersimpan di komputer ini.".into(),
+        Some(at) => format!(
+            "Laporan terakhir {}: {} chapter.",
+            when::words(at, clock.zone),
+            network.reported
+        ),
+        None => "Belum ada yang dilaporkan.".into(),
+    };
+    let missing = match network.without_copy.len() {
+        0 => String::new(),
+        n => format!("{n} judul belum punya salinan di siapa pun."),
+    };
+    let without =
+        |manga: &&LibraryManga| manga.site == KOMIKDEX && network.without_copy.contains(&manga.id);
+    let save = library.mangas.iter().filter(without);
+    let save = save.filter(|manga| self::missing(manga) > 0);
+    Some(NetworkPanel {
+        joined,
+        title: if joined {
+            "Jaringan cadangan: ikut"
+        } else {
+            "Jaringan cadangan: tidak ikut"
+        },
+        status,
+        missing,
+        save: save.map(LibraryManga::key).collect(),
+    })
 }
 
 /// The list and the main button of one page.

@@ -22,6 +22,41 @@ const MAX_PAGE_BYTES: u64 = 200 * 1024 * 1024;
 /// An old site may have thousands of them on a host that no longer exists.
 const UNREACHABLE_AFTER: u32 = 3;
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Backups {
+    /// Chapters on record for this computer.
+    pub reported: usize,
+    pub reported_at: Option<String>,
+    /// Titles the account can reach.
+    pub network: Vec<Copies>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Copies {
+    pub manga_id: String,
+    /// Accounts that hold the chapter of it that the fewest hold.
+    pub copies: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupReport {
+    /// Forget what was on record before.
+    pub full: bool,
+    pub scope: &'static str,
+    /// Of the whole backup.
+    pub bytes: u64,
+    pub saved: Vec<SavedChapter>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SavedChapter {
+    pub id: String,
+    pub version: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryData {
@@ -191,6 +226,27 @@ impl Api {
         let url = self.url(&["manga", id]);
         self.retrying(Method::GET, url, None, self.is_wordpress())
             .await
+    }
+
+    /// What is on record of the backups of this computer and of the others.
+    pub async fn backups(&self) -> Result<Backups> {
+        self.get(&["desktop", "backups"]).await
+    }
+
+    /// Adds to and takes from the record of this computer.
+    pub async fn report_backups(&self, report: &BackupReport) -> Result<()> {
+        let url = self.url(&["desktop", "backups"]);
+        let body = serde_json::to_value(report).unwrap_or_default();
+        // Sending the same again changes nothing.
+        let _: Value = self.retrying(Method::POST, url, Some(&body), true).await?;
+        Ok(())
+    }
+
+    /// Removes the record of this computer.
+    pub async fn forget_backups(&self) -> Result<()> {
+        let url = self.url(&["desktop", "backups"]);
+        let _: Value = self.retrying(Method::DELETE, url, None, true).await?;
+        Ok(())
     }
 
     /// Saves one presigned file, without the API token; returns its size.

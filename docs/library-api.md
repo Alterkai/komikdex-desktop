@@ -82,3 +82,21 @@ The old files stay for 30 days.
 
 Needs `chapter.manage`. Puts back every page that was replaced, is still in
 place and has its old file. Answers `{ "restored": 12, "version": "…" }`.
+
+## GET, POST and DELETE /desktop/backups
+
+The record of which computer holds which chapters. KomikDex only; a server without these
+routes answers 404 and the app says nothing about them.
+
+- `GET` → `{ "reported": 120, "reportedAt": "…" | null, "network": [{ "mangaId": "…", "chapters": 40, "copies": 2 }] }`.
+  `reported` counts the records of this computer. `network` has the titles the account can
+  reach; `copies` is the number of accounts holding the least copied chapter of one.
+- `POST { "full", "scope": "GROUPS" | "ALL" | "CHOSEN", "bytes", "saved": [{ "id", "version" }], "removed": ["id"] }`
+  → `{ "saved": n }`. At most 1000 in each list. `full: true` clears the records of this
+  computer first. Unknown chapters are ignored.
+- `DELETE` → `{ "removed": n }`.
+
+The app sends nothing before the person said yes (kept per account). It reports what is
+complete in the backup folder: only the differences, and everything after the yes, after
+the folder changed, when `reported` is not what it was, or after a report that did not get
+through. A missing folder reports nothing.

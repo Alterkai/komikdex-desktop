@@ -28,6 +28,13 @@ pub(super) struct Looking {
     listing: Option<String>,
 }
 
+impl Looking {
+    /// The viewer or a chapter list is up.
+    pub(super) fn busy(&self) -> bool {
+        self.open || self.listing.is_some()
+    }
+}
+
 fn image(tile: &ViewTile) -> slint::Image {
     slint::Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
         &tile.pixels,

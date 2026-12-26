@@ -1,6 +1,6 @@
 //! A stateful stand-in for the backend and its presigned storage.
 
-mod library;
+pub mod library;
 #[allow(unused_imports)] // Each test binary uses some of these.
 pub use library::{LibraryWorld, RemoteChapter};
 

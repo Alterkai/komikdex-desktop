@@ -294,6 +294,13 @@ export global State {
     in property <string> backup-hint;
     // 0 is of one's own groups, 1 all, 2 what is ticked.
     in property <int> backup-scope: 2;
+    // The backup network, where the website has one.
+    in property <bool> network-shown;
+    in property <bool> network-joined;
+    in property <string> network-title;
+    in property <string> network-status;
+    in property <string> network-missing;
+    in property <bool> network-can-save;
     in property <JobView> backup-job;
 
     in property <[MangaRow]> slim-rows;
@@ -439,6 +446,9 @@ export global Actions {
     callback restore-images(key: string);
 
     // A draft or queued chapter, or a manga of the backup page.
+    callback join-network();
+    callback leave-network();
+    callback save-uncopied();
     callback set-backup-scope(at: int);
     callback preview-draft(key: string);
     callback preview-queued(key: string);

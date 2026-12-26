@@ -111,6 +111,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         "backup-settings" | "backup-sites-settings" => window.global::<Auto>().invoke_open(),
         "backup-mine" | "backup-sites-mine" => actions.invoke_set_backup_scope(0),
+        "backup-network-ask" => controller.apply(engine.snapshot(), Instant::now()),
         "backup-settings-mine" => {
             let auto = window.global::<Auto>();
             auto.invoke_open();

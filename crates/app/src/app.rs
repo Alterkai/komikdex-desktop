@@ -74,6 +74,8 @@ enum Confirm {
     RestoreImages(String),
     /// While something is at work; "no" means afterwards.
     Update,
+    /// The backup network; "no" is an answer, closing the question is none.
+    Network,
 }
 
 enum Menu {
@@ -92,6 +94,17 @@ struct Picking {
     /// The guessed name of the series, which may be empty.
     series: String,
     shown: Vec<MangaRef>,
+}
+
+impl Local {
+    /// A dialog that a question must not land on.
+    fn looking_at_something(&self) -> bool {
+        self.picking.is_some()
+            || self.editing.is_some()
+            || self.adding.is_some()
+            || self.planning.is_some()
+            || self.looking.busy()
+    }
 }
 
 #[derive(Default)]
@@ -118,6 +131,8 @@ struct Local {
     geometry: Option<Geometry>,
     choices: Choices,
     looking: viewer_actions::Looking,
+    /// The question about the backup network was put in this run.
+    asked_network: bool,
     auto: auto_actions::Settings,
     /// Manga ids being analysed, and which page of them is shown.
     preview_from: Vec<String>,
@@ -297,6 +312,7 @@ impl Controller {
             local.confirm = None;
             local.choices = Choices::default();
             local.asked_library = false;
+            local.asked_network = false;
             self.window.global::<State>().set_page(0);
         }
         if no_images {
@@ -309,6 +325,7 @@ impl Controller {
         }
         self.refresh();
         self.refresh_viewer();
+        self.maybe_ask_network();
         if let Some(news) = news.flatten() {
             self.tell(news);
         }
@@ -641,6 +658,7 @@ impl Controller {
             Some(Confirm::Close) => self.quit(),
             Some(Confirm::Update) => self.install(),
             Some(Confirm::RestoreImages(id)) => self.send(Command::RestoreImages(id)),
+            Some(Confirm::Network) => self.send(Command::AnswerNetwork(true)),
             None => {}
         }
     }
@@ -893,6 +911,10 @@ impl Controller {
         on!(on_retry_job, |this, page| this.retry_job(page));
         on!(on_toggle_failures, |this, page| this.toggle_failures(page));
         on!(on_set_backup_scope, |this, at| this.set_backup_scope(at));
+        on!(on_join_network, |this| this.ask_network());
+        on!(on_leave_network, |this| this
+            .send(Command::AnswerNetwork(false)));
+        on!(on_save_uncopied, |this| this.save_uncopied());
         on!(on_close_analysis, |this| this.close_analysis());
         on!(on_optimize, |this| this.optimize());
         on!(on_try_stronger, |this| this.try_stronger());

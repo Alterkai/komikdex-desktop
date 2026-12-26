@@ -16,6 +16,7 @@ use crate::engine::db::{Db, Saved};
 use crate::engine::library::{self, LibraryState};
 use crate::engine::model::{Checked, DraftItem, ItemState, Manga, QueueItem, Target};
 use crate::engine::names::{self, normalise};
+use crate::engine::network::NetworkState;
 use crate::engine::publish::Publisher;
 use crate::engine::queue::{Running, is_offline};
 use crate::engine::removed::Bin;
@@ -30,6 +31,7 @@ use crate::engine::{
 use crate::error::{Error, Result};
 use crate::events::Event;
 use crate::library::manifest::Manifest;
+use crate::library::network::Synced;
 use crate::library::viewer;
 use crate::process::ProcessOptions;
 use crate::schedule::{self, Publish, Zone};
@@ -54,6 +56,7 @@ pub(super) enum Msg {
     Update(updates::Msg),
     /// Of which round of the viewer.
     Viewer(u64, viewer::Update),
+    Network(u64, crate::error::Result<Option<Synced>>),
 }
 
 /// The small things that survive a restart.
@@ -117,6 +120,7 @@ pub(super) struct Actor {
     pub scanning: usize,
     pub library: LibraryState,
     pub viewer: ViewerState,
+    pub network: NetworkState,
     /// Tells a library job to let uploads go first.
     pub uploading: watch::Sender<bool>,
     pub notice: Option<String>,
@@ -193,6 +197,7 @@ impl Actor {
             scanning: 0,
             library,
             viewer: ViewerState::default(),
+            network: NetworkState::default(),
             uploading: watch::Sender::new(false),
             notice,
             stopping: false,
@@ -304,6 +309,7 @@ impl Actor {
             Msg::Library(message) => self.library_message(message),
             Msg::Update(message) => self.update_message(message),
             Msg::Viewer(round, update) => self.viewer_message(round, update),
+            Msg::Network(round, result) => self.network_synced(round, result),
         }
     }
 
@@ -362,6 +368,8 @@ impl Actor {
             Command::SetBackupFolder(folder) => self.set_backup_folder(folder),
             Command::StartBackup(mangas) => self.start_backup(&mangas),
             Command::StartBackupOf(scope) => self.start_backup_of(scope),
+            Command::NetworkAsked => self.answer_network(None),
+            Command::AnswerNetwork(join) => self.answer_network(Some(join)),
             Command::StartOptimize(mangas) => self.start_optimize(mangas),
             Command::SetOptimizeSettings(settings) => self.set_optimize_settings(settings),
             Command::SetAllThreads(all) => self.set_all_threads(all),

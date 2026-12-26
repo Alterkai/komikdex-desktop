@@ -16,6 +16,7 @@ use crate::engine::{KOMIKDEX, SiteId, sites};
 use crate::error::{Error, Result};
 use crate::library::auto::{Due, Outcome, outcome};
 use crate::library::backup::{Missed, SiteOrder};
+use crate::library::network;
 use crate::library::store::LibraryStore;
 use crate::library::{Job, Report, Reporter, backup};
 use crate::{database, schedule};
@@ -137,6 +138,12 @@ pub fn run(config: Config, leave: impl Fn() -> bool + Send + Sync + 'static) -> 
         patience: Some(delays.reconnect_max * 2),
     };
     let started: Vec<SiteId> = order.sites.iter().map(|order| order.site).collect();
+    // What the network is told about afterwards.
+    let komikdex = order.sites.iter().find(|order| order.site == KOMIKDEX);
+    let komikdex = komikdex.map(|order| order.job.api.clone());
+    if komikdex.is_some() {
+        store.set_backup_scope(plan.scope().name())?;
+    }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -152,7 +159,17 @@ pub fn run(config: Config, leave: impl Fn() -> bool + Send + Sync + 'static) -> 
             }
             cancel.cancel();
         });
-        backup::run(&folder, order, &all).await
+        let result = backup::run(&folder, order, &all).await;
+        // A failure is made up for at the next backup, or by the app.
+        if let Some(api) = komikdex
+            && !all.is_cancelled()
+        {
+            tokio::select! {
+                () = all.cancelled() => {}
+                _ = network::sync(&api, &store, Some(&folder)) => {}
+            }
+        }
+        result
     });
     (config.keep_awake)(false);
     runtime.shutdown_timeout(Duration::from_secs(2));

@@ -9,10 +9,10 @@ use komikdex_core::engine::{
     AccessState, Account, Adding, AddingTitle, AutoBackup, BackupPlan, BackupTrouble, ChapterId,
     Command, Draft, DraftTarget, Engine, Estimate, Every, GroupRef, JobSteps, KOMIKDEX, Library,
     LibraryEntry, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
-    Lookup, MangaKey, MangaMatch, MangaRef, OnChange, OptimizeSettings, OptimizedChapter, Outdated,
-    Problem, Queued, QueuedState, Removed, Sample, SampleSide, SaveProblem, Site, SiteBackup,
-    SiteId, Snapshot, TILE, TitleInfo, Update, UpdateState, ViewAs, ViewPage, ViewSource, ViewTile,
-    Viewing, shown_height, shown_width,
+    Lookup, MangaKey, MangaMatch, MangaRef, Network, OnChange, OptimizeSettings, OptimizedChapter,
+    Outdated, Problem, Queued, QueuedState, Removed, Sample, SampleSide, SaveProblem, Site,
+    SiteBackup, SiteId, Snapshot, TILE, TitleInfo, Update, UpdateState, ViewAs, ViewPage,
+    ViewSource, ViewTile, Viewing, shown_height, shown_width,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -660,6 +660,17 @@ fn library_scene(name: &str) -> Library {
             library.optimized = optimized();
         }
         "slim-recent" => library.optimized = optimized(),
+        "backup-network" | "backup-network-ask" | "backup-network-off" => {
+            let asking = name == "backup-network-ask";
+            let joined = (!asking).then_some(name == "backup-network");
+            library.network = Some(Network {
+                joined,
+                asked: !asking,
+                reported: if joined == Some(true) { 117 } else { 0 },
+                reported_at: (joined == Some(true)).then(|| schedule::now() - 3600),
+                without_copy: [TITLES[0], TITLES[2]].map(|t| manga(t).id).to_vec(),
+            });
+        }
         _ => {}
     }
     library
@@ -1148,6 +1159,19 @@ impl Demo {
                 check(snapshot);
             }
             // Imitated without the wait.
+            Command::NetworkAsked => {
+                if let Some(network) = &mut snapshot.library.network {
+                    network.asked = true;
+                }
+            }
+            Command::AnswerNetwork(join) => {
+                if let Some(network) = &mut snapshot.library.network {
+                    network.joined = Some(join);
+                    network.asked = true;
+                    network.reported = if join { 117 } else { 0 };
+                    network.reported_at = join.then(schedule::now);
+                }
+            }
             Command::OpenViewer(source) => {
                 let title = match source {
                     ViewSource::Folder { title, .. } | ViewSource::Chapter { title, .. } => title,

@@ -11,8 +11,8 @@ use crate::schedule::{Plan, Publish};
 
 pub use crate::api::NewTitle;
 pub use crate::library::auto::{
-    AutoBackup, BackupPlan, BackupTrouble, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS, MangaKey,
-    SiteBackup,
+    AutoBackup, BackupPlan, BackupScope, BackupTrouble, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS,
+    MangaKey, SiteBackup,
 };
 pub(crate) use queue::is_offline;
 pub use real::{Config, Delays, KeepAwake, OpenBrowser, RealEngine, SiteTokens};
@@ -82,6 +82,8 @@ pub enum Command {
     SetBackupPlan(BackupPlan),
     /// Copies what the backup folder does not have yet.
     StartBackup(Vec<MangaKey>),
+    /// Backs up without ticking: all of it, or what is of the account's groups.
+    StartBackupOf(BackupScope),
     /// Manga ids, as below of KomikDex. Replaces heavy pages on the website with smaller ones.
     StartOptimize(Vec<String>),
     /// How later optimising converts pages; ignored while one runs.
@@ -658,6 +660,8 @@ pub struct LibraryEntry {
     pub pages: usize,
     /// The backup folder holds its present version.
     pub backed_up: bool,
+    /// Of a group the account is a member of.
+    pub mine: bool,
 }
 
 impl LibraryManga {

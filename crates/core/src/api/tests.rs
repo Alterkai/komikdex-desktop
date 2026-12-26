@@ -509,3 +509,13 @@ fn view_as_may_be_missing_null_or_filled() {
     let filled = me(json!({"viewAs": {"label": "Uploader", "expiresAt": "2027-01-21T00:00:00Z"}}));
     assert_eq!(filled.unwrap().label, "Uploader");
 }
+
+#[test]
+fn a_group_without_a_role_is_ones_own_unless_it_says_otherwise() {
+    let group = |role: &str| -> Group {
+        serde_json::from_str(&format!(r#"{{"id":1,"slug":"a","name":"A"{role}}}"#)).unwrap()
+    };
+    assert!(group("").is_member());
+    assert!(group(r#","role":"LEADER""#).is_member());
+    assert!(!group(r#","role":null"#).is_member());
+}

@@ -82,6 +82,9 @@ pub struct World {
     /// (id, title, alternative titles as the server would send them)
     pub manga: Vec<(String, String, Value)>,
     pub groups: Vec<(i64, String)>,
+    /// Of `groups`, those listed only because the account is staff. While there
+    /// are none, no role is sent at all, as by an old server.
+    pub not_member: Vec<i64>,
     pub searches: Vec<String>,
     /// Every request fails as behind a broken gateway.
     pub offline: bool,
@@ -537,7 +540,14 @@ async fn my_groups(State(world): State<Shared>, headers: HeaderMap) -> Response 
     let groups: Vec<Value> = world
         .groups
         .iter()
-        .map(|(id, name)| json!({"id": id, "slug": "g", "name": name}))
+        .map(|(id, name)| {
+            let mut group = json!({"id": id, "slug": "g", "name": name});
+            if !world.not_member.is_empty() {
+                let member = !world.not_member.contains(id);
+                group["role"] = json!(member.then_some("MEMBER"));
+            }
+            group
+        })
         .collect();
     ok(200, json!(groups))
 }

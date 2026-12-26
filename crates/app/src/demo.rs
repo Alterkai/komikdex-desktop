@@ -361,16 +361,21 @@ fn sample_library() -> Library {
         })
         .collect();
     mangas.sort_by(|a, b| a.title.cmp(&b.title));
-    let frieren = manga(TITLES[0]).id;
-    let chapters = (1..=24)
-        .map(|number| LibraryEntry {
-            site: KOMIKDEX,
-            manga: frieren.clone(),
-            id: format!("frieren-{number}"),
-            number: f64::from(number),
-            group: "Tim Senja".into(),
-            pages: 36,
-            backed_up: number <= 21,
+    // Every other manga is of the account's group, and so is half of one.
+    let chapters = mangas
+        .iter()
+        .enumerate()
+        .flat_map(|(at, manga)| {
+            (1..=manga.chapters).map(move |number| LibraryEntry {
+                site: KOMIKDEX,
+                manga: manga.id.clone(),
+                id: format!("{}-{number}", manga.id),
+                number: number as f64,
+                group: "Tim Senja".into(),
+                pages: 36,
+                backed_up: number <= manga.backed_up,
+                mine: at % 2 == 1 || (at == 0 && number > manga.chapters / 2),
+            })
         })
         .collect();
     Library {
@@ -586,7 +591,7 @@ fn library_scene(name: &str) -> Library {
         "backup-auto" | "backup-auto-failed" | "backup-settings" => {
             library.auto = auto_backup(name);
         }
-        "backup-sites" | "backup-sites-settings" => {
+        "backup-sites" | "backup-sites-settings" | "backup-sites-mine" => {
             library.auto = auto_backup(name);
             let titles = ["Frieren: Beyond Journey's End", "Vinland Saga"];
             library.mangas.extend(titles.map(|title| LibraryManga {
@@ -1295,7 +1300,7 @@ impl Demo {
                 auto.next = plan.next(schedule::now(), Zone::default());
                 auto.plan = plan;
             }
-            Command::StartBackup(_) => {
+            Command::StartBackup(_) | Command::StartBackupOf(_) => {
                 snapshot.library.job = Some(library_job(
                     LibraryJobKind::Backup,
                     LibraryJobState::Running,

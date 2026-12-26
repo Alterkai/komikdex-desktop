@@ -1,12 +1,13 @@
 //! The backup page and the optimising page: from the engine's [`Library`]
 //! to rows and words. Pure, like [`crate::view`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use komikdex_core::engine::{
-    Estimate, KOMIKDEX, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
-    MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, SampleSide, Site, SiteId,
+    BackupScope, Estimate, KOMIKDEX, Library, LibraryJob, LibraryJobKind, LibraryJobState,
+    LibraryManga, MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, SampleSide, Site,
+    SiteId,
 };
 
 use crate::eta;
@@ -22,6 +23,10 @@ const SEARCHABLE: usize = 12;
 /// What was chosen on the two pages, kept while the app runs.
 #[derive(Default)]
 pub struct Choices {
+    /// What "Simpan" is of.
+    pub scope: BackupScope,
+    /// That of the last backup, for trying again.
+    pub last_scope: BackupScope,
     /// Backup starts with every manga ticked.
     unticked: HashSet<String>,
     /// Making images smaller starts with none ticked.
@@ -100,6 +105,31 @@ impl Choices {
     }
 }
 
+/// Where the choices stand in the window.
+pub const SCOPES: [BackupScope; 3] = [BackupScope::Mine, BackupScope::All, BackupScope::Chosen];
+
+pub const NO_GROUPS_THERE: &str =
+    "Situs WordPress tidak punya grup, jadi tidak ada yang dicadangkan dari sana.";
+
+/// The mangas with chapters of one's own groups, counted by those alone.
+fn of_my_groups(library: &Library) -> Vec<LibraryManga> {
+    let mut counts: HashMap<(SiteId, &str), (usize, usize)> = HashMap::new();
+    for chapter in library.chapters.iter().filter(|c| c.mine) {
+        let count = counts.entry((chapter.site, &chapter.manga)).or_default();
+        count.0 += 1;
+        count.1 += usize::from(chapter.backed_up);
+    }
+    let counted = library.mangas.iter().filter_map(|manga| {
+        let &(chapters, backed_up) = counts.get(&(manga.site, manga.id.as_str()))?;
+        Some(LibraryManga {
+            chapters,
+            backed_up,
+            ..manga.clone()
+        })
+    });
+    counted.collect()
+}
+
 /// The list and the main button of one page.
 #[derive(Default)]
 pub struct PageView {
@@ -158,8 +188,16 @@ fn fill_rows(
 
 pub fn backup(library: &Library, choices: &Choices, sites: &[Site]) -> PageView {
     let mut view = PageView::default();
+    let chosen = choices.scope == BackupScope::Chosen;
+    let mine = match choices.scope {
+        BackupScope::Mine => of_my_groups(library),
+        _ => Vec::new(),
+    };
     // Incomplete ones first; the titles are already in order.
-    let mut mangas: Vec<&LibraryManga> = library.mangas.iter().collect();
+    let mut mangas: Vec<&LibraryManga> = match choices.scope {
+        BackupScope::Mine => mine.iter().collect(),
+        _ => library.mangas.iter().collect(),
+    };
     mangas.sort_by_key(|manga| missing(manga) == 0);
     fill_rows(&mut view, BACKUP, &mangas, choices, sites, |manga| {
         let state = match missing(manga) {
@@ -175,15 +213,21 @@ pub fn backup(library: &Library, choices: &Choices, sites: &[Site]) -> PageView 
 
     let total: usize = mangas.iter().map(|manga| manga.chapters).sum();
     let left: usize = mangas.iter().map(|manga| missing(manga)).sum();
+    if choices.scope == BackupScope::Mine && sites.iter().any(|site| site.wordpress) {
+        view.hint = NO_GROUPS_THERE;
+    }
     if total == 0 {
-        view.empty = "Belum ada chapter di situs.";
+        view.empty = match choices.scope {
+            BackupScope::Mine => "Belum ada chapter dari grupmu di situs.",
+            _ => "Belum ada chapter di situs.",
+        };
         view.button = "Simpan".into();
         return view;
     }
     view.summary = format!("{} dari {total} chapter sudah tersimpan", total - left);
     let wanted: Vec<&&LibraryManga> = mangas
         .iter()
-        .filter(|m| missing(m) > 0 && choices.is_ticked(BACKUP, &row_key(m)))
+        .filter(|m| missing(m) > 0 && (!chosen || choices.is_ticked(BACKUP, &row_key(m))))
         .filter(|m| {
             // Such a site is left out until the app is updated.
             let site = sites.iter().find(|site| site.id == m.site);

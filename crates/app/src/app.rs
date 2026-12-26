@@ -892,6 +892,7 @@ impl Controller {
         on!(on_stop_job, |this| this.send(Command::StopLibraryJob));
         on!(on_retry_job, |this, page| this.retry_job(page));
         on!(on_toggle_failures, |this, page| this.toggle_failures(page));
+        on!(on_set_backup_scope, |this, at| this.set_backup_scope(at));
         on!(on_close_analysis, |this| this.close_analysis());
         on!(on_optimize, |this| this.optimize());
         on!(on_try_stronger, |this| this.try_stronger());

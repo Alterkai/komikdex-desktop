@@ -292,6 +292,8 @@ export global State {
     in property <string> backup-button;
     in property <bool> backup-ready;
     in property <string> backup-hint;
+    // 0 is of one's own groups, 1 all, 2 what is ticked.
+    in property <int> backup-scope: 2;
     in property <JobView> backup-job;
 
     in property <[MangaRow]> slim-rows;
@@ -437,6 +439,7 @@ export global Actions {
     callback restore-images(key: string);
 
     // A draft or queued chapter, or a manga of the backup page.
+    callback set-backup-scope(at: int);
     callback preview-draft(key: string);
     callback preview-queued(key: string);
     callback show-chapters(key: string);

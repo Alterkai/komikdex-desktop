@@ -10,6 +10,13 @@ Scope: chapters of the groups the caller is a member of. With
 `chapter.upload` or `chapter.manage`: every chapter. Outside it, a chapter
 answers 404.
 
+## GET /groups/mine
+
+`[{ "id": 1, "slug": "…", "name": "…", "role": "…" | null }]`. `role` is null for a group the
+account only sees as staff. A backup of one's own groups takes the chapters whose `groupId`
+is one of those with a role, chapter by chapter; a server that sends no `role` lists only
+groups the account is in.
+
 ## GET /desktop/library
 
 ```json

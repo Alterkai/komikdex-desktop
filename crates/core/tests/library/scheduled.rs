@@ -49,7 +49,7 @@ impl Bench {
     }
 
     /// Closes the app and leaves this plan, whose time has come.
-    fn close_with(&mut self, plan: &BackupPlan) {
+    pub(crate) fn close_with(&mut self, plan: &BackupPlan) {
         self.engine = None;
         self.seen = Seen::default();
         let plan = serde_json::to_string(plan).unwrap();
@@ -73,7 +73,7 @@ impl Bench {
             .to_string()
     }
 
-    fn without_window(&self) -> Ran {
+    pub(crate) fn without_window(&self) -> Ran {
         background::run(self.config(), || false).unwrap()
     }
 }

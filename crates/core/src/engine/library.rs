@@ -14,7 +14,7 @@ use crate::engine::auto::Auto;
 use crate::engine::scan::{self, Scanned};
 use crate::engine::sites::KOMIKDEX_NAME;
 use crate::engine::{
-    Estimate, JobSteps, KOMIKDEX, Library, LibraryEntry, LibraryFailure, LibraryJob,
+    BackupScope, Estimate, JobSteps, KOMIKDEX, Library, LibraryEntry, LibraryFailure, LibraryJob,
     LibraryJobKind, LibraryJobState, LibraryManga, MangaKey, OptimizeSettings, OptimizedChapter,
     Preview, SiteId,
 };
@@ -34,7 +34,13 @@ use crate::site;
 type Backed = HashMap<String, HashMap<String, HashSet<String>>>;
 
 pub(super) enum Msg {
-    Loaded(SiteId, u64, Result<LibraryData>, Option<String>),
+    /// With the ids of the account's own groups.
+    Loaded(
+        SiteId,
+        u64,
+        Result<(LibraryData, HashSet<i64>)>,
+        Option<String>,
+    ),
     Indexed(PathBuf, Backed),
     Report(u64, Report),
     Done(u64, Result<()>),
@@ -60,6 +66,8 @@ struct Active {
 #[derive(Default)]
 struct Shelf {
     data: Option<LibraryData>,
+    /// Ids of the groups the account is a member of.
+    mine: HashSet<i64>,
     error: Option<String>,
     /// The load under way.
     load: Option<u64>,
@@ -302,6 +310,9 @@ impl Actor {
                     group: group.map(|g| g.name.clone()).unwrap_or_default(),
                     pages: chapter.pages,
                     backed_up,
+                    mine: chapter
+                        .group_id
+                        .is_some_and(|id| shelf.is_some_and(|s| s.mine.contains(&id))),
                 });
                 if site.id != KOMIKDEX {
                     continue;
@@ -355,7 +366,16 @@ impl Actor {
                     _ => None,
                 }
             };
-            let (data, rules) = tokio::join!(api.library(), rules);
+            let mine = async {
+                if id != KOMIKDEX {
+                    return Ok::<_, Error>(HashSet::new());
+                }
+                let groups = api.groups().await?;
+                let mine = groups.iter().filter(|g| g.is_member()).map(|g| g.id);
+                Ok(mine.collect())
+            };
+            let (data, rules, mine) = tokio::join!(api.library(), rules, mine);
+            let data = data.and_then(|data| Ok((data, mine?)));
             let _ = tx.send(ActorMsg::Library(Msg::Loaded(id, load, data, rules)));
         });
     }
@@ -479,13 +499,31 @@ impl Actor {
         let sites = self.sites.iter().map(|site| (site.id, of(site.id)));
         let sites = sites.filter(|(_, mangas)| !mangas.is_empty());
         let sites = sites.map(|(id, mangas)| (id, Some(mangas))).collect();
-        self.run_backup(sites, None);
+        self.run_backup(sites, false, None);
+    }
+
+    pub fn start_backup_of(&mut self, scope: BackupScope) {
+        if self.library.folder.is_none() {
+            self.library.error = Some("Pilih folder cadangan dulu.".into());
+            return;
+        }
+        let only_mine = match scope {
+            BackupScope::Mine => true,
+            BackupScope::All => false,
+            // That is `start_backup`, which says which.
+            BackupScope::Chosen => return,
+        };
+        let sites = self.sites.iter().map(|site| site.id);
+        let sites = sites.filter(|id| !only_mine || *id == KOMIKDEX);
+        let sites = sites.map(|id| (id, None)).collect();
+        self.run_backup(sites, only_mine, None);
     }
 
     /// Of each site these manga ids, or all. Returns whether it started.
     pub fn run_backup(
         &mut self,
         mut sites: Vec<(SiteId, Option<Vec<String>>)>,
+        only_mine: bool,
         uploading: Option<watch::Receiver<bool>>,
     ) -> bool {
         let Some(folder) = self.library.folder.clone() else {
@@ -505,6 +543,7 @@ impl Actor {
                 name,
                 job,
                 mangas: mangas.next().and_then(|(_, mangas)| mangas.take()),
+                only_mine,
                 known: self.library.auto.lacking(site),
             }
         });
@@ -1101,7 +1140,7 @@ impl Actor {
         &mut self,
         id: SiteId,
         load: u64,
-        result: Result<LibraryData>,
+        result: Result<(LibraryData, HashSet<i64>)>,
         rules: Option<String>,
     ) {
         // Only the newest load counts.
@@ -1111,8 +1150,8 @@ impl Actor {
         };
         shelf.load = None;
         match result {
-            Ok(data) => {
-                shelf.data = Some(data);
+            Ok((data, mine)) => {
+                (shelf.data, shelf.mine) = (Some(data), mine);
                 shelf.error = None;
                 self.library.error = None;
                 self.back_online(id);

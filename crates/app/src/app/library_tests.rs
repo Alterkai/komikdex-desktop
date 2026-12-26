@@ -1,9 +1,9 @@
 //! The two library pages, driven through the real window.
 
 use komikdex_core::engine::{
-    Estimate, JobSteps, Library, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
-    MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, Outdated, Queued, Sample,
-    SampleSide,
+    BackupScope, Estimate, JobSteps, Library, LibraryJob, LibraryJobKind, LibraryJobState,
+    LibraryManga, MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, Outdated, Queued,
+    Sample, SampleSide,
 };
 
 use super::*;
@@ -492,4 +492,41 @@ fn an_old_version_shows_on_every_page_and_holds_what_needs_the_website() {
     snapshot.sites[0].outdated = None;
     harness.apply(snapshot);
     assert!(!state.get_outdated());
+}
+
+#[test]
+fn ones_own_groups_are_counted_and_saved_without_ticking() {
+    let chapter = |number: u32, mine: bool, backed_up: bool| komikdex_core::engine::LibraryEntry {
+        site: KOMIKDEX,
+        manga: "a".into(),
+        id: format!("a-{number}"),
+        number: number.into(),
+        group: String::new(),
+        pages: 20,
+        backed_up,
+        mine,
+    };
+    let mut lib = library();
+    lib.chapters = Arc::new(vec![
+        chapter(1, true, true),
+        chapter(2, true, false),
+        chapter(3, false, false),
+    ]);
+    let harness = Harness::new(with(lib));
+    harness.controller.shortcut(1);
+    harness.take();
+    assert_eq!(state(&harness).get_backup_button(), "Simpan 2 chapter");
+
+    actions(&harness).invoke_set_backup_scope(0);
+    assert_eq!(state(&harness).get_backup_button(), "Simpan 1 chapter");
+    assert_eq!(
+        state(&harness).get_backup_summary(),
+        "1 dari 2 chapter sudah tersimpan"
+    );
+    actions(&harness).invoke_start_job(1);
+    assert_eq!(harness.take(), [Command::StartBackupOf(BackupScope::Mine)]);
+
+    actions(&harness).invoke_set_backup_scope(1);
+    actions(&harness).invoke_start_job(1);
+    assert_eq!(harness.take(), [Command::StartBackupOf(BackupScope::All)]);
 }

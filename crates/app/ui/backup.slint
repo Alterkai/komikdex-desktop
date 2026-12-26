@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { State, Actions, LibraryState } from "state.slint";
-import { Button, ButtonKind, Surface, Muted, Label } from "components.slint";
+import { Button, ButtonKind, Choice, Surface, Muted, Label } from "components.slint";
 import { AutoPanel } from "auto.slint";
 import { Column, WaitingForList, StaleWarning, JobPanel, PickList } from "library.slint";
 
@@ -113,6 +113,21 @@ export component BackupPage inherits Column {
     if State.library-state == LibraryState.ready && State.backup-folder != "" && !State.backup-job.expanded: AutoPanel {
         compact: State.backup-job.failed != "";
     }
+    if State.library-state == LibraryState.ready && State.backup-folder != "" && !State.backup-job.expanded: HorizontalLayout {
+        height: 34px;
+        spacing: 8px;
+        alignment: start;
+        Label {
+            text: "Yang disimpan";
+            color: Theme.text-secondary;
+        }
+        Choice {
+            label: "Yang disimpan";
+            options: ["Judul grupku", "Semua yang bisa kuakses", "Pilih sendiri"];
+            selected: State.backup-scope;
+            chosen(i) => { Actions.set-backup-scope(i); }
+        }
+    }
     if State.library-state == LibraryState.ready && State.backup-folder != "" && State.backup-summary != ""
         && !(root.tight && State.backup-job.expanded): Label {
         text: State.backup-summary;
@@ -131,6 +146,7 @@ export component BackupPage inherits Column {
         search: State.backup-search;
         all: State.backup-all;
         empty: State.backup-empty;
+        readonly: State.backup-scope != 2;
     }
     if State.library-state == LibraryState.ready && State.backup-folder != "" && !State.backup-job.running: HorizontalLayout {
         height: 40px;

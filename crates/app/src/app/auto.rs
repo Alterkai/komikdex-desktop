@@ -132,6 +132,12 @@ impl Controller {
             .collect();
         sync::sync(&*self.auto_rows, rows, |row| &row.key);
         global.set_searchable(lib.mangas.len() > SEARCHABLE);
+        let note = match form.which {
+            0 if sites.iter().any(|site| site.wordpress) => library::NO_GROUPS_THERE,
+            0 => "Chapter grupmu, termasuk judul dan chapter yang baru nanti.",
+            _ => "Semua yang bisa kamu akses, termasuk yang baru nanti.",
+        };
+        global.set_scope_note(note.into());
         let plan = form.plan(&lib.auto.plan);
         global.set_ready(plan.is_ok());
         global.set_warning(plan.is_err());

@@ -116,6 +116,7 @@ pub fn run(config: Config, leave: impl Fn() -> bool + Send + Sync + 'static) -> 
             name: name.clone(),
             job: Job::new(Arc::new(api), cancel.child_token(), report.clone(), waits),
             mangas: plan.mangas_of(*site),
+            only_mine: plan.mine,
             known: logs.site(*site).lacking.clone(),
         });
     }

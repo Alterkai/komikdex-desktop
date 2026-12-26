@@ -361,6 +361,7 @@ impl Actor {
             Command::LoadLibrary => self.want_library(),
             Command::SetBackupFolder(folder) => self.set_backup_folder(folder),
             Command::StartBackup(mangas) => self.start_backup(&mangas),
+            Command::StartBackupOf(scope) => self.start_backup_of(scope),
             Command::StartOptimize(mangas) => self.start_optimize(mangas),
             Command::SetOptimizeSettings(settings) => self.set_optimize_settings(settings),
             Command::SetAllThreads(all) => self.set_all_threads(all),

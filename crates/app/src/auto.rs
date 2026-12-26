@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 
 use komikdex_core::engine::{
-    AutoBackup, BackupPlan, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS, MangaKey, SiteBackup,
+    AutoBackup, BackupPlan, BackupScope, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS, MangaKey,
+    SiteBackup,
 };
 use komikdex_core::schedule::WallTime;
 
@@ -14,7 +15,8 @@ use crate::when::{self, Clock, DAYS};
 const OFF: i32 = 0;
 const DAILY: i32 = 1;
 const WEEKLY: i32 = 2;
-const CHOSEN: i32 = 1;
+const MINE: i32 = 0;
+const CHOSEN: i32 = 2;
 const FOR_GOOD: i32 = 1;
 
 /// What the page says.
@@ -91,6 +93,9 @@ pub fn panel(auto: &AutoBackup, registered: Registered, clock: Clock) -> Panel {
             format!("Cadangan otomatis tiap {day} jam {time}")
         }
     };
+    if on && plan.mine {
+        title += ", judul grupku";
+    }
     if on && let Some(mangas) = &plan.mangas {
         title += &match mangas.len() {
             0 => ", belum ada manga yang dipilih".to_string(),
@@ -140,7 +145,7 @@ pub struct Form {
     pub time: String,
     /// 0 is Monday.
     pub weekday: i32,
-    /// Position in "semua, pilih sendiri".
+    /// Position in "judul grupku, semua, pilih sendiri".
     pub which: i32,
     pub chosen: BTreeSet<MangaKey>,
     /// Position in "sementara, selamanya".
@@ -159,7 +164,11 @@ impl Form {
             every,
             time: time_text(plan.hour, plan.minute),
             weekday: (i32::from(day) + 6) % 7,
-            which: i32::from(plan.mangas.is_some()),
+            which: match plan.scope() {
+                BackupScope::Mine => MINE,
+                BackupScope::All => 1,
+                BackupScope::Chosen => CHOSEN,
+            },
             chosen: plan.mangas.iter().flatten().cloned().collect(),
             keep: i32::from(plan.keep_days.is_none()),
             days: plan.keep_days.unwrap_or(DEFAULT_KEEP_DAYS).to_string(),
@@ -197,6 +206,7 @@ impl Form {
             hour,
             minute,
             mangas: (self.which == CHOSEN).then(|| self.chosen.iter().cloned().collect()),
+            mine: self.which == MINE,
             keep_days,
         })
     }
@@ -236,6 +246,7 @@ mod tests {
                     })
                     .into(),
             ),
+            mine: false,
             keep_days: None,
         }
     }

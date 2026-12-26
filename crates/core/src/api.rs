@@ -140,6 +140,23 @@ pub struct Group {
     pub id: i64,
     pub slug: String,
     pub name: String,
+    /// `Some(None)` is a group of which this account is no member, such as any
+    /// for staff. Servers that send no role list only the groups it is in.
+    #[serde(default, deserialize_with = "present")]
+    pub role: Option<Option<String>>,
+}
+
+impl Group {
+    pub fn is_member(&self) -> bool {
+        self.role != Some(None)
+    }
+}
+
+/// Keeps a field that is null apart from one that is missing.
+fn present<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]

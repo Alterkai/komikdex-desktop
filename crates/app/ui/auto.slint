@@ -19,8 +19,10 @@ export global Auto {
     in-out property <string> time;
     // 0 is Monday.
     in-out property <int> weekday;
-    // 0 is all of them.
+    // 0 is of one's own groups, 1 all of them, 2 what is ticked.
     in-out property <int> which;
+    // What "judul grupku" or "semua" takes in.
+    in property <string> scope-note;
     in-out property <string> search;
     in property <[MangaRow]> mangas;
     in property <bool> searchable;
@@ -190,14 +192,14 @@ export component AutoDialog inherits Dialog {
                     spacing: 8px;
                     Choice {
                         label: "Manga";
-                        options: ["Semua, termasuk yang baru", "Pilih sendiri"];
+                        options: ["Judul grupku", "Semua", "Pilih sendiri"];
                         selected: Auto.which;
                         chosen(i) => {
                             Auto.which = i;
                             Auto.edited();
                         }
                     }
-                    if Auto.which == 1 && Auto.searchable: TextField {
+                    if Auto.which == 2 && Auto.searchable: TextField {
                         key: "auto-search";
                         value: Auto.search;
                         placeholder: "Cari judul";
@@ -207,9 +209,13 @@ export component AutoDialog inherits Dialog {
                             Auto.edited();
                         }
                     }
-                    if !(Auto.which == 1 && Auto.searchable): Rectangle { }
+                    if !(Auto.which == 2 && Auto.searchable): Rectangle { }
                 }
-                if Auto.which == 1: Rectangle {
+                if Auto.which != 2: Muted {
+                    text: Auto.scope-note;
+                    wrap: word-wrap;
+                }
+                if Auto.which == 2: Rectangle {
                     height: 138px;
                     background: Theme.canvas;
                     border-width: 1px;

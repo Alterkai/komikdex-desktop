@@ -314,6 +314,7 @@ fn what_is_kept_on_disk_comes_back_and_damage_deletes_nothing() {
             site: 0,
             id: "a".into(),
         }]),
+        mine: false,
         keep_days: None,
     };
     store.set_backup_plan(&plan).unwrap();
@@ -328,4 +329,26 @@ fn what_is_kept_on_disk_comes_back_and_damage_deletes_nothing() {
         let plan = store.backup_plan().unwrap();
         assert_eq!((plan.every, plan.keep_days), (Every::Never, None));
     }
+}
+
+#[test]
+fn plans_of_older_versions_keep_their_meaning() {
+    let old = r#"{"every":"Day","hour":20,"minute":0,"mangas":null,"keep_days":30}"#;
+    let plan: BackupPlan = serde_json::from_str(old).unwrap();
+    assert_eq!((plan.mine, plan.scope()), (false, BackupScope::All));
+    let chosen = old.replace("null", r#"[{"site":1,"id":"a"}]"#);
+    let plan: BackupPlan = serde_json::from_str(&chosen).unwrap();
+    assert_eq!(plan.scope(), BackupScope::Chosen);
+    assert!(plan.wants(1) && !plan.wants(0));
+}
+
+#[test]
+fn only_komikdex_has_groups_of_ones_own() {
+    let plan = BackupPlan {
+        mine: true,
+        ..daily()
+    };
+    assert_eq!(plan.scope(), BackupScope::Mine);
+    assert!(plan.wants(0) && !plan.wants(1));
+    assert_eq!(plan.mangas_of(0), None);
 }

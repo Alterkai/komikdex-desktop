@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use komikdex_core::engine::{
-    Command, KOMIKDEX, LibraryJobKind, MangaKey, OptimizeFormat, OptimizeSettings, Sample,
-    SampleSide, Snapshot,
+    BackupScope, Command, KOMIKDEX, LibraryJobKind, MangaKey, OptimizeFormat, OptimizeSettings,
+    Sample, SampleSide, Snapshot,
 };
 use slint::{
     ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
@@ -118,6 +118,8 @@ impl Controller {
         state.set_backup_all(backup.all);
         state.set_backup_empty(backup.empty.into());
         state.set_backup_button(backup.button.into());
+        let scope = library::SCOPES.iter().position(|s| *s == choices.scope);
+        state.set_backup_scope(scope.unwrap_or_default() as i32);
         state.set_backup_ready(!busy && !blocked && !backup.start.is_empty());
         state.set_backup_hint(match of(LibraryJobKind::Optimize) {
             Some(_) if busy => "Tunggu sampai optimasi selesai.".into(),
@@ -259,14 +261,30 @@ impl Controller {
         self.refresh();
     }
 
-    fn start(&self, page: i32, mangas: Vec<MangaKey>) {
+    pub(super) fn set_backup_scope(&self, at: i32) {
+        let scope = usize::try_from(at)
+            .ok()
+            .and_then(|at| library::SCOPES.get(at));
+        if let Some(&scope) = scope {
+            self.local.borrow_mut().choices.scope = scope;
+            self.refresh();
+        }
+    }
+
+    fn start(&self, page: i32, mangas: Vec<MangaKey>, scope: BackupScope) {
         {
             let choices = &mut self.local.borrow_mut().choices;
             choices.last[library::index(page)].clone_from(&mangas);
+            if page == BACKUP {
+                choices.last_scope = scope;
+            }
             choices.failures_open = [false; 2];
         }
         self.send(if page == BACKUP {
-            Command::StartBackup(mangas)
+            match scope {
+                BackupScope::Chosen => Command::StartBackup(mangas),
+                scope => Command::StartBackupOf(scope),
+            }
         } else {
             Command::StartOptimize(ids(mangas))
         });
@@ -292,7 +310,8 @@ impl Controller {
         if page == SLIM {
             self.analyse(ids(start));
         } else {
-            self.start(page, start);
+            let scope = self.local.borrow().choices.scope;
+            self.start(page, start, scope);
         }
     }
 
@@ -412,7 +431,11 @@ impl Controller {
         self.close_analysis();
         self.send(Command::SetOptimizeSettings(dialog_settings(&state)));
         let key = |id| MangaKey { site: KOMIKDEX, id };
-        self.start(SLIM, mangas.into_iter().map(key).collect());
+        self.start(
+            SLIM,
+            mangas.into_iter().map(key).collect(),
+            BackupScope::Chosen,
+        );
     }
 
     /// Lists the pages that the last method left alone once more.
@@ -436,6 +459,7 @@ impl Controller {
     }
 
     pub(super) fn retry_job(&self, page: i32) {
+        let scope = self.local.borrow().choices.last_scope;
         let mangas = {
             let local = self.local.borrow();
             if job_running(&local.snapshot) {
@@ -444,7 +468,7 @@ impl Controller {
             local.choices.last[library::index(page)].clone()
         };
         if !mangas.is_empty() {
-            self.start(page, mangas);
+            self.start(page, mangas, scope);
         }
     }
 

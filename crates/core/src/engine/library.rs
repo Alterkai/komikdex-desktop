@@ -14,8 +14,9 @@ use crate::engine::auto::Auto;
 use crate::engine::scan::{self, Scanned};
 use crate::engine::sites::KOMIKDEX_NAME;
 use crate::engine::{
-    Estimate, JobSteps, KOMIKDEX, Library, LibraryFailure, LibraryJob, LibraryJobKind,
-    LibraryJobState, LibraryManga, MangaKey, OptimizeSettings, OptimizedChapter, Preview, SiteId,
+    Estimate, JobSteps, KOMIKDEX, Library, LibraryEntry, LibraryFailure, LibraryJob,
+    LibraryJobKind, LibraryJobState, LibraryManga, MangaKey, OptimizeSettings, OptimizedChapter,
+    Preview, SiteId,
 };
 use crate::error::{Error, Result};
 use crate::library::estimate::{self, Measured};
@@ -82,6 +83,7 @@ pub(super) struct LibraryState {
     folder: Option<PathBuf>,
     backed: Backed,
     mangas: Vec<LibraryManga>,
+    chapters: Arc<Vec<LibraryEntry>>,
     optimized: Vec<OptimizedChapter>,
     restoring: HashSet<String>,
     job: Option<LibraryJob>,
@@ -112,6 +114,10 @@ impl LibraryState {
         self.shelves.get(&KOMIKDEX)?.data.as_ref()
     }
 
+    pub fn backup_folder(&self) -> Option<PathBuf> {
+        self.folder.clone()
+    }
+
     pub fn clear_error(&mut self, site: SiteId) {
         self.error = None;
         if let Some(shelf) = self.shelves.get_mut(&site) {
@@ -135,6 +141,7 @@ impl LibraryState {
             folder,
             backed: Backed::new(),
             mangas: Vec::new(),
+            chapters: Arc::default(),
             optimized,
             restoring: HashSet::new(),
             job: None,
@@ -226,6 +233,7 @@ impl Actor {
             busy: shelves.any(|shelf| shelf.load.is_some()),
             error: self.library_error(),
             mangas: state.mangas.clone(),
+            chapters: state.chapters.clone(),
             can_optimize: state.komikdex().is_some_and(|d| d.can_optimize),
             settings: state.settings,
             all_threads: state.all_threads,
@@ -249,6 +257,7 @@ impl Actor {
         let tried = tried_under(&rules, &state.settings);
         let skipped = state.store.skip_counts(&tried).unwrap_or_default();
         state.mangas.clear();
+        let mut chapters = Vec::new();
         for site in &self.sites {
             let shelf = state.shelves.get(&site.id);
             let Some(data) = shelf.and_then(|shelf| shelf.data.as_ref()) else {
@@ -282,8 +291,18 @@ impl Actor {
                 manga.chapters += 1;
                 manga.pages += chapter.pages;
                 let versions = backed.and_then(|backed| backed.get(&chapter.id));
-                manga.backed_up +=
-                    usize::from(versions.is_some_and(|v| v.contains(&chapter.version)));
+                let backed_up = versions.is_some_and(|v| v.contains(&chapter.version));
+                manga.backed_up += usize::from(backed_up);
+                let group = data.groups.iter().find(|g| Some(g.id) == chapter.group_id);
+                chapters.push(LibraryEntry {
+                    site: site.id,
+                    manga: chapter.manga_id.clone(),
+                    id: chapter.id.clone(),
+                    number: chapter.number,
+                    group: group.map(|g| g.name.clone()).unwrap_or_default(),
+                    pages: chapter.pages,
+                    backed_up,
+                });
                 if site.id != KOMIKDEX {
                     continue;
                 }
@@ -294,6 +313,7 @@ impl Actor {
             }
             state.mangas.append(&mut mangas);
         }
+        state.chapters = Arc::new(chapters);
     }
 
     pub fn want_library(&mut self) {
@@ -704,6 +724,7 @@ impl Actor {
 
     pub fn library_signed_out(&mut self, id: SiteId) {
         self.stop_library_job_on(id);
+        self.close_viewer_of(id);
         let nobody = !self.sites.iter().any(|site| site.signed_in());
         let state = &mut self.library;
         state.shelves.remove(&id);

@@ -46,10 +46,11 @@ Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `bot
 `--shot` also has `search`, `drop`, `menu`, `problems`, `about`, `signout`, `schedule-menu`,
 `schedule-dialog`, `schedule-one`, `sites-menu`, `sites-search`, `sites-remove`, `newer`,
 `add-title`, `add-title-form`, `add-title-manual`, `add-title-existing`, `add-title-denied` and
-`add-title-lost`, and `view-as`. The library pages:
+`add-title-lost`, `view-as`; and the chapter viewer: `viewer`, `viewer-problem`, `viewer-error`.
+The library pages:
 `backup-empty`, `backup-list`, `backup-running`, `backup-done`,
 `backup-done-closed`, `backup-auto`, `backup-auto-failed`, `backup-settings`, `backup-sites`,
-`backup-sites-settings`, `slim-list`, `slim-running`, `slim-recent`, `slim-analysing`,
+`backup-sites-settings`, `backup-chapters`, `slim-list`, `slim-running`, `slim-recent`, `slim-analysing`,
 `slim-analysis` and `slim-manual`.
 
 It draws in software, so it needs no graphics driver and stays small in memory.

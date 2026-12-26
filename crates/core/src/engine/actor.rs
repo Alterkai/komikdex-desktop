@@ -22,6 +22,7 @@ use crate::engine::removed::Bin;
 use crate::engine::scan::{self, Scanned};
 use crate::engine::sites::{KOMIKDEX_NAME, Kept, Site, SiteMsg};
 use crate::engine::updates::{self, Updates};
+use crate::engine::viewer::ViewerState;
 use crate::engine::{
     Account, Adding, AddingTitle, ChapterId, Command, Config, Delays, KOMIKDEX, MangaRef,
     OpenBrowser, Problem, Search, SiteId, SiteTokens, Snapshot,
@@ -29,6 +30,7 @@ use crate::engine::{
 use crate::error::{Error, Result};
 use crate::events::Event;
 use crate::library::manifest::Manifest;
+use crate::library::viewer;
 use crate::process::ProcessOptions;
 use crate::schedule::{self, Publish, Zone};
 use crate::site::Found;
@@ -50,6 +52,8 @@ pub(super) enum Msg {
     ForgetRemoved(u64),
     Library(library::Msg),
     Update(updates::Msg),
+    /// Of which round of the viewer.
+    Viewer(u64, viewer::Update),
 }
 
 /// The small things that survive a restart.
@@ -112,6 +116,7 @@ pub(super) struct Actor {
     pub awake: Awake,
     pub scanning: usize,
     pub library: LibraryState,
+    pub viewer: ViewerState,
     /// Tells a library job to let uploads go first.
     pub uploading: watch::Sender<bool>,
     pub notice: Option<String>,
@@ -187,6 +192,7 @@ impl Actor {
             awake: Awake::new(config.keep_awake),
             scanning: 0,
             library,
+            viewer: ViewerState::default(),
             uploading: watch::Sender::new(false),
             notice,
             stopping: false,
@@ -251,6 +257,7 @@ impl Actor {
             self.need_all_chapters(id);
         }
         self.clean_work();
+        self.clean_views();
         self.read_backup_folder();
         self.plan_update_checks();
         self.look_for_backup_later();
@@ -285,6 +292,7 @@ impl Actor {
                 self.stop_running(crate::engine::queue::Stop::Keep);
                 self.stop_library_job();
                 self.updates.cancel();
+                self.close_viewer();
             }
             Msg::Scanned(scanned) => self.scanned(scanned, None),
             Msg::Searched(id, result) => self.searched(id, result),
@@ -295,6 +303,7 @@ impl Actor {
             Msg::ForgetRemoved(round) => self.forget_removed_after(round),
             Msg::Library(message) => self.library_message(message),
             Msg::Update(message) => self.update_message(message),
+            Msg::Viewer(round, update) => self.viewer_message(round, update),
         }
     }
 
@@ -369,6 +378,9 @@ impl Actor {
             Command::RestoreBackup(folder) => self.restore_backup(folder),
             Command::RestoreImages(chapter) => self.restore_images(chapter),
             Command::CheckAccount => self.recheck(KOMIKDEX, self.delays.recheck),
+            Command::OpenViewer(source) => self.open_viewer(source),
+            Command::ViewPages(want) => self.view_pages(want),
+            Command::CloseViewer => self.close_viewer(),
             Command::CheckVersion => {
                 self.check_version();
                 self.check_update();
@@ -943,6 +955,7 @@ impl Actor {
             notice: self.trouble().or_else(|| self.notice.clone()),
             library: self.library_view(),
             update: self.updates.update.clone(),
+            viewing: self.viewer.viewing.clone(),
         }
     }
 

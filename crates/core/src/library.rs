@@ -13,6 +13,7 @@ pub(crate) mod restore;
 pub(crate) mod store;
 pub(crate) mod time;
 pub(crate) mod versions;
+pub(crate) mod viewer;
 
 use std::io::ErrorKind;
 use std::sync::{Arc, Mutex};

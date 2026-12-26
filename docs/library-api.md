@@ -41,6 +41,8 @@ answers 404.
 
 - `entry` is the stored value, in reading order. It names the page in a replacement.
 - `url` is a presigned GET, valid for an hour; null when the file is not in our storage.
+- The app's chapter preview reads this too: it shows the files of the backup where they
+  match, and downloads the rest only as the reader gets to them.
 
 ## POST /desktop/library/chapters/:id/replacements/presign
 

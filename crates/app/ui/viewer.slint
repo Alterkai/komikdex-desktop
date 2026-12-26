@@ -1,0 +1,332 @@
+// Looking through the pages of a chapter, and picking one of a manga.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, ButtonKind, TextField, Muted, Label } from "components.slint";
+import { Dialog } from "dialogs.slint";
+
+// A page on screen; `y` is from the top of the area.
+export struct ViewItem {
+    label: string,
+    y: length,
+    width: length,
+    image-height: length,
+    problem: string,
+    // Not ready yet.
+    waiting: bool,
+}
+
+export struct ViewPicture {
+    y: length,
+    width: length,
+    height: length,
+    source: image,
+}
+
+// A chapter in the list of a manga.
+export struct ChapterRow {
+    key: string,
+    title: string,
+    note: string,
+    saved: bool,
+}
+
+export global Viewer {
+    in property <string> title;
+    // "Halaman 3 dari 38"
+    in property <string> counter;
+    in property <string> error;
+    in property <bool> busy;
+    in property <[ViewItem]> items;
+    in property <[ViewPicture]> pictures;
+    // Where in the chapter the screen is, and how much of it, from 0 to 1.
+    in property <float> at;
+    in property <float> part;
+    // Changes when a number that was typed did not fit.
+    in property <int> refused;
+
+    callback scrolled(by: length);
+    // 1 is the next page, -1 the one before.
+    callback step(pages: int);
+    callback screens(by: float);
+    // false is the first page, true the last.
+    callback ends(last: bool);
+    callback seek(at: float);
+    callback jump(text: string) -> bool;
+    callback resized(width: length, height: length);
+    callback close();
+
+    in property <string> chapters-title;
+    in property <[ChapterRow]> chapters;
+    callback preview-chapter(key: string);
+}
+
+export component ViewerScreen inherits Rectangle {
+    callback closed;
+    background: Theme.canvas;
+    TouchArea { }
+
+    function keys(event: KeyEvent) -> EventResult {
+        if event.text == Key.Escape {
+            root.closed();
+            return accept;
+        }
+        if event.text == Key.LeftArrow {
+            Viewer.step(-1);
+            return accept;
+        }
+        if event.text == Key.RightArrow {
+            Viewer.step(1);
+            return accept;
+        }
+        if event.text == Key.UpArrow {
+            Viewer.scrolled(-80px);
+            return accept;
+        }
+        if event.text == Key.DownArrow {
+            Viewer.scrolled(80px);
+            return accept;
+        }
+        if event.text == Key.PageUp {
+            Viewer.screens(-0.9);
+            return accept;
+        }
+        if event.text == Key.PageDown || event.text == " " {
+            Viewer.screens(0.9);
+            return accept;
+        }
+        if event.text == Key.Home {
+            Viewer.ends(false);
+            return accept;
+        }
+        if event.text == Key.End {
+            Viewer.ends(true);
+            return accept;
+        }
+        reject
+    }
+
+    scope := FocusScope {
+        key-pressed(event) => { root.keys(event) }
+        init => { self.focus(); }
+
+        VerticalLayout {
+            Rectangle {
+                height: 52px;
+                background: Theme.surface-1;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    Label {
+                        text: Viewer.title;
+                        font-weight: 700;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 80px;
+                    }
+                    Label {
+                        text: Viewer.counter;
+                        color: Theme.text-secondary;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                        accessible-live-region: polite;
+                    }
+                    Label {
+                        text: "Ke";
+                        color: Theme.text-secondary;
+                    }
+                    field := TextField {
+                        y: 9px;
+                        height: 34px;
+                        width: 64px;
+                        horizontal-stretch: 0;
+                        key: Viewer.refused;
+                        placeholder: "No.";
+                        label: "Lompat ke halaman";
+                        invalid: false;
+                        accepted(text) => {
+                            if Viewer.jump(text) { scope.focus(); }
+                        }
+                        key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                root.closed();
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                    Button {
+                        y: 9px;
+                        text: "Sebelumnya";
+                        label: "Halaman sebelumnya";
+                        clicked => {
+                            Viewer.step(-1);
+                            scope.focus();
+                        }
+                    }
+                    Button {
+                        y: 9px;
+                        text: "Berikutnya";
+                        label: "Halaman berikutnya";
+                        clicked => {
+                            Viewer.step(1);
+                            scope.focus();
+                        }
+                    }
+                    Button {
+                        y: 9px;
+                        kind: ButtonKind.ghost;
+                        icon: @image-url("icons/close.svg");
+                        label: "Tutup pratinjau";
+                        clicked => { root.closed(); }
+                    }
+                }
+            }
+            area := Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                property <length> measured-width: self.width - 24px;
+                property <length> measured-height: self.height;
+                changed measured-width => { Viewer.resized(self.measured-width, self.measured-height); }
+                changed measured-height => { Viewer.resized(self.measured-width, self.measured-height); }
+                init => { Viewer.resized(self.measured-width, self.measured-height); }
+
+                TouchArea {
+                    scroll-event(event) => {
+                        Viewer.scrolled(-event.delta-y);
+                        accept
+                    }
+                    clicked => { scope.focus(); }
+                }
+                for item in Viewer.items: Rectangle {
+                    x: (area.width - 12px - item.width) / 2;
+                    y: item.y;
+                    width: item.width;
+                    height: 30px + item.image-height;
+                    Muted {
+                        x: 0;
+                        width: parent.width;
+                        height: 30px;
+                        text: item.label;
+                        overflow: elide;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                    Rectangle {
+                        y: 30px;
+                        height: item.image-height;
+                        background: Theme.surface-1;
+                        border-width: item.problem != "" ? 1px : 0px;
+                        border-color: Theme.border-strong;
+                        if item.problem != "" || item.waiting: Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            y: 0;
+                            height: min(parent.height, 96px);
+                            text: item.problem != "" ? item.problem : "Menyiapkan…";
+                            color: item.problem != "" ? Theme.warning : Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                for picture in Viewer.pictures: Image {
+                    x: (area.width - 12px - picture.width) / 2;
+                    y: picture.y;
+                    width: picture.width;
+                    height: picture.height;
+                    source: picture.source;
+                    image-fit: fill;
+                    accessible-role: none;
+                }
+                if Viewer.busy || Viewer.error != "": Label {
+                    width: parent.width - 48px;
+                    x: 24px;
+                    height: parent.height;
+                    text: Viewer.busy ? "Membuka chapter…" : Viewer.error;
+                    color: Viewer.busy ? Theme.text-secondary : Theme.warning;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                // Where in the chapter this is; drag to move.
+                if Viewer.part < 1.0: Rectangle {
+                    x: parent.width - 12px;
+                    width: 12px;
+                    background: Theme.surface-1;
+                    property <length> long: max(28px, self.height * Viewer.part);
+                    Rectangle {
+                        x: 3px;
+                        width: 6px;
+                        y: (parent.height - parent.long) * clamp(Viewer.at, 0, 1);
+                        height: parent.long;
+                        border-radius: 3px;
+                        background: drag.pressed || drag.has-hover ? Theme.text-muted : Theme.surface-3;
+                    }
+                    drag := TouchArea {
+                        function follow() {
+                            Viewer.seek(clamp((self.mouse-y - parent.long / 2)
+                                / max(1px, parent.height - parent.long), 0, 1));
+                        }
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down { self.follow(); }
+                        }
+                        moved => { self.follow(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ChaptersDialog inherits Dialog {
+    card-width: 520px;
+    name: Viewer.chapters-title;
+    Label {
+        text: Viewer.chapters-title;
+        font-size: 18px;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: min(Viewer.chapters.length * 46px, max(120px, root.height - 180px));
+        ListView {
+            for chapter in Viewer.chapters: Rectangle {
+                height: 46px;
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Label {
+                            text: chapter.title;
+                            overflow: elide;
+                        }
+                        Muted {
+                            text: chapter.note;
+                            color: chapter.saved ? Theme.success : Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                    Button {
+                        y: 6px;
+                        height: 34px;
+                        text: "Pratinjau";
+                        label: "Pratinjau " + chapter.title;
+                        clicked => { Viewer.preview-chapter(chapter.key); }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button {
+            text: "Tutup";
+            clicked => { root.dismissed(); }
+            init => { self.take-focus(); }
+        }
+    }
+}

@@ -107,6 +107,12 @@ pub enum Command {
     RestoreBackup(PathBuf),
     /// Chapter id. Puts back the pages that an optimisation replaced.
     RestoreImages(String),
+    /// Shows the pages of a chapter, see [`Snapshot::viewing`].
+    OpenViewer(ViewSource),
+    /// The parts of it that the window shows now.
+    ViewPages(ViewWant),
+    /// Stops all work for it.
+    CloseViewer,
     /// Leaves [`Site::outdated`] and asks those servers once more.
     CheckVersion,
     /// The window is in front again: what the account may do may have changed.
@@ -142,6 +148,8 @@ pub struct Snapshot {
     pub library: Library,
     /// A newer version that was published.
     pub update: Option<Update>,
+    /// The chapter whose pages are being looked at.
+    pub viewing: Option<Viewing>,
 }
 
 impl Default for Snapshot {
@@ -160,6 +168,7 @@ impl Default for Snapshot {
             notice: None,
             library: Library::default(),
             update: None,
+            viewing: None,
         }
     }
 }
@@ -510,6 +519,8 @@ pub struct Library {
     pub error: Option<String>,
     /// Those of one site together, by title.
     pub mangas: Vec<LibraryManga>,
+    /// Their chapters, by site, manga and number.
+    pub chapters: Arc<Vec<LibraryEntry>>,
     /// Whether this account may replace pages.
     pub can_optimize: bool,
     pub settings: OptimizeSettings,
@@ -635,6 +646,20 @@ pub struct LibraryManga {
     pub heavy_pages: usize,
 }
 
+/// A chapter of a [`LibraryManga`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LibraryEntry {
+    pub site: SiteId,
+    pub manga: String,
+    pub id: String,
+    pub number: f64,
+    /// Empty where there are no groups.
+    pub group: String,
+    pub pages: usize,
+    /// The backup folder holds its present version.
+    pub backed_up: bool,
+}
+
 impl LibraryManga {
     pub fn key(&self) -> MangaKey {
         MangaKey {
@@ -708,6 +733,80 @@ pub struct OptimizedChapter {
     pub restoring: bool,
 }
 
+/// What [`Command::OpenViewer`] shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ViewSource {
+    /// A folder that is (about to be) uploaded, with a heading for it.
+    Folder { folder: PathBuf, title: String },
+    /// A chapter on a website; files of the backup folder are used where it has
+    /// the same ones.
+    Chapter {
+        site: SiteId,
+        id: String,
+        title: String,
+    },
+}
+
+/// Rows of a tile; see [`ViewTile`].
+pub const TILE: u32 = 1024;
+
+pub use crate::library::viewer::{shown_height, shown_width};
+
+/// What the window shows of a chapter.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewWant {
+    /// The widest a page is shown, in pixels.
+    pub width: u32,
+    /// (page, tile), the most important first.
+    pub tiles: Vec<(usize, u32)>,
+}
+
+/// The latest [`Command::OpenViewer`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Viewing {
+    /// Goes up with every chapter opened.
+    pub round: u64,
+    pub title: String,
+    /// The list of pages is not there yet.
+    pub busy: bool,
+    pub error: Option<String>,
+    /// In reading order, which is that of an upload.
+    pub pages: Arc<Vec<ViewPage>>,
+    /// Of the parts asked for, what is ready.
+    pub tiles: Arc<Vec<ViewTile>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewPage {
+    /// The file name.
+    pub name: String,
+    /// Upright width and height; unknown until a page is downloaded.
+    pub size: Option<(u32, u32)>,
+    /// Why it cannot be shown.
+    pub problem: Option<String>,
+}
+
+/// [`TILE`] rows, or what is left, of a page scaled to the width it is shown at.
+#[derive(Debug, Clone)]
+pub struct ViewTile {
+    pub page: usize,
+    /// Counted from the top.
+    pub tile: u32,
+    /// Also that of the whole page.
+    pub width: u32,
+    pub height: u32,
+    /// RGB, row by row.
+    pub pixels: Arc<Vec<u8>>,
+}
+
+impl PartialEq for ViewTile {
+    /// The same pixels are the same allocation; comparing them would take long.
+    fn eq(&self, other: &Self) -> bool {
+        (self.page, self.tile) == (other.page, other.tile)
+            && Arc::ptr_eq(&self.pixels, &other.pixels)
+    }
+}
+
 /// Called from any thread with the newest state, at most about 20 times a second.
 pub type OnChange = Arc<dyn Fn(Snapshot) + Send + Sync>;
 
@@ -731,3 +830,4 @@ pub(crate) mod sites;
 mod timing;
 mod titles;
 mod updates;
+mod viewer;

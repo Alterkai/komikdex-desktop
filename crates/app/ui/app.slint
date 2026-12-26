@@ -14,10 +14,11 @@ import { ConfirmDialog, SearchDialog, AboutDialog, Menu } from "dialogs.slint";
 import { WhenDialog } from "when.slint";
 import { NewTitleDialog } from "titles.slint";
 import { Auto, AutoDialog } from "auto.slint";
+import { Viewer, ViewerScreen, ChaptersDialog, ViewItem, ViewPicture, ChapterRow } from "viewer.slint";
 import { SitesDialog } from "sites.slint";
 import { Tour, TourSpot, TourCard, Spot } from "tour.slint";
 
-export { Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { Viewer, ViewItem, ViewPicture, ChapterRow, Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -230,6 +231,10 @@ export component AppWindow inherits Window {
     public function close-auto() { auto.close(); }
     public function open-confirm() { confirm.show(); }
     public function open-analysis() { analysis.show(); }
+    public function open-viewer() { viewer.show(); }
+    public function close-viewer() { viewer.close(); }
+    public function open-chapters() { chapters.show(); }
+    public function close-chapters() { chapters.close(); }
     public function open-about() { about.show(); }
     public function open-tour() {
         Tour.running = true;
@@ -256,6 +261,8 @@ export component AppWindow inherits Window {
         about.close();
         analysis.close();
         sites.close();
+        viewer.close();
+        chapters.close();
         self.close-tour();
     }
 
@@ -560,6 +567,35 @@ export component AppWindow inherits Window {
                 root.close-tour();
                 Actions.open-page(0);
                 Actions.tour-ended();
+            }
+        }
+    }
+
+    chapters := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        ChaptersDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => { chapters.close(); }
+        }
+    }
+
+    viewer := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        ViewerScreen {
+            width: 100%;
+            height: 100%;
+            closed => {
+                viewer.close();
+                Viewer.close();
             }
         }
     }

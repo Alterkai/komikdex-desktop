@@ -34,6 +34,15 @@ component QueueRow inherits VerticalLayout {
         }
         Button {
             kind: ButtonKind.ghost;
+            text: "Pratinjau";
+            label: "Pratinjau " + root.item.heading;
+            font-size: 13px;
+            text-color: Theme.blue-text;
+            clicked => { Actions.preview-queued(root.item.key); }
+            focused => { root.focused(); }
+        }
+        Button {
+            kind: ButtonKind.ghost;
             icon: @image-url("icons/close.svg");
             label: "Buang " + root.item.heading;
             clicked => { Actions.remove-queued(root.item.key); }

@@ -11,7 +11,7 @@ use slint::{ComponentHandle, Model};
 
 use crate::headless::{self, settle};
 use crate::task::Registered;
-use crate::{Actions, Auto, State, Tour, app, demo};
+use crate::{Actions, Auto, State, Tour, Viewer, app, demo};
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (mut light, mut size, mut scale) = (false, (1080.0f32, 720.0f32), 2.0f32);
@@ -90,6 +90,25 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let actions = window.global::<Actions>();
     match name.as_str() {
+        "viewer" | "viewer-problem" | "viewer-error" => {
+            let rows = state.get_drafts();
+            let row = rows.iter().find(|row| !row.header && !row.site);
+            actions.invoke_preview_draft(row.ok_or("no chapter to preview")?.key);
+            // The area is measured, then its parts are asked for.
+            for _ in 0..3 {
+                settle();
+                controller.apply(engine.snapshot(), Instant::now());
+            }
+            if name == "viewer-problem" {
+                window.global::<Viewer>().invoke_jump("4".into());
+                settle();
+                controller.apply(engine.snapshot(), Instant::now());
+            }
+        }
+        "backup-chapters" => {
+            let frieren = demo::manga("Frieren: Beyond Journey's End");
+            actions.invoke_show_chapters(format!("0/{}", frieren.id).into());
+        }
         "backup-settings" | "backup-sites-settings" => window.global::<Auto>().invoke_open(),
         "backup-auto-failed" => {
             controller.follow_task(|_| Registered::Failed);

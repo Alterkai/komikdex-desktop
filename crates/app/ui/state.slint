@@ -436,6 +436,11 @@ export global Actions {
     callback restore-backup(choose: bool);
     callback restore-images(key: string);
 
+    // A draft or queued chapter, or a manga of the backup page.
+    callback preview-draft(key: string);
+    callback preview-queued(key: string);
+    callback show-chapters(key: string);
+
     callback close-analysis();
     callback optimize();
     callback try-stronger();

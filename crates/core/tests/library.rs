@@ -1,5 +1,7 @@
 #[path = "library/scheduled.rs"]
 mod scheduled;
+#[path = "library/viewer.rs"]
+mod viewer;
 
 mod common;
 

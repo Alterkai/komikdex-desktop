@@ -199,6 +199,19 @@ component PickRow inherits Rectangle {
             color: root.item.done ? Theme.success : Theme.text-secondary;
             accessible-role: none;
         }
+        if root.page == 1: VerticalLayout {
+            alignment: center;
+            Button {
+                height: 30px;
+                kind: ButtonKind.ghost;
+                font-size: 13px;
+                text: "Pratinjau";
+                label: "Pratinjau chapter " + root.item.title;
+                text-color: Theme.blue-text;
+                clicked => { Actions.show-chapters(root.item.key); }
+                focused => { root.focused(); }
+            }
+        }
     }
 }
 

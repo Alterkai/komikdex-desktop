@@ -44,6 +44,8 @@ mod site_actions;
 mod title_actions;
 #[path = "app/update.rs"]
 mod update_actions;
+#[path = "app/viewer.rs"]
+mod viewer_actions;
 #[path = "app/when.rs"]
 mod when_actions;
 
@@ -115,6 +117,7 @@ struct Local {
     dropped: Vec<PathBuf>,
     geometry: Option<Geometry>,
     choices: Choices,
+    looking: viewer_actions::Looking,
     auto: auto_actions::Settings,
     /// Manga ids being analysed, and which page of them is shown.
     preview_from: Vec<String>,
@@ -226,6 +229,7 @@ impl Controller {
         }
         controller.bind();
         controller.bind_auto();
+        controller.bind_viewer();
         match (&controller.engine, failure) {
             (Some(engine), _) => controller.apply(engine.snapshot(), Instant::now()),
             (None, failure) => {
@@ -283,6 +287,7 @@ impl Controller {
         }
         if signed_out {
             self.window.invoke_close_popups();
+            self.forget_looking();
             let mut local = self.local.borrow_mut();
             local.memory = Memory::default();
             local.editing = None;
@@ -303,6 +308,7 @@ impl Controller {
             self.window.invoke_close_library(restoring);
         }
         self.refresh();
+        self.refresh_viewer();
         if let Some(news) = news.flatten() {
             self.tell(news);
         }

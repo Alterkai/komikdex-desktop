@@ -26,7 +26,7 @@ use crate::engine::updates::{self, Updates};
 use crate::engine::viewer::ViewerState;
 use crate::engine::{
     Account, Adding, AddingTitle, ChapterId, Command, Config, Delays, KOMIKDEX, MangaRef,
-    OpenBrowser, Problem, Search, SiteId, SiteTokens, Snapshot,
+    OpenBrowser, Problem, Search, SiteId, SiteTokens, Snapshot, Thumb,
 };
 use crate::error::{Error, Result};
 use crate::events::Event;
@@ -56,6 +56,8 @@ pub(super) enum Msg {
     Update(updates::Msg),
     /// Of which round of the viewer.
     Viewer(u64, viewer::Update),
+    /// The first page of a draft was read, or could not be.
+    Thumb(ChapterId, Option<Thumb>),
     Network(u64, crate::error::Result<Option<Synced>>),
 }
 
@@ -120,6 +122,8 @@ pub(super) struct Actor {
     pub scanning: usize,
     pub library: LibraryState,
     pub viewer: ViewerState,
+    /// One is being read; they are read one at a time.
+    pub reading_thumb: bool,
     pub network: NetworkState,
     /// Tells a library job to let uploads go first.
     pub uploading: watch::Sender<bool>,
@@ -197,6 +201,7 @@ impl Actor {
             scanning: 0,
             library,
             viewer: ViewerState::default(),
+            reading_thumb: false,
             network: NetworkState::default(),
             uploading: watch::Sender::new(false),
             notice,
@@ -271,6 +276,7 @@ impl Actor {
             self.pump();
             self.tell_uploading();
             self.start_due_backup();
+            self.next_thumb();
             self.share_plans();
             self.awake.follow(self.working());
             self.save();
@@ -309,6 +315,7 @@ impl Actor {
             Msg::Library(message) => self.library_message(message),
             Msg::Update(message) => self.update_message(message),
             Msg::Viewer(round, update) => self.viewer_message(round, update),
+            Msg::Thumb(id, thumb) => self.thumb_read(id, thumb),
             Msg::Network(round, result) => self.network_synced(round, result),
         }
     }
@@ -503,6 +510,7 @@ impl Actor {
                 targets,
                 manga: None,
                 group: None,
+                thumb: None,
             });
             if let Some(backup) = chapter.backup {
                 let home = self.site_of_backup(&backup.site);

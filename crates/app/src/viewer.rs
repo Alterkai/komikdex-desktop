@@ -5,6 +5,9 @@
 //! known or the window changes.
 
 use komikdex_core::engine::{TILE, ViewPage, ViewWant, shown_height, shown_width};
+use slint::{Rgb8Pixel, SharedPixelBuffer};
+
+pub mod grid;
 
 /// The line above every page with its number and name.
 pub const HEADING: f32 = 30.0;
@@ -16,6 +19,13 @@ const PROBLEM: f32 = 96.0;
 const WIDEST: f32 = 1000.0;
 /// Height for a page of unknown size, for its width.
 const GUESS: f32 = 1.4;
+
+/// RGB pixels as the window takes them.
+pub fn image(pixels: &[u8], width: u32, height: u32) -> slint::Image {
+    slint::Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        pixels, width, height,
+    ))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Position {
@@ -178,6 +188,14 @@ pub fn counter(page: usize, pages: usize) -> String {
     match pages {
         0 => String::new(),
         pages => format!("Halaman {} dari {pages}", page + 1),
+    }
+}
+
+/// Such as "38 halaman".
+pub fn page_count(pages: usize) -> String {
+    match pages {
+        0 => String::new(),
+        pages => format!("{pages} halaman"),
     }
 }
 

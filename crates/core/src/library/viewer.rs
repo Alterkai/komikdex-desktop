@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{Api, ChapterPages};
-use crate::engine::{TILE, ViewPage, ViewTile, ViewWant};
+use crate::engine::{TILE, Thumb, ViewPage, ViewTile, ViewWant};
 use crate::error::{Error, Result};
 use crate::library::index;
 use crate::library::preview::{self, Picture};
@@ -256,6 +256,31 @@ fn scaled(data: &[u8], wanted: u32) -> std::result::Result<Picture, &'static str
     let width = shown_width(picture.width, wanted);
     let height = shown_height((picture.width, picture.height), width);
     picture.resized((width, height)).ok_or(UNREADABLE)
+}
+
+/// Twice what the list shows, for sharp screens.
+const THUMB: (u32, u32) = (72, 96);
+
+/// The first page of a folder that can be read, small. Of a long strip it is the
+/// part with most detail, as those often begin with nothing.
+pub(crate) fn thumbnail(folder: &Path) -> Option<Thumb> {
+    let _priority = process::LowPriority::new();
+    let pages = list_pages(folder).ok()?.pages;
+    let mut readable = pages.iter().take(3).filter(|p| p.size <= MAX_FILE);
+    readable.find_map(|page| {
+        let picture = preview::decode(&std::fs::read(&page.path).ok()?)?;
+        let small = picture.covering(THUMB)?;
+        let strip = small.height > THUMB.1 * 2;
+        let at = match strip {
+            true => small.busiest(THUMB),
+            false => ((small.width - THUMB.0) / 2, 0),
+        };
+        Some(Thumb {
+            width: THUMB.0,
+            height: THUMB.1,
+            pixels: Arc::new(small.part(at, THUMB)),
+        })
+    })
 }
 
 fn cut(picture: &Picture, page: usize, tile: u32) -> Option<ViewTile> {

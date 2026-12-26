@@ -90,7 +90,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let actions = window.global::<Actions>();
     match name.as_str() {
-        "viewer" | "viewer-problem" | "viewer-error" => {
+        "viewer" | "viewer-page" | "viewer-problem" | "viewer-error" => {
             let rows = state.get_drafts();
             let row = rows.iter().find(|row| !row.header && !row.site);
             actions.invoke_preview_draft(row.ok_or("no chapter to preview")?.key);
@@ -99,8 +99,13 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 settle();
                 controller.apply(engine.snapshot(), Instant::now());
             }
-            if name == "viewer-problem" {
-                window.global::<Viewer>().invoke_jump("4".into());
+            let page = match name.as_str() {
+                "viewer-page" => Some("1"),
+                "viewer-problem" => Some("4"),
+                _ => None,
+            };
+            if let Some(page) = page {
+                window.global::<Viewer>().invoke_jump(page.into());
                 settle();
                 controller.apply(engine.snapshot(), Instant::now());
             }

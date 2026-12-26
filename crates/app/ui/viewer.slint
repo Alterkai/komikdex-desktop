@@ -22,6 +22,22 @@ export struct ViewPicture {
     source: image,
 }
 
+// A small page of the grid; `y` is from the top of the area.
+export struct GridItem {
+    key: string,
+    page: int,
+    name: string,
+    x: length,
+    y: length,
+    picture-width: length,
+    picture-height: length,
+    problem: string,
+    ready: bool,
+    picture: image,
+    // The keyboard is at this one.
+    picked: bool,
+}
+
 // A chapter in the list of a manga.
 export struct ChapterRow {
     key: string,
@@ -38,6 +54,14 @@ export global Viewer {
     in property <bool> busy;
     in property <[ViewItem]> items;
     in property <[ViewPicture]> pictures;
+    // All pages small, instead of one below the other.
+    in property <bool> grid;
+    in property <[GridItem]> cells;
+    callback pick(columns: int, rows: int);
+    callback open-picked();
+    callback open-page(page: int);
+    callback show-grid();
+
     // Where in the chapter the screen is, and how much of it, from 0 to 1.
     in property <float> at;
     in property <float> part;
@@ -60,15 +84,111 @@ export global Viewer {
     callback preview-chapter(key: string);
 }
 
+component GridCell inherits Rectangle {
+    in property <GridItem> item;
+    callback clicked;
+    width: 136px;
+    height: 216px;
+    accessible-role: button;
+    accessible-label: "Halaman " + (item.page + 1) + ", " + item.name
+        + (item.problem != "" ? ". " + item.problem : "");
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (192px - self.height) / 2;
+        width: root.item.picture-width;
+        height: root.item.picture-height;
+        background: Theme.surface-1;
+        if root.item.ready: Image {
+            width: 100%;
+            height: 100%;
+            source: root.item.picture;
+            image-fit: fill;
+        }
+        if root.item.problem != "": Text {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.item.problem;
+            color: Theme.warning;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        // Outside the picture, so that it covers nothing of it.
+        Rectangle {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            border-width: 2px;
+            border-radius: 3px;
+            border-color: root.item.picked ? Theme.blue
+                : touch.has-hover ? Theme.border-strong
+                : root.item.problem != "" ? Theme.warning : transparent;
+        }
+    }
+    Muted {
+        y: 194px;
+        width: parent.width;
+        height: 20px;
+        text: root.item.page + 1;
+        horizontal-alignment: center;
+        color: root.item.picked ? Theme.text : Theme.text-muted;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        scroll-event(event) => {
+            Viewer.scrolled(-event.delta-y);
+            accept
+        }
+    }
+}
+
 export component ViewerScreen inherits Rectangle {
     callback closed;
     background: Theme.canvas;
     TouchArea { }
 
+    // From a page to all of them, and from there out.
+    function back() {
+        if Viewer.grid || Viewer.busy || Viewer.error != "" {
+            root.closed();
+        } else {
+            Viewer.show-grid();
+        }
+    }
+
     function keys(event: KeyEvent) -> EventResult {
         if event.text == Key.Escape {
-            root.closed();
+            root.back();
             return accept;
+        }
+        if Viewer.grid {
+            if event.text == Key.LeftArrow {
+                Viewer.pick(-1, 0);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                Viewer.pick(1, 0);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                Viewer.pick(0, -1);
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                Viewer.pick(0, 1);
+                return accept;
+            }
+            if event.text == Key.Return {
+                Viewer.open-picked();
+                return accept;
+            }
         }
         if event.text == Key.LeftArrow {
             Viewer.step(-1);
@@ -114,9 +234,17 @@ export component ViewerScreen inherits Rectangle {
                 height: 52px;
                 background: Theme.surface-1;
                 HorizontalLayout {
-                    padding-left: 16px;
+                    padding-left: Viewer.grid ? 16px : 12px;
                     padding-right: 12px;
                     spacing: 8px;
+                    if !Viewer.grid: Button {
+                        y: 9px;
+                        text: "Semua halaman";
+                        clicked => {
+                            scope.focus();
+                            Viewer.show-grid();
+                        }
+                    }
                     Label {
                         text: Viewer.title;
                         font-weight: 700;
@@ -149,13 +277,14 @@ export component ViewerScreen inherits Rectangle {
                         }
                         key-pressed(event) => {
                             if event.text == Key.Escape {
-                                root.closed();
+                                scope.focus();
+                                root.back();
                                 return accept;
                             }
                             reject
                         }
                     }
-                    Button {
+                    if !Viewer.grid: Button {
                         y: 9px;
                         text: "Sebelumnya";
                         label: "Halaman sebelumnya";
@@ -164,7 +293,7 @@ export component ViewerScreen inherits Rectangle {
                             scope.focus();
                         }
                     }
-                    Button {
+                    if !Viewer.grid: Button {
                         y: 9px;
                         text: "Berikutnya";
                         label: "Halaman berikutnya";
@@ -197,6 +326,16 @@ export component ViewerScreen inherits Rectangle {
                         accept
                     }
                     clicked => { scope.focus(); }
+                }
+                for cell in Viewer.cells: GridCell {
+                    visible: Viewer.grid;
+                    x: cell.x + 6px;
+                    y: cell.y;
+                    item: cell;
+                    clicked => {
+                        scope.focus();
+                        Viewer.open-page(cell.page);
+                    }
                 }
                 for item in Viewer.items: Rectangle {
                     x: (area.width - 12px - item.width) / 2;

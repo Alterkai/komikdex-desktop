@@ -11,8 +11,8 @@ use komikdex_core::engine::{
     LibraryEntry, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
     Lookup, MangaKey, MangaMatch, MangaRef, Network, OnChange, OptimizeSettings, OptimizedChapter,
     Outdated, Problem, Queued, QueuedState, Removed, RepairState, Sample, SampleSide, SaveProblem,
-    Site, SiteBackup, SiteId, Snapshot, TILE, TitleInfo, Update, UpdateState, ViewAs, ViewPage,
-    ViewSource, ViewTile, Viewing, shown_height, shown_width,
+    Site, SiteBackup, SiteId, Snapshot, TILE, Thumb, TitleInfo, Update, UpdateState, ViewAs,
+    ViewPage, ViewSource, ViewTile, Viewing, shown_height, shown_width,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -85,6 +85,7 @@ fn draft(id: ChapterId, series: &str, number: &str, pages: usize) -> Draft {
         plan: Plan::Now,
         publish: Some(Publish::Now),
         own_time: false,
+        thumb: Some(thumb(id)),
         problems: Vec::new(),
         warnings: Vec::new(),
     }
@@ -448,6 +449,31 @@ fn view_tile(page: &ViewPage, index: usize, tile: u32, wanted: u32) -> Option<Vi
         height,
         pixels: Arc::new(pixels),
     })
+}
+
+/// A first page: a few panels, not the same for every chapter.
+fn thumb(id: ChapterId) -> Thumb {
+    let (width, height) = (72u32, 96u32);
+    let (across, down) = (24 + (id as u32 * 11) % 26, 30 + (id as u32 * 17) % 38);
+    let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let edge = x < 4 || y < 4 || x >= width - 4 || y >= height - 4;
+            let gutter = y.abs_diff(down) < 2 || (y > down && x.abs_diff(across) < 2);
+            let shade = match (y > down, x > across) {
+                _ if edge || gutter => 250,
+                (false, _) => 90 + (x + y) as u8 / 2,
+                (true, false) => 60 + (y * 2 % 5) as u8 * 20,
+                (true, true) => 190 - y as u8,
+            };
+            pixels.extend([shade, shade, shade]);
+        }
+    }
+    Thumb {
+        width,
+        height,
+        pixels: Arc::new(pixels),
+    }
 }
 
 /// Screentone, line art and noise, with some of it gone afterwards.

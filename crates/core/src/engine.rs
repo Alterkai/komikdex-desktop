@@ -423,6 +423,8 @@ pub struct Draft {
     pub publish: Option<Publish>,
     /// The time was chosen for this chapter alone.
     pub own_time: bool,
+    /// Of its first page, once that was read.
+    pub thumb: Option<Thumb>,
     /// Must be fixed before the chapter can start, on any of its sites.
     pub problems: Vec<Problem>,
     /// Worth a look, such as skipped files.
@@ -763,6 +765,28 @@ pub struct OptimizedChapter {
     pub restorable_until: u64,
     /// The old pages are being put back.
     pub restoring: bool,
+}
+
+/// A small picture for a list, 3 wide to 4 high.
+#[derive(Clone)]
+pub struct Thumb {
+    pub width: u32,
+    pub height: u32,
+    /// RGB, row by row.
+    pub pixels: Arc<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Thumb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Thumb({}x{})", self.width, self.height)
+    }
+}
+
+impl PartialEq for Thumb {
+    /// The same pixels are the same allocation.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels)
+    }
 }
 
 /// What [`Command::OpenViewer`] shows.

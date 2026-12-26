@@ -91,13 +91,32 @@ impl Picture {
         })
     }
 
+    /// Scaled so that it just covers this size.
+    pub(super) fn covering(self, (width, height): (u32, u32)) -> Option<Self> {
+        let (w, h) = (f64::from(self.width), f64::from(self.height));
+        let scale = (f64::from(width) / w).max(f64::from(height) / h);
+        let side = |of: f64, least: u32| ((of * scale).round() as u32).max(least);
+        self.resized((side(w, width), side(h, height)))
+    }
+
+    /// The pixels of a part of it.
+    pub(super) fn part(&self, (left, top): (u32, u32), size: (u32, u32)) -> Vec<u8> {
+        let row = self.width as usize * 3;
+        let lines = self.pixels.chunks_exact(row);
+        let lines = lines.skip(top as usize).take(size.1 as usize);
+        lines
+            .flat_map(|line| &line[left as usize * 3..(left + size.0) as usize * 3])
+            .copied()
+            .collect()
+    }
+
     pub(super) fn rows(&self, top: u32, height: u32) -> Vec<u8> {
         let row = self.width as usize * 3;
         self.pixels[top as usize * row..(top + height) as usize * row].to_vec()
     }
 
     /// Where a part shows most detail; margins and flat skies say nothing.
-    fn busiest(&self, size: (u32, u32)) -> (u32, u32) {
+    pub(super) fn busiest(&self, size: (u32, u32)) -> (u32, u32) {
         let place = |free: u32, at: u32, of: u32| {
             (u64::from(free) * u64::from(at) / u64::from(of - 1)) as u32
         };

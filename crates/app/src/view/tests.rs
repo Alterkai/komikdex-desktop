@@ -46,6 +46,7 @@ fn draft(id: ChapterId, series: &str, number: &str) -> Draft {
         plan: Plan::Now,
         publish: Some(Publish::Now),
         own_time: false,
+        thumb: None,
         problems: Vec::new(),
         warnings: Vec::new(),
     }

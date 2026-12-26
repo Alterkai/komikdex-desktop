@@ -169,3 +169,31 @@ fn a_chapter_that_cannot_be_listed_says_so() {
             .contains("internet")
     );
 }
+
+#[test]
+fn a_draft_gets_a_small_picture_of_its_first_readable_page() {
+    let bench = Bench::new(two_chapters);
+    let root = tempfile::tempdir().unwrap();
+    let folder = |name: &str| {
+        let path = root.path().join("Judul").join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let first = folder("Chapter 1");
+    std::fs::write(first.join("1.png"), b"rusak").unwrap();
+    std::fs::write(first.join("2.png"), png(300, 400, 1)).unwrap();
+    std::fs::write(folder("Chapter 2").join("1.jpg"), jpeg(200, 5000, 90, 2)).unwrap();
+    std::fs::write(folder("Chapter 3").join("1.jpg"), jpeg(900, 200, 90, 2)).unwrap();
+    std::fs::write(folder("Chapter 4").join("1.png"), b"rusak").unwrap();
+    let s = bench.after(Command::AddPaths(vec![root.path().into()]), |s| {
+        s.drafts.iter().filter(|d| d.thumb.is_some()).count() == 3
+    });
+    for draft in &s.drafts {
+        let size = draft.thumb.as_ref().map(|t| {
+            assert_eq!(t.pixels.len(), (t.width * t.height * 3) as usize);
+            (t.width, t.height)
+        });
+        let wanted = (draft.number != "4").then_some((72, 96));
+        assert_eq!(size, wanted, "chapter {}", draft.number);
+    }
+}

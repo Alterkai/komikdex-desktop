@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::names::normalise;
 use crate::engine::{
     ChapterId, Draft, DraftTarget, KOMIKDEX, MangaMatch, MangaRef, Problem, Queued, QueuedState,
-    SiteId,
+    SiteId, Thumb,
 };
 use crate::error::PageFailure;
 use crate::schedule::{Plan, Publish};
@@ -112,6 +112,9 @@ pub(super) struct DraftItem {
     pub manga: Option<Manga>,
     #[serde(default, skip_serializing)]
     pub group: Option<i64>,
+    /// `None` until its first page was looked at; read again after a restart.
+    #[serde(skip)]
+    pub thumb: Option<Option<Thumb>>,
 }
 
 impl DraftItem {
@@ -156,6 +159,7 @@ impl DraftItem {
             folder: self.folder.clone(),
             guessed_series: self.series.clone(),
             targets: targets.map(|(to, problems)| to.view(problems)).collect(),
+            thumb: self.thumb.clone().flatten(),
             number: self.number.clone(),
             title: self.title.clone(),
             pages: self.pages,

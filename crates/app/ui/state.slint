@@ -47,6 +47,8 @@ export struct DraftItem {
     bad-number: bool,
     warning: string,
     folder: string,
+    // Of its first page; empty until it was read.
+    thumb: image,
     // Header and site rows: the series' group, and whether a chapter still lacks one.
     group: string,
     group-unset: bool,

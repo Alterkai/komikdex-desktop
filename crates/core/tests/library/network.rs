@@ -209,8 +209,13 @@ fn more_than_a_thousand_chapters_go_in_parts() {
         assert!(Instant::now() < deadline, "the second part never went out");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(bench.posts().len(), 1);
-    bench.set(|w| w.library.network.as_mut().unwrap().fails_after = None);
+    // At once: the next report may be on its way already.
+    let first = bench.set(|w| {
+        let network = w.library.network.as_mut().unwrap();
+        network.fails_after = None;
+        std::mem::take(&mut network.posts)
+    });
+    assert_eq!(first.len(), 1);
     bench.visit();
     bench.wait(reported(2102));
     let posts = bench.posts();

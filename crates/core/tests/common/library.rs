@@ -415,7 +415,8 @@ async fn report(
         .is_some_and(|most| network.posts.len() >= most)
     {
         network.failed += 1;
-        return fail(503, "down");
+        // Not one that is tried again: one failure ends the report.
+        return fail(400, "no");
     }
     let saved = body["saved"].as_array().unwrap();
     let removed = body["removed"].as_array().unwrap();

@@ -103,6 +103,17 @@ pub struct Device {
 pub struct Me {
     pub user: User,
     pub device: Device,
+    /// Set while an admin uses the rights of another role. Older servers leave it out.
+    #[serde(default, rename = "viewAs")]
+    pub view_as: Option<ViewAs>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewAs {
+    pub label: String,
+    /// ISO 8601.
+    pub expires_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -282,6 +293,7 @@ pub struct Api {
     /// Set once the server refused this version; nothing is sent while it is.
     outdated: RwLock<Option<Outdated>>,
     on_outdated: Option<Hook>,
+    on_forbidden: Option<Hook>,
     /// The time in its last answer, and when that came.
     clock: RwLock<Option<(i64, Instant)>>,
     /// How many pages in a row could not be had from another host.
@@ -344,6 +356,7 @@ impl Api {
             timing: Timing::default(),
             outdated: RwLock::default(),
             on_outdated: None,
+            on_forbidden: None,
             clock: RwLock::default(),
             unreachable: Mutex::default(),
             base,
@@ -359,6 +372,12 @@ impl Api {
     /// that found out returns.
     pub fn with_outdated_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
         self.on_outdated = Some(Box::new(hook));
+        self
+    }
+
+    /// Called when the server answers that the account may not do something.
+    pub fn with_forbidden_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_forbidden = Some(Box::new(hook));
         self
     }
 
@@ -407,6 +426,11 @@ impl Api {
                 hook();
             }
             return Error::Outdated { min_version };
+        }
+        if status == StatusCode::FORBIDDEN.as_u16()
+            && let Some(hook) = &self.on_forbidden
+        {
+            hook();
         }
         Error::Server {
             status,

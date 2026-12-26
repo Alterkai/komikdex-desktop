@@ -109,6 +109,9 @@ pub enum Command {
     RestoreImages(String),
     /// Leaves [`Site::outdated`] and asks those servers once more.
     CheckVersion,
+    /// The window is in front again: what the account may do may have changed.
+    /// Asked of KomikDex at most once per [`Delays::recheck`].
+    CheckAccount,
     /// Fetches the installer of [`Snapshot::update`].
     DownloadUpdate,
     CancelUpdate,
@@ -191,6 +194,17 @@ pub struct Site {
     /// The server no longer accepts this version: nothing is sent to it, and
     /// what was running waits.
     pub outdated: Option<Outdated>,
+    /// An admin uses the rights of another role. Only on KomikDex.
+    pub view_as: Option<ViewAs>,
+}
+
+/// Only the website can end it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewAs {
+    /// Of the role.
+    pub label: String,
+    /// Unix seconds; `None` when the server's text could not be read.
+    pub until: Option<i64>,
 }
 
 impl Site {
@@ -206,6 +220,7 @@ impl Site {
             groups_known: false,
             offline: false,
             outdated: None,
+            view_as: None,
         }
     }
 

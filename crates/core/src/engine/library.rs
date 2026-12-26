@@ -302,10 +302,15 @@ impl Actor {
         self.load_library();
     }
 
-    pub fn library_signed_in(&mut self, id: SiteId) {
+    /// Again, if it was ever asked for.
+    pub fn reload_library(&mut self, id: SiteId) {
         if self.library.wanted {
             self.load_library_of(id);
         }
+    }
+
+    pub fn library_signed_in(&mut self, id: SiteId) {
+        self.reload_library(id);
         self.backup_site_entered(id);
     }
 

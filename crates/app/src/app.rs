@@ -381,6 +381,8 @@ impl Controller {
         }
         local.memory.editing = local.editing.is_some();
         local.memory.clock.now = schedule::now();
+        let banner = view::viewing_as(snapshot, local.memory.clock);
+        state.set_viewing_as(banner.into());
         let list = view::drafts(snapshot, &mut local.memory);
         state.set_draft_count(snapshot.drafts.len() as i32);
         state.set_start_count(list.start.len() as i32);
@@ -979,7 +981,7 @@ impl Controller {
                     this.window.global::<State>().set_drop_hover(false)
                 }
                 WindowEvent::DroppedFile(path) => this.dropped(path.clone()),
-                WindowEvent::Focused(focused) => this.local.borrow_mut().away = !focused,
+                WindowEvent::Focused(focused) => this.focused(*focused),
                 WindowEvent::ModifiersChanged(modifiers) => {
                     this.local.borrow_mut().modifiers = modifiers.state();
                 }
@@ -1001,6 +1003,13 @@ impl Controller {
             }
             EventResult::Propagate
         });
+    }
+
+    fn focused(&self, focused: bool) {
+        self.local.borrow_mut().away = !focused;
+        if focused {
+            self.send(Command::CheckAccount);
+        }
     }
 
     fn dropped(self: &Rc<Self>, path: PathBuf) {

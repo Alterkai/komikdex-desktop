@@ -174,6 +174,8 @@ export global State {
     // And there is no other one to go on with.
     in property <bool> blocked;
     in property <string> outdated-detail;
+    // An admin uses the rights of another role; empty otherwise.
+    in property <string> viewing-as;
 
     // A newer version: the bar over the pages, and the button of the banner above.
     in property <bool> update-bar;

@@ -945,6 +945,21 @@ pub fn search(search: &Search, site: SiteId, typed: &str, suggestions: &[MangaRe
     view
 }
 
+/// The line shown while an admin views as another role; empty otherwise.
+pub fn viewing_as(snapshot: &Snapshot, clock: Clock) -> String {
+    let Some(view) = &snapshot.komikdex().view_as else {
+        return String::new();
+    };
+    let until = view.until.map_or_else(String::new, |until| {
+        let wall = clock.zone.to_wall(until);
+        format!(" sampai {:02}.{:02}", wall.hour, wall.minute)
+    });
+    format!(
+        "Kamu melihat sebagai {}{until}. Kembali ke Admin lewat website.",
+        view.label
+    )
+}
+
 /// What the manga dialogs are about.
 pub fn picking_subject(series: &str, chapters: usize) -> String {
     let series = if series.is_empty() {

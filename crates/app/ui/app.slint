@@ -262,6 +262,23 @@ export component AppWindow inherits Window {
     VerticalLayout {
         if State.outdated: OutdatedBanner { }
         if State.update-bar: UpdateBar { }
+        if State.viewing-as != "" && State.screen == Screen.main: Rectangle {
+            background: Theme.blue-tint;
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 16px;
+                padding-right: 16px;
+                Label {
+                    text: State.viewing-as;
+                    color: Theme.blue-text;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-live-region: polite;
+                }
+            }
+        }
         Rectangle {
             vertical-stretch: 1;
             if State.screen != Screen.main: SignInScreen {

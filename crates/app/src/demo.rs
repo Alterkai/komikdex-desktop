@@ -11,7 +11,7 @@ use komikdex_core::engine::{
     LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, Lookup, MangaKey,
     MangaMatch, MangaRef, OnChange, OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued,
     QueuedState, Removed, Sample, SampleSide, SaveProblem, Site, SiteBackup, SiteId, Snapshot,
-    TitleInfo, Update, UpdateState,
+    TitleInfo, Update, UpdateState, ViewAs,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -115,6 +115,7 @@ fn blog(account: Account) -> Site {
         groups_known: true,
         offline: false,
         outdated: None,
+        view_as: None,
     }
 }
 
@@ -596,6 +597,14 @@ pub fn scene(name: &str) -> Snapshot {
         }
         "drafts" | "search" => snapshot.drafts = sample_drafts(),
         name if name.starts_with("add-title") => snapshot.drafts = sample_drafts(),
+        "view-as" => {
+            snapshot.drafts = sample_drafts();
+            snapshot.queue = sample_queue();
+            snapshot.sites[0].view_as = Some(ViewAs {
+                label: "Uploader".into(),
+                until: Some(schedule::now() + 3600),
+            });
+        }
         "queue" => snapshot.queue = sample_queue(),
         "both" => {
             snapshot.drafts = sample_drafts();
@@ -1235,6 +1244,7 @@ impl Demo {
             Command::RestoreBackup(_) => {}
             Command::RestoreImages(id) => snapshot.library.optimized.retain(|c| c.id != id),
             Command::CheckVersion => snapshot.sites[0].outdated = None,
+            Command::CheckAccount => {}
             Command::DownloadUpdate => {
                 if let Some(update) = &mut snapshot.update {
                     update.state = UpdateState::Downloading { percent: 0 };

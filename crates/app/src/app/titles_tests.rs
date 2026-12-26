@@ -1,9 +1,12 @@
 //! The dialog that adds a title, driven by key presses.
 
-use komikdex_core::engine::{AccessState, AddingTitle, Lookup, NewTitle, SaveProblem, TitleInfo};
+use komikdex_core::engine::{
+    AccessState, AddingTitle, Lookup, NewTitle, SaveProblem, TitleInfo, ViewAs,
+};
 use slint::platform::Key;
 
 use super::*;
+use crate::when::Clock;
 use crate::{TitleStep, view};
 
 fn found() -> TitleInfo {
@@ -238,4 +241,40 @@ fn what_the_form_takes_apart() {
             .results
             .is_empty()
     );
+}
+
+#[test]
+fn viewing_as_another_role_shows_one_line() {
+    let harness = Harness::new(signed_in(vec![draft(1)]));
+    assert_eq!(state(&harness).get_viewing_as(), "");
+    let mut snapshot = signed_in(vec![draft(1)]);
+    snapshot.sites[0].view_as = Some(ViewAs {
+        label: "Uploader".into(),
+        until: None,
+    });
+    harness.apply(snapshot.clone());
+    assert_eq!(
+        state(&harness).get_viewing_as(),
+        "Kamu melihat sebagai Uploader. Kembali ke Admin lewat website."
+    );
+    // 12.05 UTC, seven hours ahead.
+    snapshot.sites[0].view_as = Some(ViewAs {
+        label: "Uploader".into(),
+        until: Some(12 * 3600 + 5 * 60),
+    });
+    let clock = Clock {
+        zone: Zone(|_| 7 * 3600),
+        now: 0,
+    };
+    assert_eq!(
+        view::viewing_as(&snapshot, clock),
+        "Kamu melihat sebagai Uploader sampai 19.05. Kembali ke Admin lewat website."
+    );
+    harness.apply(signed_in(vec![draft(1)]));
+    assert_eq!(state(&harness).get_viewing_as(), "");
+
+    harness.controller.focused(false);
+    assert!(harness.take().is_empty());
+    harness.controller.focused(true);
+    assert_eq!(harness.take(), [Command::CheckAccount]);
 }

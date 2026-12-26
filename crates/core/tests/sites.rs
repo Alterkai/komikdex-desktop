@@ -120,6 +120,7 @@ impl Bench {
                 notify: Duration::from_millis(2),
                 // As good as never: what ends it earlier is what matters here.
                 undo: Duration::from_secs(60),
+                recheck: Duration::from_secs(30),
             },
         }
     }

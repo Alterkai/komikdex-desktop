@@ -368,6 +368,7 @@ impl Actor {
             Command::SetBackupPlan(plan) => self.set_backup_plan(plan),
             Command::RestoreBackup(folder) => self.restore_backup(folder),
             Command::RestoreImages(chapter) => self.restore_images(chapter),
+            Command::CheckAccount => self.recheck(KOMIKDEX, self.delays.recheck),
             Command::CheckVersion => {
                 self.check_version();
                 self.check_update();

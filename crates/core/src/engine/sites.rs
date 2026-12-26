@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -15,9 +15,11 @@ use crate::engine::db::Db;
 use crate::engine::model::Destination;
 use crate::engine::queue::Stop;
 use crate::engine::{
-    self, Account, Adding, Delays, GroupRef, KOMIKDEX, MangaRef, Outdated, SiteId,
+    self, Account, Adding, Delays, GroupRef, KOMIKDEX, MangaRef, Outdated, SiteId, ViewAs,
 };
 use crate::error::{Error, Result, SiteProblem};
+use crate::library::time::unix_seconds;
+use crate::schedule;
 use crate::site::{self, Found};
 
 /// An answer of, or about, one site.
@@ -29,6 +31,11 @@ pub(super) enum SiteMsg {
     TitleAdded(Vec<engine::ChapterId>, Result<api::CreatedTitle>),
     Chapters(String, Result<Vec<Chapter>>),
     Me(u64, Result<Me>),
+    /// A later look at the account.
+    Rechecked(u64, Result<Me>),
+    Forbidden,
+    /// Which plan of an end of viewing as another role.
+    ViewExpired(u64),
     CheckAgain(u64),
     Groups(u64, Result<Vec<Group>>),
     LoginPrompt(u64, LoginPrompt),
@@ -83,6 +90,13 @@ pub(super) struct Site {
     pub offline_start: bool,
     /// Set while the server refuses this version; not kept on disk.
     pub outdated: Option<Outdated>,
+    /// Another role whose rights the account has for a while.
+    pub view_as: Option<ViewAs>,
+    /// Only the newest planned end counts.
+    view_end: u64,
+    /// When the account was last asked about, and whether an answer is due.
+    checked_at: Option<Instant>,
+    rechecking: bool,
 
     pub matches: HashMap<String, (Option<MangaRef>, Vec<MangaRef>)>,
     pub match_queue: VecDeque<String>,
@@ -137,6 +151,10 @@ impl Site {
             checking: None,
             offline_start: false,
             outdated: None,
+            view_as: None,
+            view_end: 0,
+            checked_at: None,
+            rechecking: false,
             matches: HashMap::new(),
             match_queue: VecDeque::new(),
             matching: None,
@@ -204,6 +222,7 @@ impl Site {
             groups_known: self.groups_fetched || !self.groups.is_empty(),
             offline: self.lost_connection || self.offline_start,
             outdated: self.outdated.clone(),
+            view_as: self.view_as.clone(),
         }
     }
 
@@ -269,11 +288,15 @@ impl Actor {
 
     pub fn client(&self, id: SiteId, base: &str) -> Result<Api> {
         let refused = self.tx.clone();
+        let forbidden = self.tx.clone();
         Ok(Api::new(base, None)?
             .with_timing(self.delays.api)
             // Arrives before the answer of the request that found out.
             .with_outdated_hook(move || {
                 let _ = refused.send(Msg::Site(id, SiteMsg::Outdated));
+            })
+            .with_forbidden_hook(move || {
+                let _ = forbidden.send(Msg::Site(id, SiteMsg::Forbidden));
             }))
     }
 
@@ -332,6 +355,12 @@ impl Actor {
             SiteMsg::TitleAdded(ids, result) => self.title_added(&ids, result),
             SiteMsg::Chapters(manga, result) => self.chapters(id, manga, result),
             SiteMsg::Me(session, result) if session == now => self.me(id, result),
+            SiteMsg::Rechecked(session, result) if session == now => self.rechecked(id, result),
+            SiteMsg::Forbidden => self.recheck(id, self.delays.recheck / 6),
+            SiteMsg::ViewExpired(nth) if nth == site.view_end => {
+                self.apply_view(id, None, true);
+                self.recheck(id, Duration::ZERO);
+            }
             SiteMsg::CheckAgain(check) if check == site.planned_check => self.check_me(id),
             SiteMsg::Groups(session, result) if session == now => self.groups(id, result),
             SiteMsg::LoginPrompt(session, prompt) if session == now => {
@@ -344,6 +373,8 @@ impl Actor {
             }
             SiteMsg::LoginDone(session, result) => self.login_done(id, session, result),
             SiteMsg::Me(..)
+            | SiteMsg::Rechecked(..)
+            | SiteMsg::ViewExpired(_)
             | SiteMsg::CheckAgain(_)
             | SiteMsg::Groups(..)
             | SiteMsg::LoginPrompt(..) => {}
@@ -411,6 +442,7 @@ impl Actor {
             return;
         }
         site.checking = Some(site.session);
+        site.checked_at = Some(Instant::now());
         site.planned_check += 1;
         let (api, session) = (site.api.clone(), site.session);
         self.ask(id, async move { api.me().await }, move |result| {
@@ -431,7 +463,12 @@ impl Actor {
         };
         site.checking = None;
         match result {
-            Ok(me) => self.welcome(id, &me.user),
+            Ok(me) => {
+                // Nothing to load again before anything was loaded.
+                let loaded = site.groups_fetched;
+                self.apply_view(id, me.view_as, loaded);
+                self.welcome(id, &me.user);
+            }
             Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
                 self.end_session(id, Some(error.message()));
             }
@@ -443,6 +480,97 @@ impl Actor {
                 self.assume_signed_in(id);
                 self.check_later(id);
             }
+        }
+    }
+
+    // Viewing as another role
+
+    /// Looks at the account again, unless that was done less than `gap` ago.
+    pub fn recheck(&mut self, id: SiteId, gap: Duration) {
+        let Some(site) = self.site_mut(id) else {
+            return;
+        };
+        let recent = site.checked_at.is_some_and(|at| at.elapsed() < gap);
+        if id != KOMIKDEX || !site.signed_in() || site.rechecking || recent {
+            return;
+        }
+        site.rechecking = true;
+        site.checked_at = Some(Instant::now());
+        let (api, session) = (site.api.clone(), site.session);
+        self.ask(id, async move { api.me().await }, move |result| {
+            SiteMsg::Rechecked(session, result)
+        });
+    }
+
+    fn rechecked(&mut self, id: SiteId, result: Result<Me>) {
+        if let Some(site) = self.site_mut(id) {
+            site.rechecking = false;
+        }
+        match result {
+            Ok(me) => self.apply_view(id, me.view_as, true),
+            Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
+                self.end_session(id, Some(error.message()));
+            }
+            // Whatever it was, the next look may tell.
+            Err(_) => {}
+        }
+    }
+
+    /// Takes over what the server says about viewing as another role. With
+    /// `reload`, what depends on the rights of the account is asked for again.
+    fn apply_view(&mut self, id: SiteId, view: Option<api::ViewAs>, reload: bool) {
+        let Some(site) = self.site_mut(id) else {
+            return;
+        };
+        let now = site.api.server_now().unwrap_or_else(schedule::now);
+        let view = view
+            .map(|view| ViewAs {
+                label: view.label,
+                until: unix_seconds(&view.expires_at).map(|at| at as i64),
+            })
+            .filter(|view| view.until.is_none_or(|until| until > now));
+        if site.view_as == view {
+            return;
+        }
+        site.view_as = view;
+        site.view_end += 1;
+        let (nth, until) = (site.view_end, site.view_as.as_ref().and_then(|v| v.until));
+        if let Some(until) = until {
+            let left = Duration::from_secs((until - now).max(0) as u64);
+            self.ask(id, tokio::time::sleep(left), move |()| {
+                SiteMsg::ViewExpired(nth)
+            });
+        }
+        if reload {
+            self.rights_changed(id);
+        }
+    }
+
+    /// The groups, the titles that may be found or added and the manga list. The
+    /// queue stays: what the server now refuses fails with its reason.
+    fn rights_changed(&mut self, id: SiteId) {
+        let Some(site) = self.site_mut(id) else {
+            return;
+        };
+        site.matches.clear();
+        let (api, session) = (site.api.clone(), site.session);
+        self.ask(id, async move { api.groups().await }, move |result| {
+            SiteMsg::Groups(session, result)
+        });
+        self.reload_library(id);
+        for index in 0..self.drafts.len() {
+            if let Some(to) = self.drafts[index].to_mut(id)
+                && to.manga.is_none()
+            {
+                to.suggestions.clear();
+                self.find_manga(index, id);
+            }
+        }
+        if self.adding_title.round > 0 {
+            self.ask_title_access();
+        }
+        if self.search.site == id && !self.search.query.is_empty() {
+            self.search_manga(id, self.search.query.clone());
         }
     }
 
@@ -602,7 +730,11 @@ impl Actor {
         }
         site.login = None;
         match result {
-            Ok(user) => self.welcome(id, &user),
+            Ok(user) => {
+                self.welcome(id, &user);
+                // Signing in does not say whether another role is being viewed.
+                self.recheck(id, Duration::ZERO);
+            }
             Err(error) => {
                 // The window has its own words for an old version.
                 let silent = matches!(error, Error::Cancelled | Error::Outdated { .. });
@@ -631,6 +763,9 @@ impl Actor {
         site.groups_pending = false;
         site.groups.clear();
         site.groups_fetched = false;
+        site.view_as = None;
+        site.view_end += 1;
+        site.rechecking = false;
         self.forget_token(id);
         self.stop_running_on(id);
         self.library_signed_out(id);

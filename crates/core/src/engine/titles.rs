@@ -20,6 +20,11 @@ impl Actor {
             saving: self.adding_title.saving,
             ..AddingTitle::default()
         };
+        self.ask_title_access();
+        self.look_up_title(query);
+    }
+
+    pub fn ask_title_access(&mut self) {
         let session = self.komikdex().session;
         let api = self.komikdex().api.clone();
         self.ask(
@@ -27,7 +32,6 @@ impl Actor {
             async move { api.title_access().await },
             move |result| SiteMsg::TitleAccess(session, result),
         );
-        self.look_up_title(query);
     }
 
     pub fn look_up_title(&mut self, query: String) {

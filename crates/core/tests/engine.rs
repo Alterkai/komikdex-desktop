@@ -10,6 +10,7 @@ use komikdex_core::auth::TokenStore;
 use komikdex_core::engine::{
     AccessState, Account, Command, Config, Delays, Draft, Engine, GroupRef, KOMIKDEX, KeepAwake,
     MangaMatch, MangaRef, NewTitle, Problem, QueuedState, RealEngine, Snapshot, UpdateState,
+    ViewAs,
 };
 use komikdex_core::process::ProcessOptions;
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
@@ -64,6 +65,7 @@ fn delays() -> Delays {
         reconnect_max: Duration::from_millis(80),
         notify: Duration::from_millis(2),
         undo: Duration::from_millis(20),
+        recheck: Duration::from_millis(30),
     }
 }
 
@@ -1720,4 +1722,111 @@ fn a_failed_lookup_says_why() {
         Some("AniList sedang tidak bisa dihubungi.")
     );
     assert!(!s.adding_title.lookup.busy);
+}
+
+fn viewing(label: &str, seconds: i64) -> serde_json::Value {
+    json!({"label": label, "expiresAt": schedule::iso(schedule::now() + seconds)})
+}
+
+fn view_of(s: &Snapshot) -> Option<&ViewAs> {
+    s.komikdex().view_as.as_ref()
+}
+
+fn asked(bench: &Bench, path: &str) -> usize {
+    let world = bench.world.lock().unwrap();
+    world.requests.iter().filter(|p| *p == path).count()
+}
+
+/// The window came back, after the pause between two looks.
+fn come_back(bench: &Bench) {
+    std::thread::sleep(Duration::from_millis(40));
+    bench.send(Command::CheckAccount);
+}
+
+#[test]
+fn without_view_as_or_with_null_nothing_is_marked() {
+    let bench = Bench::started();
+    assert_eq!(view_of(&bench.wait(signed_in)), None);
+    let groups = asked(&bench, "/groups/mine");
+    bench.set(|w| w.view_as = Some(serde_json::Value::Null));
+    let looks = asked(&bench, "/desktop/me");
+    come_back(&bench);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(asked(&bench, "/desktop/me"), looks + 1);
+    assert_eq!(asked(&bench, "/groups/mine"), groups);
+}
+
+#[test]
+fn viewing_as_another_role_is_marked_and_the_rights_are_asked_again() {
+    let bench = Bench::started();
+    let s = bench.drafts(&[1]);
+    bench.send(Command::Pause);
+    bench.send(Command::Start(ids(&s)));
+    bench.wait(|s| s.queue.len() == 1);
+    bench.send(Command::OpenNewTitle(1, String::new()));
+    bench.wait(|s| matches!(s.adding_title.access, AccessState::Groups(_)));
+
+    bench.set(|w| {
+        w.view_as = Some(viewing("Uploader", 3600));
+        w.groups = vec![(9, "Grup Lain".into())];
+        w.leads.clear();
+    });
+    come_back(&bench);
+    let s = bench.wait(|s| {
+        s.komikdex().groups.first().is_some_and(|g| g.id == 9)
+            && s.adding_title.access == AccessState::No
+    });
+    let view = view_of(&s).unwrap();
+    assert_eq!(view.label, "Uploader");
+    assert!(view.until.unwrap() > schedule::now() + 3500);
+    // The chapter of the group that is gone for now waits on.
+    assert_eq!(state_of(&s), [&QueuedState::Waiting]);
+
+    // Ended on the website.
+    bench.set(|w| {
+        w.view_as = None;
+        w.groups = vec![(5, "Grup Lima".into())];
+        w.leads = w.groups.clone();
+    });
+    come_back(&bench);
+    let s = bench.wait(|s| view_of(s).is_none() && s.komikdex().groups[0].id == 5);
+    assert_eq!(state_of(&s), [&QueuedState::Waiting]);
+}
+
+#[test]
+fn a_view_that_has_passed_is_not_marked_and_one_ends_by_itself() {
+    let mut bench = Bench::new();
+    bench.set(|w| w.view_as = Some(viewing("Uploader", -10)));
+    bench.start();
+    assert_eq!(view_of(&bench.wait(signed_in)), None);
+
+    bench.set(|w| w.view_as = Some(viewing("Uploader", 2)));
+    come_back(&bench);
+    bench.wait(|s| view_of(s).is_some());
+    let groups = asked(&bench, "/groups/mine");
+    // The server is not asked to say so.
+    bench.wait(|s| view_of(s).is_none());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(asked(&bench, "/groups/mine") > groups);
+}
+
+#[test]
+fn a_refusal_makes_the_account_be_looked_at_again() {
+    let bench = Bench::started();
+    let s = bench.drafts(&[1]);
+    bench.set(|w| {
+        w.view_as = Some(viewing("Uploader", 3600));
+        w.forbid_presign = Some("Role ini tidak boleh mengunggah.");
+    });
+    std::thread::sleep(Duration::from_millis(40));
+    bench.send(Command::Start(ids(&s)));
+    let s = bench
+        .wait(|s| view_of(s).is_some() && matches!(state_of(s)[..], [QueuedState::Failed { .. }]));
+    let QueuedState::Failed { message, .. } = &s.queue[0].state else {
+        unreachable!();
+    };
+    assert!(
+        message.contains("Role ini tidak boleh mengunggah."),
+        "{message}"
+    );
 }

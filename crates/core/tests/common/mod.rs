@@ -97,6 +97,10 @@ pub struct World {
     pub outdated_from: Option<(&'static str, usize)>,
     /// `minVersion` of a 426 answer.
     pub min_version: Option<&'static str>,
+    /// `viewAs` of the account; `None` leaves the field out.
+    pub view_as: Option<Value>,
+    /// Refuses every new chapter with this.
+    pub forbid_presign: Option<&'static str>,
     /// A server from before titles could be added.
     pub old_server: bool,
     /// Whether the account is staff, and else the groups it leads.
@@ -247,6 +251,9 @@ async fn presign(
     }
     if let Some(left) = &mut world.presigns_before_401 {
         *left -= 1;
+    }
+    if let Some(message) = world.forbid_presign {
+        return fail(403, message);
     }
     if body["rulesVersion"] != json!(format!("v{}", world.rules_version)) {
         return fail(409, "Aturan upload sudah berubah; muat ulang aturan");
@@ -540,13 +547,15 @@ fn user() -> Value {
 }
 
 async fn me(State(world): State<Shared>, headers: HeaderMap) -> Response {
-    if !authorized(&world.lock().unwrap(), &headers) {
+    let world = world.lock().unwrap();
+    if !authorized(&world, &headers) {
         return fail(401, "Unauthorized");
     }
-    ok(
-        200,
-        json!({"user": user(), "device": {"id": 1, "name": "PC"}}),
-    )
+    let mut me = json!({"user": user(), "device": {"id": 1, "name": "PC"}});
+    if let Some(view_as) = &world.view_as {
+        me["viewAs"] = view_as.clone();
+    }
+    ok(200, me)
 }
 
 async fn logout(State(world): State<Shared>) -> Response {

@@ -491,3 +491,21 @@ async fn titles_and_lookups_are_never_sent_twice() {
         .unwrap_err();
     assert_eq!(error.message(), "Terlalu sering. Coba lagi dalam 20 detik.");
 }
+
+#[test]
+fn view_as_may_be_missing_null_or_filled() {
+    let me = |extra: Value| {
+        let mut body = json!({
+            "user": {"id": 1, "username": "a", "displayName": null},
+            "device": {"id": 1, "name": "PC"},
+        });
+        if let Value::Object(extra) = extra {
+            body.as_object_mut().unwrap().extend(extra);
+        }
+        serde_json::from_value::<Me>(body).unwrap().view_as
+    };
+    assert!(me(json!({})).is_none());
+    assert!(me(json!({"viewAs": null})).is_none());
+    let filled = me(json!({"viewAs": {"label": "Uploader", "expiresAt": "2027-01-21T00:00:00Z"}}));
+    assert_eq!(filled.unwrap().label, "Uploader");
+}

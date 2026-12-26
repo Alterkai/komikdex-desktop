@@ -915,6 +915,8 @@ impl Controller {
         on!(on_leave_network, |this| this
             .send(Command::AnswerNetwork(false)));
         on!(on_save_uncopied, |this| this.save_uncopied());
+        on!(on_check_missing, |this| this.check_missing());
+        on!(on_repair_missing, |this| this.send(Command::RepairMissing));
         on!(on_close_analysis, |this| this.close_analysis());
         on!(on_optimize, |this| this.optimize());
         on!(on_try_stronger, |this| this.try_stronger());

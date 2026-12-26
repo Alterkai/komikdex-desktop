@@ -369,6 +369,8 @@ impl Actor {
             Command::StartBackup(mangas) => self.start_backup(&mangas),
             Command::StartBackupOf(scope) => self.start_backup_of(scope),
             Command::NetworkAsked => self.answer_network(None),
+            Command::CheckMissing(mangas) => self.check_missing(&mangas),
+            Command::RepairMissing => self.repair_missing(),
             Command::AnswerNetwork(join) => self.answer_network(Some(join)),
             Command::StartOptimize(mangas) => self.start_optimize(mangas),
             Command::SetOptimizeSettings(settings) => self.set_optimize_settings(settings),

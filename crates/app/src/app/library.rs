@@ -71,13 +71,19 @@ impl Controller {
         let job = lib.job.as_ref();
         let left = job.map_or(0, |job| library::work(job).1);
         let remaining = local.job_estimator.remaining(left);
-        let of = |kind| job.filter(move |job| job.kind == kind);
+        // The backup page also shows the check and the repair of files.
+        let page_of = |kind| match kind {
+            LibraryJobKind::Optimize => SLIM,
+            _ => BACKUP,
+        };
+        let of = |kind| job.filter(move |job| page_of(job.kind) == page_of(kind));
         let blocked = state.get_blocked();
         let panel = |kind, page: i32| {
             let at = library::index(page);
             of(kind).map_or_else(JobView::default, |job| {
                 let stopped = if page == SLIM { outdated } else { blocked };
-                let can_retry = !stopped && !choices.last[at].is_empty();
+                let again = matches!(job.kind, LibraryJobKind::Backup | LibraryJobKind::Optimize);
+                let can_retry = again && !stopped && !choices.last[at].is_empty();
                 library::job_view(job, choices.failures_open[at], can_retry, remaining)
             })
         };
@@ -129,6 +135,14 @@ impl Controller {
             state.set_network_missing(network.missing.into());
             state.set_network_can_save(!busy && !blocked && !network.save.is_empty());
         }
+        let checkable = library::checkable(lib, choices);
+        state.set_repair_shown(lib.repair.is_some());
+        if let Some(repair) = lib.repair {
+            state.set_repair_result(library::repair_words(repair).into());
+            state.set_repair_missing(repair.images > 0);
+            state.set_repair_check_ready(!busy && !blocked && !checkable.is_empty());
+            state.set_repair_ready(!busy && !blocked && repair.usable > 0);
+        }
         state.set_backup_ready(!busy && !blocked && !backup.start.is_empty());
         state.set_backup_hint(match of(LibraryJobKind::Optimize) {
             Some(_) if busy => "Tunggu sampai optimasi selesai.".into(),
@@ -146,6 +160,9 @@ impl Controller {
         state.set_slim_button(slim.button.into());
         state.set_slim_ready(!busy && !outdated && !slim.start.is_empty());
         state.set_slim_hint(match of(LibraryJobKind::Backup) {
+            Some(job) if busy && job.kind != LibraryJobKind::Backup => {
+                "Tunggu sampai gambar yang hilang selesai diurus.".into()
+            }
             Some(_) if busy => "Tunggu sampai cadangan selesai disimpan.".into(),
             _ => slim.hint.into(),
         });
@@ -322,6 +339,19 @@ impl Controller {
             "Ikut",
             "Tidak",
         );
+    }
+
+    pub(super) fn check_missing(&self) {
+        let mangas = {
+            let local = self.local.borrow();
+            if job_running(&local.snapshot) {
+                return;
+            }
+            library::checkable(&local.snapshot.library, &local.choices)
+        };
+        if !mangas.is_empty() {
+            self.send(Command::CheckMissing(mangas));
+        }
     }
 
     pub(super) fn save_uncopied(&self) {

@@ -46,6 +46,8 @@ fn job(before: &Snapshot, after: &Snapshot) -> Option<News> {
     let view = library::job_view(job, false, false, None);
     let of = match job.kind {
         LibraryJobKind::Backup => "Cadangan",
+        LibraryJobKind::Check => "Pemeriksaan",
+        LibraryJobKind::Repair => "Pemulihan",
         LibraryJobKind::Optimize => "Optimasi",
     };
     let (title, text) = if view.failed.is_empty() {

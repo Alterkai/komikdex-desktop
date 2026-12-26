@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use komikdex_core::engine::{
     BackupScope, Estimate, KOMIKDEX, Library, LibraryJob, LibraryJobKind, LibraryJobState,
-    LibraryManga, MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, SampleSide, Site,
-    SiteId,
+    LibraryManga, MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, RepairState,
+    SampleSide, Site, SiteId,
 };
 
 use crate::eta;
@@ -129,6 +129,44 @@ fn of_my_groups(library: &Library) -> Vec<LibraryManga> {
         })
     });
     counted.collect()
+}
+
+/// The KomikDex mangas the button for missing files looks at: those listed, and
+/// of the ticked kind only the ticked.
+pub fn checkable(library: &Library, choices: &Choices) -> Vec<String> {
+    let mine = match choices.scope {
+        BackupScope::Mine => of_my_groups(library),
+        _ => Vec::new(),
+    };
+    let listed = match choices.scope {
+        BackupScope::Mine => &mine,
+        _ => &library.mangas,
+    };
+    let all = choices.scope != BackupScope::Chosen;
+    listed
+        .iter()
+        .filter(|m| m.site == KOMIKDEX && (all || choices.is_ticked(BACKUP, &row_key(m))))
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+/// What the last check for missing files found; empty before there was one.
+pub fn repair_words(repair: RepairState) -> String {
+    if !repair.checked {
+        return String::new();
+    }
+    if repair.chapters == 0 {
+        return "Tidak ada gambar yang hilang.".into();
+    }
+    let mut words = format!(
+        "{} chapter kehilangan {} gambar.",
+        repair.chapters, repair.images
+    );
+    let without = repair.images.saturating_sub(repair.usable);
+    if without > 0 {
+        words += &format!(" {without} tidak ada di cadangan.");
+    }
+    words
 }
 
 /// What the backup page says of the backup network.
@@ -595,6 +633,8 @@ pub fn job_view(
     remaining: Option<Duration>,
 ) -> JobView {
     let (doing, done_word) = match job.kind {
+        LibraryJobKind::Check => ("Memeriksa", "diperiksa"),
+        LibraryJobKind::Repair => ("Memulihkan", "diproses"),
         LibraryJobKind::Backup => ("Menyimpan", "tersimpan"),
         LibraryJobKind::Optimize => ("Mengoptimalkan", "dioptimalkan"),
     };
@@ -633,6 +673,7 @@ pub fn job_view(
         let size = size_words(job.bytes);
         amount.push(match job.kind {
             LibraryJobKind::Backup => format!("{size} disalin"),
+            LibraryJobKind::Check | LibraryJobKind::Repair => format!("{size} dikirim"),
             LibraryJobKind::Optimize if amount.is_empty() => format!("Hemat {size}"),
             LibraryJobKind::Optimize => format!("hemat {size}"),
         });
@@ -776,6 +817,8 @@ pub fn at_work(library: &Library) -> Option<&'static str> {
     match &library.job {
         Some(job) if running(job) => Some(match job.kind {
             LibraryJobKind::Backup => "cadangan yang sedang disimpan",
+            LibraryJobKind::Check => "pemeriksaan gambar yang sedang berjalan",
+            LibraryJobKind::Repair => "gambar yang sedang dipulihkan",
             LibraryJobKind::Optimize => "gambar yang sedang dioptimalkan",
         }),
         _ if library.optimized.iter().any(|c| c.restoring) => {

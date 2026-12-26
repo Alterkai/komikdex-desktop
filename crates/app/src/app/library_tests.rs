@@ -3,7 +3,7 @@
 use komikdex_core::engine::{
     BackupScope, Estimate, JobSteps, Library, LibraryJob, LibraryJobKind, LibraryJobState,
     LibraryManga, MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, Outdated, Queued,
-    Sample, SampleSide,
+    RepairState, Sample, SampleSide,
 };
 
 use super::*;
@@ -607,4 +607,45 @@ fn titles_nobody_holds_can_be_saved_from_the_panel() {
     without.network = None;
     harness.apply(with(without));
     assert!(!state(&harness).get_network_shown(), "an old website");
+}
+
+#[test]
+fn missing_images_are_checked_for_the_listed_and_put_back() {
+    let harness = Harness::new(with(library()));
+    let state = harness.controller.window().global::<State>();
+    let actions = harness.controller.window().global::<Actions>();
+    // A website without the routes shows nothing of it.
+    assert!(!state.get_repair_shown());
+
+    let mut library = library();
+    library.repair = Some(RepairState::default());
+    harness.apply(with(library.clone()));
+    assert!(state.get_repair_shown() && state.get_repair_check_ready());
+    assert_eq!(state.get_repair_result(), "");
+    assert!(!state.get_repair_ready());
+    harness.take();
+    actions.invoke_check_missing();
+    assert_eq!(harness.take(), [Command::CheckMissing(vec!["a".into()])]);
+
+    library.repair = Some(RepairState {
+        checked: true,
+        chapters: 3,
+        images: 12,
+        usable: 10,
+    });
+    harness.apply(with(library.clone()));
+    assert_eq!(
+        state.get_repair_result(),
+        "3 chapter kehilangan 12 gambar. 2 tidak ada di cadangan."
+    );
+    assert!(state.get_repair_ready());
+    actions.invoke_repair_missing();
+    assert_eq!(harness.take(), [Command::RepairMissing]);
+
+    library.job = Some(job(LibraryJobKind::Check, LibraryJobState::Running));
+    harness.apply(with(library));
+    assert!(!state.get_repair_check_ready() && !state.get_repair_ready());
+    let panel = state.get_backup_job();
+    assert!(panel.shown && !panel.can_retry);
+    assert_eq!(panel.title, "Memeriksa 2 dari 2 chapter");
 }

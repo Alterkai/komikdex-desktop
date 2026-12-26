@@ -86,6 +86,10 @@ pub enum Command {
     StartBackupOf(BackupScope),
     /// The question about the backup network was shown.
     NetworkAsked,
+    /// Looks for chapters of these KomikDex mangas whose files are gone.
+    CheckMissing(Vec<String>),
+    /// Puts back from the backup what the last check found.
+    RepairMissing,
     /// Whether to tell KomikDex what this computer holds; no takes it back.
     AnswerNetwork(bool),
     /// Manga ids, as below of KomikDex. Replaces heavy pages on the website with smaller ones.
@@ -543,6 +547,8 @@ pub struct Library {
     pub auto: AutoBackup,
     /// `None` where there is no backup network to speak of.
     pub network: Option<Network>,
+    /// `None` where the website cannot take back missing files.
+    pub repair: Option<RepairState>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -683,6 +689,10 @@ impl LibraryManga {
 pub enum LibraryJobKind {
     Backup,
     Optimize,
+    /// Looking for missing files.
+    Check,
+    /// Putting them back.
+    Repair,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -701,6 +711,18 @@ pub struct LibraryJob {
     pub bytes: u64,
     pub steps: JobSteps,
     pub failures: Vec<LibraryFailure>,
+}
+
+/// What the last check for missing files found.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RepairState {
+    /// A check has run.
+    pub checked: bool,
+    /// Chapters that lack files.
+    pub chapters: usize,
+    pub images: usize,
+    /// Of those images, the ones a backup can give back.
+    pub usable: usize,
 }
 
 /// Optimise: how many pages are at each step right now.

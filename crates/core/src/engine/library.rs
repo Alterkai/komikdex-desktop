@@ -16,12 +16,13 @@ use crate::engine::sites::KOMIKDEX_NAME;
 use crate::engine::{
     BackupScope, Estimate, JobSteps, KOMIKDEX, Library, LibraryEntry, LibraryFailure, LibraryJob,
     LibraryJobKind, LibraryJobState, LibraryManga, MangaKey, OptimizeSettings, OptimizedChapter,
-    Preview, SiteId,
+    Preview, RepairState, SiteId,
 };
 use crate::error::{Error, Result};
 use crate::library::estimate::{self, Measured};
 use crate::library::optimize::{Optimize, Pace};
 use crate::library::preview::{self, Failure};
+use crate::library::repair::{self, Gap};
 use crate::library::restore;
 use crate::library::store::{LibraryStore, Skip, tried_under};
 use crate::library::{
@@ -42,6 +43,8 @@ pub(super) enum Msg {
         Option<String>,
     ),
     Indexed(PathBuf, Backed),
+    /// Whether the website knows of missing files, for this sign-in.
+    Repairable(u64, bool),
     Report(u64, Report),
     Done(u64, Result<()>),
     Restored(Restoring),
@@ -94,6 +97,11 @@ pub(super) struct LibraryState {
     chapters: Arc<Vec<LibraryEntry>>,
     optimized: Vec<OptimizedChapter>,
     restoring: HashSet<String>,
+    /// Whether the website knows of missing files; `None` while not asked.
+    repairable: Option<bool>,
+    /// What the last check found.
+    gaps: Vec<Gap>,
+    checked: bool,
     job: Option<LibraryJob>,
     /// The task of a job, until it has ended.
     active: Option<Active>,
@@ -152,6 +160,9 @@ impl LibraryState {
             chapters: Arc::default(),
             optimized,
             restoring: HashSet::new(),
+            repairable: None,
+            gaps: Vec::new(),
+            checked: false,
             job: None,
             active: None,
             jobs: 0,
@@ -252,6 +263,12 @@ impl Actor {
             optimized,
             auto: self.auto_view(),
             network: self.network.view.clone(),
+            repair: (state.repairable == Some(true)).then(|| RepairState {
+                checked: state.checked,
+                chapters: state.gaps.len(),
+                images: state.gaps.iter().map(|gap| gap.images).sum(),
+                usable: state.gaps.iter().map(|gap| gap.usable).sum(),
+            }),
         }
     }
 
@@ -423,6 +440,9 @@ impl Actor {
         self.library.error = None;
         self.library.folder = Some(folder);
         self.library.backed.clear();
+        // What a check said holds for the other folder.
+        self.library.gaps.clear();
+        self.library.checked = false;
         self.recount();
         self.read_backup_folder();
         self.library.auto.try_again();
@@ -591,6 +611,85 @@ impl Actor {
                 uploading,
             };
             optimize.run(&mangas).await
+        });
+    }
+
+    /// Asks about one chapter, to learn whether the website has the route.
+    fn ask_repairable(&mut self) {
+        if self.library.repairable.is_some() {
+            return;
+        }
+        let first = self
+            .library
+            .komikdex()
+            .and_then(|data| data.chapters.first());
+        let Some((chapter, site)) = first.map(|c| c.id.clone()).zip(self.site(KOMIKDEX)) else {
+            return;
+        };
+        let (api, session, tx) = (site.api.clone(), site.session, self.tx.clone());
+        tokio::spawn(async move {
+            let can = match api.missing_pages(&chapter).await {
+                Ok(_) => true,
+                Err(Error::Server {
+                    status: 403 | 404, ..
+                }) => false,
+                // Asked again at the next load.
+                Err(_) => return,
+            };
+            let _ = tx.send(ActorMsg::Library(Msg::Repairable(session, can)));
+        });
+    }
+
+    pub fn check_missing(&mut self, mangas: &[String]) {
+        let Some(data) = self.library.komikdex() else {
+            return;
+        };
+        let title = |id: &str| data.mangas.iter().find(|m| m.id == id).map(|m| &*m.title);
+        let targets: Vec<repair::Target> = data
+            .chapters
+            .iter()
+            .filter(|c| mangas.contains(&c.manga_id))
+            .map(|c| repair::Target {
+                id: c.id.clone(),
+                name: library::label(title(&c.manga_id).unwrap_or_default(), c.number),
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let Some(mut new) = self.new_job(LibraryJobKind::Check, &[KOMIKDEX]) else {
+            return;
+        };
+        let Some((id, (.., job))) = Some(new.id).zip(new.jobs.pop()) else {
+            return;
+        };
+        self.library.gaps.clear();
+        self.library.checked = true;
+        let folder = self.library.folder.clone();
+        self.spawn_job(
+            id,
+            async move { repair::check(&job, folder, targets).await },
+        );
+    }
+
+    pub fn repair_missing(&mut self) {
+        let usable = self.library.gaps.iter().filter(|gap| gap.usable > 0);
+        let gaps: Vec<_> = usable.cloned().collect();
+        let Some(folder) = self.library.folder.clone().filter(|_| !gaps.is_empty()) else {
+            return;
+        };
+        let Some(mut new) = self.new_job(LibraryJobKind::Repair, &[KOMIKDEX]) else {
+            return;
+        };
+        let Some((id, (.., job))) = Some(new.id).zip(new.jobs.pop()) else {
+            return;
+        };
+        // Found again by the next check, as far as it did not work.
+        self.library.gaps.clear();
+        self.library.checked = false;
+        let uploading = self.uploading.subscribe();
+        self.spawn_job(id, async move {
+            repair::repair(&job, folder, gaps, uploading).await
         });
     }
 
@@ -779,12 +878,14 @@ impl Actor {
             state.error = None;
         }
         let kind = state.job.as_ref().map(|job| job.kind);
-        if nobody || id == KOMIKDEX && kind == Some(LibraryJobKind::Optimize) {
+        if nobody || id == KOMIKDEX && kind.is_some_and(|kind| kind != LibraryJobKind::Backup) {
             state.job = None;
         }
         if id == KOMIKDEX {
             self.forget_network();
             let state = &mut self.library;
+            (state.repairable, state.checked) = (None, false);
+            state.gaps.clear();
             state.previews.0 += 1;
             state.previews.1.cancel();
             state.preview = Preview::default();
@@ -825,6 +926,10 @@ impl Actor {
             }
             _ => {}
         }
+        if let Report::Gap(gap) = report {
+            self.library.gaps.push(gap);
+            return;
+        }
         if let Report::SiteDone(site, result, missed) = report {
             self.site_done(site, result, &missed);
             return;
@@ -862,7 +967,7 @@ impl Actor {
                 }),
                 Report::Waiting(why) => job.state = LibraryJobState::Waiting(why),
                 Report::Running => job.state = LibraryJobState::Running,
-                Report::BackedUp { .. } | Report::SiteDone(..) => {}
+                Report::BackedUp { .. } | Report::Gap(_) | Report::SiteDone(..) => {}
             }
         }
         if recount {
@@ -899,7 +1004,7 @@ impl Actor {
         let Some(active) = active else { return };
         // Without a job the person has signed out, which stopped it.
         let kind = self.library.job.as_ref().map(|job| job.kind);
-        if kind != Some(LibraryJobKind::Optimize) {
+        if matches!(kind, None | Some(LibraryJobKind::Backup)) {
             self.backup_ended(match (&result, kind) {
                 (Ok(()), None) => &Err(Error::Cancelled),
                 (result, _) => result,
@@ -910,7 +1015,7 @@ impl Actor {
             return;
         }
         if let Some(job) = &mut self.library.job {
-            let any_done = active.any_done || job.kind == LibraryJobKind::Optimize;
+            let any_done = active.any_done || job.kind != LibraryJobKind::Backup;
             job.state = match &result {
                 Ok(()) if any_done => LibraryJobState::Finished,
                 _ => LibraryJobState::Stopped,
@@ -1173,6 +1278,7 @@ impl Actor {
                 self.recount();
                 if id == KOMIKDEX {
                     self.sync_network();
+                    self.ask_repairable();
                 }
             }
             Err(error @ (Error::SignedOut | Error::NotSignedIn)) => {
@@ -1191,6 +1297,12 @@ impl Actor {
                 if self.library.folder.as_ref() == Some(&folder) {
                     self.library.backed = backed;
                     self.recount();
+                }
+            }
+            Msg::Repairable(session, can) => {
+                let now = self.site(KOMIKDEX).map(|site| site.session);
+                if now == Some(session) {
+                    self.library.repairable = Some(can);
                 }
             }
             Msg::Report(id, report) => self.reported(id, report),

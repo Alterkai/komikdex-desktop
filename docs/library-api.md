@@ -100,3 +100,34 @@ The app sends nothing before the person said yes (kept per account). It reports 
 complete in the backup folder: only the differences, and everything after the yes, after
 the folder changed, when `reported` is not what it was, or after a report that did not get
 through. A missing folder reports nothing.
+
+## Missing images
+
+A chapter that is still listed while files of its pages are gone. KomikDex only. The app
+asks about one chapter when the list is loaded; 404 or 403 means the server cannot do this,
+and nothing of it is shown.
+
+### GET /desktop/library/chapters/:id/missing
+
+`{ "version": "…", "missing": [{ "index": 0, "type": "image/webp" }] }`. `index` counts from
+0 in reading order; `type` is the content type the file has to be uploaded with.
+
+### POST /desktop/library/chapters/:id/repair/presign
+
+`{ "files": [{ "index": 0, "size": 12345 }] }`, 1 to 200 → 201
+`[{ "index": 0, "key": "…", "url": "…" }]`. Each file is PUT with that exact size and the
+`type` of its page.
+
+### POST /desktop/library/chapters/:id/repair
+
+`{ "version": "…", "pages": [{ "index": 0, "key": "…" }] }`, 1 to 50 → `{ "repaired": 1 }`.
+
+- `409 PAGES_CHANGED`: the chapter is another version; the app leaves it alone.
+- `422 BAD_PAGE` with `errors: [{ "index", "message" }]`.
+
+A repair does not change `version`: the app sends further batches, and later checks against
+the same backup, with the version it had.
+
+The app uses only a backup whose manifest has the same `version`, takes the file named after
+the position of the page (`001.webp` is index 0), and sends it only if its size is the one
+of the manifest and its first bytes are of `type`.

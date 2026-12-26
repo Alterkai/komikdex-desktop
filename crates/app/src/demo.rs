@@ -10,8 +10,8 @@ use komikdex_core::engine::{
     Command, Draft, DraftTarget, Engine, Estimate, Every, GroupRef, JobSteps, KOMIKDEX, Library,
     LibraryEntry, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
     Lookup, MangaKey, MangaMatch, MangaRef, Network, OnChange, OptimizeSettings, OptimizedChapter,
-    Outdated, Problem, Queued, QueuedState, Removed, Sample, SampleSide, SaveProblem, Site,
-    SiteBackup, SiteId, Snapshot, TILE, TitleInfo, Update, UpdateState, ViewAs, ViewPage,
+    Outdated, Problem, Queued, QueuedState, Removed, RepairState, Sample, SampleSide, SaveProblem,
+    Site, SiteBackup, SiteId, Snapshot, TILE, TitleInfo, Update, UpdateState, ViewAs, ViewPage,
     ViewSource, ViewTile, Viewing, shown_height, shown_width,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
@@ -660,6 +660,29 @@ fn library_scene(name: &str) -> Library {
             library.optimized = optimized();
         }
         "slim-recent" => library.optimized = optimized(),
+        "backup-repair" | "backup-repair-found" | "backup-repair-checking" | "backup-repairing" => {
+            let found = name == "backup-repair-found";
+            library.repair = Some(RepairState {
+                checked: found,
+                chapters: if found { 3 } else { 0 },
+                images: if found { 12 } else { 0 },
+                usable: if found { 10 } else { 0 },
+            });
+            let kind = match name {
+                "backup-repair-checking" => Some(LibraryJobKind::Check),
+                "backup-repairing" => Some(LibraryJobKind::Repair),
+                _ => None,
+            };
+            library.job = kind.map(|kind| {
+                let checking = kind == LibraryJobKind::Check;
+                LibraryJob {
+                    pages_done: if checking { 0 } else { 6 },
+                    pages_total: if checking { 0 } else { 10 },
+                    bytes: if checking { 0 } else { 2_300_000 },
+                    ..library_job(kind, LibraryJobState::Running)
+                }
+            });
+        }
         "backup-network" | "backup-network-ask" | "backup-network-off" => {
             let asking = name == "backup-network-ask";
             let joined = (!asking).then_some(name == "backup-network");
@@ -1159,6 +1182,16 @@ impl Demo {
                 check(snapshot);
             }
             // Imitated without the wait.
+            Command::CheckMissing(_) => {
+                snapshot.library.job =
+                    Some(library_job(LibraryJobKind::Check, LibraryJobState::Running));
+            }
+            Command::RepairMissing => {
+                snapshot.library.job = Some(library_job(
+                    LibraryJobKind::Repair,
+                    LibraryJobState::Running,
+                ));
+            }
             Command::NetworkAsked => {
                 if let Some(network) = &mut snapshot.library.network {
                     network.asked = true;

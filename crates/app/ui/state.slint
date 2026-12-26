@@ -294,6 +294,13 @@ export global State {
     in property <string> backup-hint;
     // 0 is of one's own groups, 1 all, 2 what is ticked.
     in property <int> backup-scope: 2;
+    // Files gone from the website; only where it can take them back.
+    in property <bool> repair-shown;
+    // What the last check found; empty before one.
+    in property <string> repair-result;
+    in property <bool> repair-missing;
+    in property <bool> repair-check-ready;
+    in property <bool> repair-ready;
     // The backup network, where the website has one.
     in property <bool> network-shown;
     in property <bool> network-joined;
@@ -446,6 +453,8 @@ export global Actions {
     callback restore-images(key: string);
 
     // A draft or queued chapter, or a manga of the backup page.
+    callback check-missing();
+    callback repair-missing();
     callback join-network();
     callback leave-network();
     callback save-uncopied();

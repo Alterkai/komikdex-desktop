@@ -69,11 +69,24 @@ component Restore inherits VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             Label {
-                text: "Chapter yang hilang di situs ditaruh di halaman Unggah untuk kamu cek dulu.";
-                color: Theme.text-secondary;
+                text: State.repair-shown && State.repair-result != "" ? State.repair-result
+                    : "Chapter yang hilang di situs ditaruh di halaman Unggah untuk kamu cek dulu.";
+                color: State.repair-shown && State.repair-missing ? Theme.warning : Theme.text-secondary;
                 font-size: 13px;
                 wrap: word-wrap;
+                accessible-live-region: polite;
             }
+        }
+        if State.repair-shown && State.repair-ready: Button {
+            text: "Pulihkan";
+            label: "Pulihkan gambar yang hilang";
+            kind: ButtonKind.primary;
+            clicked => { Actions.repair-missing(); }
+        }
+        if State.repair-shown: Button {
+            text: "Cek gambar yang hilang";
+            enabled: State.repair-check-ready;
+            clicked => { Actions.check-missing(); }
         }
         Button {
             text: "Pulihkan dari cadangan";

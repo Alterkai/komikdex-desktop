@@ -46,8 +46,23 @@ pub struct NetworkWorld {
     pub fails_after: Option<usize>,
 }
 
+/// Putting back files that are gone: missing are the pages whose entry has no object.
+#[derive(Default)]
+pub struct RepairWorld {
+    /// Bodies of every repair.
+    pub posts: Vec<Value>,
+    /// Positions every repair is refused for.
+    pub reject: Vec<usize>,
+    /// The next repair finds that the chapter changed.
+    pub changed: bool,
+    /// Answers for a check are this slow.
+    pub delay: Duration,
+}
+
 #[derive(Default)]
 pub struct LibraryWorld {
+    /// `None` is a website without these routes.
+    pub repair: Option<RepairWorld>,
     /// `None` is a website without the backup network.
     pub network: Option<NetworkWorld>,
     pub chapters: Vec<RemoteChapter>,
@@ -429,10 +444,136 @@ async fn forget(State(world): State<Shared>, headers: HeaderMap) -> Response {
     ok(200, json!({"removed": removed}))
 }
 
+fn kind_of(entry: &str) -> &'static str {
+    match entry.rsplit('.').next() {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        _ => "image/jpeg",
+    }
+}
+
+/// The chapter, where the website has these routes.
+fn repaired<'a>(
+    world: &'a World,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<&'a RemoteChapter, Response> {
+    if !authorized(world, headers) {
+        return Err(fail(401, "Unauthorized"));
+    }
+    let chapter = world.library.chapters.iter().find(|c| c.id == id);
+    match chapter.filter(|_| world.library.repair.is_some()) {
+        Some(chapter) => Ok(chapter),
+        None => Err(fail(404, "Not found")),
+    }
+}
+
+async fn missing(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let delay = world
+        .lock()
+        .unwrap()
+        .library
+        .repair
+        .as_ref()
+        .map(|r| r.delay);
+    tokio::time::sleep(delay.unwrap_or_default()).await;
+    let world = world.lock().unwrap();
+    let chapter = match repaired(&world, &headers, &id) {
+        Ok(chapter) => chapter,
+        Err(refused) => return refused,
+    };
+    let missing: Vec<Value> = chapter
+        .pages
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| !world.objects.contains_key(*entry))
+        .map(|(index, entry)| json!({"index": index, "type": kind_of(entry)}))
+        .collect();
+    ok(
+        200,
+        json!({"version": chapter.version(), "missing": missing}),
+    )
+}
+
+async fn presign_repair(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    let pages = match repaired(&world, &headers, &id) {
+        Ok(chapter) => chapter.pages.clone(),
+        Err(refused) => return refused,
+    };
+    let files = body["files"].as_array().unwrap().clone();
+    assert!((1..=200).contains(&files.len()), "{}", files.len());
+    let urls: Vec<Value> = files
+        .iter()
+        .map(|file| {
+            let index = file["index"].as_u64().unwrap() as usize;
+            let size = file["size"].as_u64().unwrap();
+            world.next_key += 1;
+            let key = format!("staging/repair/{}", world.next_key);
+            let kind = kind_of(&pages[index]).to_string();
+            world.presigned.insert(key.clone(), (size, kind));
+            let url = format!("{}/storage/{key}?X-Amz-Signature=s", world.base);
+            json!({"index": index, "key": key, "url": url})
+        })
+        .collect();
+    ok(201, json!(urls))
+}
+
+async fn repair(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    let (entries, version) = match repaired(&world, &headers, &id) {
+        Ok(chapter) => (chapter.pages.clone(), chapter.version()),
+        Err(refused) => return refused,
+    };
+    let repair = world.library.repair.as_mut().unwrap();
+    repair.posts.push(body.clone());
+    let changed = std::mem::take(&mut repair.changed);
+    let reject = repair.reject.clone();
+    if changed || body["version"] != json!(version) {
+        return refused(409, json!({"code": "PAGES_CHANGED", "message": "berubah"}));
+    }
+    let pages = body["pages"].as_array().unwrap();
+    assert!((1..=50).contains(&pages.len()), "{}", pages.len());
+    let errors: Vec<Value> = reject
+        .iter()
+        .map(|index| json!({"index": index, "message": "file ditolak"}))
+        .collect();
+    if !errors.is_empty() {
+        let body = json!({"code": "BAD_PAGE", "message": "ditolak", "errors": errors});
+        return refused(422, body);
+    }
+    for page in pages {
+        let index = page["index"].as_u64().unwrap() as usize;
+        let data = world.objects.remove(page["key"].as_str().unwrap());
+        world.objects.insert(entries[index].clone(), data.unwrap());
+    }
+    ok(200, json!({"repaired": pages.len()}))
+}
+
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/manga/{id}", get(manga))
         .route("/desktop/library", get(library))
+        .route("/desktop/library/chapters/{id}/missing", get(missing))
+        .route(
+            "/desktop/library/chapters/{id}/repair/presign",
+            post(presign_repair),
+        )
+        .route("/desktop/library/chapters/{id}/repair", post(repair))
         .route("/desktop/backups", get(backups).post(report).delete(forget))
         .route("/desktop/library/chapters/{id}", get(chapter))
         .route(

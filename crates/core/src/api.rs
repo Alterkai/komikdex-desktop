@@ -25,8 +25,8 @@ pub use titles::{CreatedTitle, Existing, Metadata, NewTitle, TitleAccess, TitleG
 mod library;
 pub use library::{
     BackupReport, Backups, BadPage, ChapterPages, Copies, LibraryChapter, LibraryData,
-    LibraryGroup, LibraryTitle, RemotePage, ReplaceOutcome, Replaced, Replacement, Restored,
-    SavedChapter,
+    LibraryGroup, LibraryTitle, MissingPage, MissingPages, RemotePage, RepairOutcome, RepairSlot,
+    ReplaceOutcome, Replaced, Replacement, Restored, SavedChapter,
 };
 
 pub const DEFAULT_API: &str = "https://komikdex.net/api";

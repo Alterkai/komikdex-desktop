@@ -10,6 +10,7 @@ mod names;
 pub(crate) mod network;
 pub(crate) mod optimize;
 pub(crate) mod preview;
+pub(crate) mod repair;
 pub(crate) mod restore;
 pub(crate) mod store;
 pub(crate) mod time;
@@ -54,6 +55,8 @@ pub(crate) enum Report {
         chapter: String,
         version: String,
     },
+    /// A chapter that was found to lack files.
+    Gap(repair::Gap),
     /// A backup is through with one of its sites.
     SiteDone(SiteId, Result<()>, backup::Missed),
 }

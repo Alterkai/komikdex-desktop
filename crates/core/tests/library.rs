@@ -1,5 +1,7 @@
 #[path = "library/network.rs"]
 mod network;
+#[path = "library/repair.rs"]
+mod repair;
 #[path = "library/scheduled.rs"]
 mod scheduled;
 #[path = "library/scope.rs"]

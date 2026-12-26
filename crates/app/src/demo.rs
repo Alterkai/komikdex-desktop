@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use komikdex_core::PageFailure;
 use komikdex_core::engine::{
-    Account, Adding, AutoBackup, BackupPlan, BackupTrouble, ChapterId, Command, Draft, DraftTarget,
-    Engine, Estimate, Every, GroupRef, JobSteps, KOMIKDEX, Library, LibraryFailure, LibraryJob,
-    LibraryJobKind, LibraryJobState, LibraryManga, MangaKey, MangaMatch, MangaRef, OnChange,
-    OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued, QueuedState, Removed, Sample,
-    SampleSide, Site, SiteBackup, SiteId, Snapshot, Update, UpdateState,
+    AccessState, Account, Adding, AddingTitle, AutoBackup, BackupPlan, BackupTrouble, ChapterId,
+    Command, Draft, DraftTarget, Engine, Estimate, Every, GroupRef, JobSteps, KOMIKDEX, Library,
+    LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga, Lookup, MangaKey,
+    MangaMatch, MangaRef, OnChange, OptimizeSettings, OptimizedChapter, Outdated, Problem, Queued,
+    QueuedState, Removed, Sample, SampleSide, SaveProblem, Site, SiteBackup, SiteId, Snapshot,
+    TitleInfo, Update, UpdateState,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -46,6 +47,8 @@ struct Demo {
     /// Ticks left until dropped folders are read.
     scanning: u32,
     added: Vec<PathBuf>,
+    /// Of the scene.
+    name: String,
 }
 
 pub struct DemoEngine {
@@ -113,6 +116,42 @@ fn blog(account: Account) -> Site {
         offline: false,
         outdated: None,
     }
+}
+
+/// What AniList would say: one new title, one KomikDex has and one more.
+fn anilist() -> Vec<TitleInfo> {
+    let synopsis = "Frieren, seorang penyihir elf, ikut pahlawan Himmel mengalahkan Raja Iblis. \
+                    Puluhan tahun kemudian ia memulai perjalanan baru untuk mengenal manusia.";
+    let entry = |title: &str, year, author: &str| TitleInfo {
+        anilist_id: Some(118586),
+        title: title.into(),
+        status: Some("ONGOING".into()),
+        kind: "Manga".into(),
+        year: Some(year),
+        authors: vec![author.into()],
+        url: "https://anilist.co/manga/118586".into(),
+        ..Default::default()
+    };
+    vec![
+        TitleInfo {
+            alternative_titles: vec!["Sousou no Frieren".into(), "葬送のフリーレン".into()],
+            synopsis: synopsis.into(),
+            genres: vec!["Adventure".into(), "Drama".into(), "Fantasy".into()],
+            ..entry("Frieren: Beyond Journey's End", 2020, "Kanehito Yamada")
+        },
+        TitleInfo {
+            existing: Some(manga("Frieren: Prelude")),
+            ..entry("Frieren: Prelude", 2024, "Mei Hachimoku")
+        },
+        TitleInfo {
+            kind: "One Shot".into(),
+            ..entry(
+                "Frieren Official Anthology with a Title Too Long to Fit",
+                2023,
+                "Various Artists",
+            )
+        },
+    ]
 }
 
 fn rani() -> Account {
@@ -556,6 +595,7 @@ pub fn scene(name: &str) -> Snapshot {
             }
         }
         "drafts" | "search" => snapshot.drafts = sample_drafts(),
+        name if name.starts_with("add-title") => snapshot.drafts = sample_drafts(),
         "queue" => snapshot.queue = sample_queue(),
         "both" => {
             snapshot.drafts = sample_drafts();
@@ -1016,6 +1056,46 @@ impl Demo {
                 }
                 check(snapshot);
             }
+            // Imitated without the wait.
+            Command::OpenNewTitle(round, query) => {
+                let groups = snapshot.komikdex().groups.clone();
+                let refused = self.name == "add-title-denied";
+                snapshot.adding_title = AddingTitle {
+                    round,
+                    access: match refused {
+                        true => AccessState::No,
+                        false => AccessState::Groups(groups),
+                    },
+                    lookup: Lookup {
+                        results: anilist(),
+                        query,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+            }
+            Command::LookUpTitle(query) => {
+                snapshot.adding_title.lookup = Lookup {
+                    results: anilist(),
+                    query,
+                    ..Default::default()
+                };
+            }
+            // Loses the answer in the scene that shows that.
+            Command::AddTitle(ids, title) if self.name != "add-title-lost" => {
+                let manga = manga(&title.title);
+                snapshot.unreviewed.insert(manga.id.clone());
+                snapshot.adding_title.added = true;
+                self.apply(Command::SetManga(ids, KOMIKDEX, manga));
+            }
+            Command::AddTitle(..) => {
+                snapshot.adding_title.problem = Some(SaveProblem {
+                    message: "Jawaban situs tidak sampai, jadi belum pasti judulnya sudah dibuat. \
+                              Cari dulu judulnya sebelum menambahkan lagi."
+                        .into(),
+                    unsure: true,
+                });
+            }
             Command::SetNumber(id, number) => {
                 if let Some(d) = snapshot.drafts.iter_mut().find(|d| d.id == id) {
                     d.number = number;
@@ -1187,6 +1267,7 @@ impl DemoEngine {
                 searching: 0,
                 scanning: 0,
                 added: Vec::new(),
+                name: name.into(),
             }),
             wake: Condvar::new(),
             on_change,

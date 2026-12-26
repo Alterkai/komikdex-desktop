@@ -1,7 +1,7 @@
 //! The state and everything about it except the sites (see `sites`) and running the
 //! queue (see `queue`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,10 +23,10 @@ use crate::engine::scan::{self, Scanned};
 use crate::engine::sites::{KOMIKDEX_NAME, Kept, Site, SiteMsg};
 use crate::engine::updates::{self, Updates};
 use crate::engine::{
-    Account, Adding, ChapterId, Command, Config, Delays, KOMIKDEX, MangaRef, OpenBrowser, Problem,
-    Search, SiteId, SiteTokens, Snapshot,
+    Account, Adding, AddingTitle, ChapterId, Command, Config, Delays, KOMIKDEX, MangaRef,
+    OpenBrowser, Problem, Search, SiteId, SiteTokens, Snapshot,
 };
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::events::Event;
 use crate::library::manifest::Manifest;
 use crate::process::ProcessOptions;
@@ -99,6 +99,10 @@ pub(super) struct Actor {
     pub search: Search,
     search_id: u64,
     search_task: Option<AbortHandle>,
+    pub adding_title: AddingTitle,
+    /// Only the newest lookup counts.
+    pub lookup_id: u64,
+    pub unreviewed: BTreeSet<String>,
     pub paused: bool,
     pub running: Option<Running>,
     pub runs: u64,
@@ -173,6 +177,9 @@ impl Actor {
             search: Search::default(),
             search_id: 0,
             search_task: None,
+            adding_title: AddingTitle::default(),
+            lookup_id: 0,
+            unreviewed: BTreeSet::new(),
             paused: meta.paused,
             running: None,
             runs: 0,
@@ -303,6 +310,9 @@ impl Actor {
             Command::SetSite(ids, site, on) => self.set_site(&ids, site, on),
             Command::SearchManga(site, query) => self.search_manga(site, query),
             Command::SetManga(ids, site, manga) => self.set_manga(&ids, site, manga),
+            Command::OpenNewTitle(round, query) => self.open_new_title(round, query),
+            Command::LookUpTitle(query) => self.look_up_title(query),
+            Command::AddTitle(ids, title) => self.add_title(ids, *title),
             Command::SetNumber(id, number) => {
                 if let Some(draft) = self.draft_mut(id) {
                     draft.number = number;
@@ -608,7 +618,13 @@ impl Actor {
         if unreachable && site.signed_in() && !site.offline_start {
             self.check_later(id);
         }
+        if let Err(error) = &result {
+            self.sign_out_if_refused(id, error);
+        }
         let answer = result.ok().map(|list| {
+            if id == KOMIKDEX {
+                self.note_unreviewed(&list);
+            }
             let is_exact = |m: &api::Manga| {
                 std::iter::once(m.title.as_str())
                     .chain(m.other_titles())
@@ -690,6 +706,9 @@ impl Actor {
         match result {
             Ok(list) => {
                 self.back_online(self.search.site);
+                if self.search.site == KOMIKDEX {
+                    self.note_unreviewed(&list);
+                }
                 self.search.results = list
                     .into_iter()
                     .map(|m| MangaRef {
@@ -698,11 +717,32 @@ impl Actor {
                     })
                     .collect();
             }
-            Err(error) => self.search.error = Some(error.message()),
+            Err(error) => {
+                self.search.error = Some(error.message());
+                self.sign_out_if_refused(self.search.site, &error);
+            }
         }
     }
 
-    fn set_manga(&mut self, ids: &[ChapterId], site: SiteId, manga: MangaRef) {
+    /// Searching with a sign-in that ended. A WordPress site is left to its own checks.
+    pub fn sign_out_if_refused(&mut self, id: SiteId, error: &Error) {
+        let signed_in = self.site(id).is_some_and(Site::signed_in);
+        if id == KOMIKDEX && signed_in && matches!(error, Error::SignedOut) {
+            self.end_session(id, Some(error.message()));
+        }
+    }
+
+    fn note_unreviewed(&mut self, list: &[api::Manga]) {
+        for manga in list {
+            if manga.is_draft {
+                self.unreviewed.insert(manga.id.clone());
+            } else {
+                self.unreviewed.remove(&manga.id);
+            }
+        }
+    }
+
+    pub fn set_manga(&mut self, ids: &[ChapterId], site: SiteId, manga: MangaRef) {
         for draft in self.drafts.iter_mut().filter(|d| ids.contains(&d.id)) {
             let key = draft.series_key();
             let Some(to) = draft.to_mut(site) else {
@@ -896,6 +936,8 @@ impl Actor {
             removed: self.removed_view(),
             paused: self.paused || self.waits_for_connection(),
             search: self.search.clone(),
+            adding_title: self.adding_title.clone(),
+            unreviewed: self.unreviewed.clone(),
             scanning: self.scanning > 0,
             notice: self.trouble().or_else(|| self.notice.clone()),
             library: self.library_view(),

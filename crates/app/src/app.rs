@@ -40,6 +40,8 @@ mod auto_actions;
 mod library_actions;
 #[path = "app/sites.rs"]
 mod site_actions;
+#[path = "app/titles.rs"]
+mod title_actions;
 #[path = "app/update.rs"]
 mod update_actions;
 #[path = "app/when.rs"]
@@ -85,6 +87,8 @@ struct Picking {
     ids: Vec<ChapterId>,
     suggestions: Vec<MangaRef>,
     typed: String,
+    /// The guessed name of the series, which may be empty.
+    series: String,
     shown: Vec<MangaRef>,
 }
 
@@ -101,6 +105,9 @@ struct Local {
     job_estimator: Estimator,
     dismissed_notice: Option<String>,
     picking: Option<Picking>,
+    adding: Option<title_actions::Adding>,
+    /// Of the last title dialog.
+    round: u64,
     planning: Option<when_actions::Planning>,
     menu: Option<Menu>,
     confirm: Option<Confirm>,
@@ -280,6 +287,7 @@ impl Controller {
             local.memory = Memory::default();
             local.editing = None;
             local.picking = None;
+            local.adding = None;
             local.planning = None;
             local.confirm = None;
             local.choices = Choices::default();
@@ -400,6 +408,7 @@ impl Controller {
         state.set_has_finished(snapshot.queue.iter().any(|c| c.state == QueuedState::Done));
         self.refresh_library(local);
         self.refresh_auto(local);
+        self.refresh_new_title(local);
         let snapshot = &local.snapshot;
 
         if let Some(picking) = &mut local.picking {
@@ -418,6 +427,8 @@ impl Controller {
                     .iter()
                     .map(|manga| SearchItem {
                         title: manga.title.as_str().into(),
+                        waiting: picking.site == KOMIKDEX
+                            && snapshot.unreviewed.contains(&manga.id),
                     })
                     .collect();
                 state.set_search_results(ModelRc::new(VecModel::from(items)));
@@ -442,7 +453,11 @@ impl Controller {
     }
 
     fn pick_manga(&self, key: &str) {
-        let (ids, site) = (self.chapters(key), view::site_of_key(key));
+        self.pick(self.chapters(key), view::site_of_key(key), None);
+    }
+
+    /// Opens the manga search for chapters, with `search` in its field if given.
+    fn pick(&self, ids: Vec<ChapterId>, site: SiteId, search: Option<String>) {
         let (series, suggestions, at) = {
             let local = self.local.borrow();
             let members: Vec<_> = local
@@ -466,23 +481,13 @@ impl Controller {
         };
         let state = self.window.global::<State>();
         state.set_search_title(format!("Pilih manga{at}").into());
-        state.set_search_series(
-            format!(
-                "Untuk: {} ({} chapter)",
-                if series.is_empty() {
-                    "Tanpa nama"
-                } else {
-                    &series
-                },
-                ids.len()
-            )
-            .into(),
-        );
+        state.set_search_series(view::picking_subject(&series, ids.len()).into());
+        state.set_search_can_add(site == KOMIKDEX);
         // With suggestions to show, the field starts empty.
-        let typed = if suggestions.is_empty() {
-            series
-        } else {
-            String::new()
+        let typed = match search {
+            Some(search) => search,
+            None if suggestions.is_empty() => series.clone(),
+            None => String::new(),
         };
         state.set_search_initial(typed.as_str().into());
         state.set_search_results(ModelRc::default());
@@ -491,6 +496,7 @@ impl Controller {
             ids,
             suggestions,
             typed: typed.clone(),
+            series,
             shown: Vec::new(),
         });
         if !typed.is_empty() {
@@ -796,6 +802,17 @@ impl Controller {
         on!(on_pick_manga, |this, key| this.pick_manga(&key));
         on!(on_search_edited, |this, text| this.search_edited(text));
         on!(on_choose_manga, |this, index| this.choose_manga(index));
+        on!(on_open_new_title, |this| this.open_new_title());
+        on!(on_retry_titles, |this| this.retry_titles());
+        on!(on_look_up_title, |this| this.look_up_title());
+        on!(on_choose_title, |this, index| this.choose_title(index));
+        on!(on_fill_title, |this| this.fill_title());
+        on!(on_back_to_titles, |this| this.back_to_titles());
+        on!(on_title_edited, |this| this.refresh());
+        on!(on_open_anilist, |this| this.open_anilist());
+        on!(on_add_title, |this| this.add_title());
+        on!(on_use_existing_title, |this| this.use_existing_title());
+        on!(on_find_title, |this| this.find_title());
         on!(on_pause_resume, |this| {
             let paused = this.local.borrow().snapshot.paused;
             this.send(if paused {

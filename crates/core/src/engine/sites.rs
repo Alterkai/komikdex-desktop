@@ -23,6 +23,10 @@ use crate::site::{self, Found};
 /// An answer of, or about, one site.
 pub(super) enum SiteMsg {
     Matched(String, Result<Vec<api::Manga>>),
+    TitleAccess(u64, Result<api::TitleAccess>),
+    /// Of which lookup.
+    Metadata(u64, Result<Vec<api::Metadata>>),
+    TitleAdded(Vec<engine::ChapterId>, Result<api::CreatedTitle>),
     Chapters(String, Result<Vec<Chapter>>),
     Me(u64, Result<Me>),
     CheckAgain(u64),
@@ -322,6 +326,10 @@ impl Actor {
         let now = site.session;
         match message {
             SiteMsg::Matched(key, result) => self.matched(id, key, result),
+            SiteMsg::TitleAccess(session, result) if session == now => self.title_access(result),
+            SiteMsg::TitleAccess(..) => {}
+            SiteMsg::Metadata(nth, result) => self.title_metadata(nth, result),
+            SiteMsg::TitleAdded(ids, result) => self.title_added(&ids, result),
             SiteMsg::Chapters(manga, result) => self.chapters(id, manga, result),
             SiteMsg::Me(session, result) if session == now => self.me(id, result),
             SiteMsg::CheckAgain(check) if check == site.planned_check => self.check_me(id),

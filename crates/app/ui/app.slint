@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView } from "state.slint";
+import { State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView } from "state.slint";
 import { Button, ButtonKind, Surface, Logo, Wordmark, Label, Muted } from "components.slint";
 import { SignInScreen } from "signin.slint";
 import { OutdatedBanner } from "outdated.slint";
@@ -12,11 +12,12 @@ import { SlimPage } from "slim.slint";
 import { AnalysisDialog } from "analysis.slint";
 import { ConfirmDialog, SearchDialog, AboutDialog, Menu } from "dialogs.slint";
 import { WhenDialog } from "when.slint";
+import { NewTitleDialog } from "titles.slint";
 import { Auto, AutoDialog } from "auto.slint";
 import { SitesDialog } from "sites.slint";
 import { Tour, TourSpot, TourCard, Spot } from "tour.slint";
 
-export { Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -221,6 +222,8 @@ export component AppWindow inherits Window {
     }
     public function open-search() { search.show(); }
     public function close-search() { search.close(); }
+    public function open-new-title() { new-title.show(); }
+    public function close-new-title() { new-title.close(); }
     public function open-when() { when.show(); }
     public function close-when() { when.close(); }
     public function open-auto() { auto.show(); }
@@ -246,6 +249,7 @@ export component AppWindow inherits Window {
     public function close-popups() {
         menu.close();
         search.close();
+        new-title.close();
         when.close();
         auto.close();
         confirm.close();
@@ -428,6 +432,22 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             dismissed => { search.close(); }
+        }
+    }
+
+    new-title := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        NewTitleDialog {
+            width: 100%;
+            height: 100%;
+            // Not while the answer is on its way: it says what becomes of the chapters.
+            dismissed => {
+                if !State.title-saving { new-title.close(); }
+            }
         }
     }
 

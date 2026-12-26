@@ -3,11 +3,13 @@
 //! The window sends [`Command`]s and draws the latest [`Snapshot`]; it holds no
 //! upload state of its own. Commands return at once, work happens elsewhere.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::schedule::{Plan, Publish};
 
+pub use crate::api::NewTitle;
 pub use crate::library::auto::{
     AutoBackup, BackupPlan, BackupTrouble, DEFAULT_KEEP_DAYS, Every, MAX_KEEP_DAYS, MangaKey,
     SiteBackup,
@@ -46,6 +48,13 @@ pub enum Command {
     SearchManga(SiteId, String),
     /// Applies to every listed chapter, so a whole series is corrected at once.
     SetManga(Vec<ChapterId>, SiteId, MangaRef),
+    /// Starts [`Snapshot::adding_title`] over under this number: asks what the
+    /// account may do on KomikDex, and looks the text up on AniList.
+    OpenNewTitle(u64, String),
+    /// A title, an AniList link or its number.
+    LookUpTitle(String),
+    /// Adds a title to KomikDex, which these chapters then get as if chosen.
+    AddTitle(Vec<ChapterId>, Box<NewTitle>),
     /// The text as typed; an unusable one is kept and reported in `problems`.
     SetNumber(ChapterId, String),
     SetTitle(ChapterId, String),
@@ -119,6 +128,9 @@ pub struct Snapshot {
     pub removed: Option<Removed>,
     pub paused: bool,
     pub search: Search,
+    pub adding_title: AddingTitle,
+    /// Ids of KomikDex titles that staff did not review yet, as far as seen.
+    pub unreviewed: BTreeSet<String>,
     /// True while dropped folders are being read.
     pub scanning: bool,
     /// Something the person should know that belongs to no single chapter.
@@ -139,6 +151,8 @@ impl Default for Snapshot {
             removed: None,
             paused: false,
             search: Search::default(),
+            adding_title: AddingTitle::default(),
+            unreviewed: BTreeSet::new(),
             scanning: false,
             notice: None,
             library: Library::default(),
@@ -290,6 +304,68 @@ pub struct Search {
     pub busy: bool,
     pub results: Vec<MangaRef>,
     pub error: Option<String>,
+}
+
+/// The latest [`Command::OpenNewTitle`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AddingTitle {
+    pub round: u64,
+    pub access: AccessState,
+    pub lookup: Lookup,
+    pub saving: bool,
+    pub problem: Option<SaveProblem>,
+    /// The title is there and the chapters have it.
+    pub added: bool,
+}
+
+/// Whether the account may add titles.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum AccessState {
+    #[default]
+    Checking,
+    No,
+    /// Staff: a new title is public at once.
+    Direct,
+    /// For one of these groups, and staff review it.
+    Groups(Vec<GroupRef>),
+    Failed(String),
+}
+
+/// The latest [`Command::LookUpTitle`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Lookup {
+    pub query: String,
+    pub busy: bool,
+    pub results: Vec<TitleInfo>,
+    pub error: Option<String>,
+}
+
+/// A title as AniList has it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TitleInfo {
+    pub anilist_id: Option<i64>,
+    pub mal_id: Option<i64>,
+    pub title: String,
+    pub alternative_titles: Vec<String>,
+    pub synopsis: String,
+    pub genres: Vec<String>,
+    /// "ONGOING", "COMPLETED", "HIATUS" or "CANCELLED".
+    pub status: Option<String>,
+    /// Such as "Manhwa"; may be empty.
+    pub kind: String,
+    pub year: Option<i32>,
+    pub authors: Vec<String>,
+    /// Its page on AniList.
+    pub url: String,
+    /// KomikDex has it already.
+    pub existing: Option<MangaRef>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveProblem {
+    pub message: String,
+    /// The title may have been made all the same.
+    pub unsure: bool,
 }
 
 /// A folder that was added but not started yet.
@@ -638,4 +714,5 @@ mod removed;
 mod scan;
 pub(crate) mod sites;
 mod timing;
+mod titles;
 mod updates;

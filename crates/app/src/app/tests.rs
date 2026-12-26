@@ -16,6 +16,8 @@ mod auto;
 mod library;
 #[path = "sites_tests.rs"]
 mod sites;
+#[path = "titles_tests.rs"]
+mod titles;
 #[path = "update_tests.rs"]
 mod update;
 

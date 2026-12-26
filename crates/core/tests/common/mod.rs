@@ -97,6 +97,22 @@ pub struct World {
     pub outdated_from: Option<(&'static str, usize)>,
     /// `minVersion` of a 426 answer.
     pub min_version: Option<&'static str>,
+    /// A server from before titles could be added.
+    pub old_server: bool,
+    /// Whether the account is staff, and else the groups it leads.
+    pub direct: bool,
+    pub leads: Vec<(i64, String)>,
+    /// (id, title) of titles that staff did not review yet.
+    pub unreviewed: Vec<(String, String)>,
+    /// What AniList answers; `anilist_down` overrides it.
+    pub anilist: Vec<Value>,
+    pub anilist_down: bool,
+    /// Refuses a new title with this.
+    pub refuse_title: Option<(u16, &'static str)>,
+    /// Makes the title, then loses the answer.
+    pub lose_title: bool,
+    /// The body of every request to add a title.
+    pub added_titles: Vec<Value>,
     /// Paths of the API requests, in order.
     pub requests: Vec<String>,
     jobs: Vec<Job>,
@@ -419,6 +435,93 @@ async fn search(
     ok(200, json!({ "data": found }))
 }
 
+/// The search of the desktop routes, which has the unreviewed titles too.
+async fn titles(
+    State(world): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    if world.old_server {
+        return fail(404, "Not Found");
+    }
+    if !authorized(&world, &headers) {
+        return fail(401, "Unauthorized");
+    }
+    let text = query["search"].to_lowercase();
+    world.searches.push(query["search"].clone());
+    let published = world.manga.iter().map(|m| (&m.0, &m.1, m.2.clone(), false));
+    let waiting = world.unreviewed.iter();
+    let waiting = waiting.map(|m| (&m.0, &m.1, Value::Null, true));
+    let found: Vec<Value> = published
+        .chain(waiting)
+        .filter(|(_, title, alternative, _)| {
+            let haystack = format!("{title} {alternative}").to_lowercase();
+            text.split_whitespace().any(|word| haystack.contains(word))
+        })
+        .map(|(id, title, alternative, draft)| {
+            json!({"id": id, "title": title, "alternativeTitles": alternative, "isDraft": draft})
+        })
+        .collect();
+    ok(200, json!(found))
+}
+
+async fn title_access(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    let world = world.lock().unwrap();
+    if world.old_server {
+        return fail(404, "Not Found");
+    }
+    if !authorized(&world, &headers) {
+        return fail(401, "Unauthorized");
+    }
+    let groups: Vec<Value> = world
+        .leads
+        .iter()
+        .map(|(id, name)| json!({"id": id, "name": name}))
+        .collect();
+    ok(200, json!({"direct": world.direct, "groups": groups}))
+}
+
+async fn title_metadata(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    let world = world.lock().unwrap();
+    if !authorized(&world, &headers) {
+        return fail(401, "Unauthorized");
+    }
+    if world.anilist_down {
+        return fail(502, "AniList sedang tidak bisa dihubungi.");
+    }
+    ok(200, json!(world.anilist))
+}
+
+async fn add_title(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    if !authorized(&world, &headers) {
+        return fail(401, "Unauthorized");
+    }
+    world.added_titles.push(body.clone());
+    if let Some((status, message)) = world.refuse_title {
+        return fail(status, message);
+    }
+    let title = body["title"].as_str().unwrap().to_string();
+    let id = format!("new-{}", world.added_titles.len());
+    let draft = !world.direct;
+    match draft {
+        true => world.unreviewed.push((id.clone(), title.clone())),
+        false => world.manga.push((id.clone(), title.clone(), Value::Null)),
+    }
+    if world.lose_title {
+        return fail(502, "lost");
+    }
+    ok(
+        201,
+        json!({"id": id, "title": title, "alternativeTitles": [], "isDraft": draft, "hasCover": false}),
+    )
+}
+
 async fn my_groups(State(world): State<Shared>, headers: HeaderMap) -> Response {
     let world = world.lock().unwrap();
     if !authorized(&world, &headers) {
@@ -567,6 +670,7 @@ pub async fn serve() -> (Shared, String) {
         world.min_version = Some("1.2.0");
         world.manga = vec![("m1".into(), "Judul Manga".into(), Value::Null)];
         world.groups = vec![(5, "Grup Lima".into())];
+        world.leads = world.groups.clone();
     }
     let app = Router::new()
         .route("/uploads/rules", get(rules))
@@ -580,6 +684,9 @@ pub async fn serve() -> (Shared, String) {
         )
         .route("/info", get(info))
         .route("/manga", get(search))
+        .route("/desktop/titles", get(titles).post(add_title))
+        .route("/desktop/titles/access", get(title_access))
+        .route("/desktop/titles/metadata", get(title_metadata))
         .route("/groups/mine", get(my_groups))
         .route("/desktop/me", get(me))
         .route("/desktop/logout", post(logout))

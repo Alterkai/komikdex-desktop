@@ -1,0 +1,387 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { State, Actions, TitleStep } from "state.slint";
+import { Button, ButtonKind, TextField, TextArea, Choice, Muted, Label } from "components.slint";
+import { Dialog } from "dialogs.slint";
+
+// A field with its name in front.
+component Row inherits HorizontalLayout {
+    in property <string> name;
+    spacing: 8px;
+    Label {
+        width: 92px;
+        text: root.name;
+        font-weight: 600;
+    }
+    @children
+}
+
+component Heading inherits Label {
+    text: "Tambah manga";
+    font-size: 18px;
+    font-weight: 700;
+}
+
+// Told to screen readers as soon as it changes.
+component Said inherits Label {
+    wrap: word-wrap;
+    accessible-role: text;
+    accessible-label: self.text;
+    accessible-live-region: polite;
+}
+
+export component NewTitleDialog inherits Dialog {
+    private property <int> active: 0;
+    property <int> total: State.title-results.length;
+    property <length> item-height: 46px;
+    changed total => { self.active = 0; }
+
+    card-width: 600px;
+    name: "Tambah manga";
+
+    // The heading and the two ways out, before there is anything to fill in.
+    if State.title-step == TitleStep.checking || State.title-step == TitleStep.refused
+        || State.title-step == TitleStep.failed: VerticalLayout {
+        spacing: 12px;
+        Heading { }
+        Said {
+            text: State.title-message;
+            color: State.title-step == TitleStep.failed ? Theme.danger : Theme.text-secondary;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: State.title-step == TitleStep.checking ? "Batal" : "Tutup";
+                clicked => { root.dismissed(); }
+                init => { self.take-focus(); }
+            }
+            if State.title-step == TitleStep.failed: Button {
+                text: "Coba lagi";
+                kind: ButtonKind.primary;
+                clicked => { Actions.retry-titles(); }
+            }
+        }
+    }
+
+    if State.title-step == TitleStep.search: VerticalLayout {
+        spacing: 12px;
+        function move(step: int) {
+            if root.total == 0 { return; }
+            root.active = clamp(root.active + step, 0, root.total - 1);
+            if root.active * root.item-height + results.content-y < 0px {
+                results.content-y = -root.active * root.item-height;
+            } else if (root.active + 1) * root.item-height + results.content-y > results.visible-height {
+                results.content-y = results.visible-height - (root.active + 1) * root.item-height;
+            }
+        }
+        Heading { }
+        Muted {
+            text: State.title-series;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            field := TextField {
+                value: State.title-query;
+                placeholder: "Judul, link AniList, atau nomornya";
+                label: "Cari di AniList";
+                height: 40px;
+                edited(t) => {
+                    State.title-query = t;
+                    // The list is no longer the answer to it.
+                    Actions.title-edited();
+                }
+                accepted => {
+                    if State.title-fresh && root.total > 0 {
+                        Actions.choose-title(root.active);
+                    } else {
+                        Actions.look-up-title();
+                    }
+                }
+                key-pressed(event) => {
+                    if event.text == Key.DownArrow {
+                        move(1);
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow {
+                        move(-1);
+                        return accept;
+                    }
+                    reject
+                }
+                init => {
+                    self.take-focus();
+                    self.select-all();
+                }
+            }
+            Button {
+                text: "Cari";
+                label: "Cari di AniList";
+                height: 40px;
+                clicked => { Actions.look-up-title(); }
+            }
+        }
+        // The keyboard stays in the field, so the marked title is told from here.
+        Text {
+            height: 0px;
+            opacity: 0;
+            text: root.total == 0 ? State.title-status
+                : State.title-results[root.active].title + ", " + (root.active + 1) + " dari " + root.total;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
+        results := ScrollView {
+            height: clamp(root.height - 260px, 120px, 280px);
+            VerticalLayout {
+                alignment: start;
+                if State.title-status != "": Label {
+                    height: 80px;
+                    text: State.title-status;
+                    color: State.title-failed ? Theme.danger : Theme.text-secondary;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                for item[index] in State.title-results: Rectangle {
+                    height: root.item-height;
+                    border-radius: Theme.radius;
+                    background: index == root.active ? Theme.blue-tint
+                        : touch.has-hover ? Theme.surface-2 : transparent;
+                    border-width: index == root.active ? 1px : 0px;
+                    border-color: Theme.blue-text;
+                    accessible-role: list-item;
+                    accessible-label: item.title + ", " + item.note
+                        + (item.existing ? ", sudah ada di KomikDex" : "");
+                    accessible-item-selectable: true;
+                    accessible-item-selected: index == root.active;
+                    accessible-item-index: index;
+                    accessible-item-count: root.total;
+                    accessible-action-default => { Actions.choose-title(index); }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Label {
+                                text: item.title;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            Muted {
+                                text: item.note;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                        }
+                        if item.existing: Muted {
+                            text: "Sudah ada";
+                            color: Theme.blue-text;
+                            accessible-role: none;
+                        }
+                    }
+                    touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Actions.choose-title(index); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                text: "Isi sendiri";
+                label: "Isi sendiri, untuk judul yang tidak ada di AniList";
+                clicked => { Actions.fill-title(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "Batal";
+                clicked => { root.dismissed(); }
+            }
+        }
+    }
+
+    if State.title-step == TitleStep.form: VerticalLayout {
+        spacing: 8px;
+        function add() {
+            if State.title-ready {
+                // The button goes grey, and Esc needs the keyboard somewhere.
+                name-field.take-focus();
+                Actions.add-title();
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Heading { horizontal-stretch: 1; }
+            if State.title-has-page: Button {
+                height: 30px;
+                text: "Buka di AniList";
+                label: "Buka halaman AniList di browser, untuk memastikan judulnya benar";
+                clicked => { Actions.open-anilist(); }
+            }
+        }
+        Row {
+            name: "Judul";
+            name-field := TextField {
+                value: State.title-name;
+                label: "Judul";
+                read-only: State.title-saving;
+                edited(t) => {
+                    State.title-name = t;
+                    Actions.title-edited();
+                }
+                accepted => { add(); }
+                init => { self.take-focus(); }
+            }
+        }
+        Row {
+            name: "Penulis";
+            TextField {
+                value: State.title-author;
+                label: "Penulis";
+                read-only: State.title-saving;
+                edited(t) => { State.title-author = t; }
+                accepted => { add(); }
+            }
+        }
+        Row {
+            name: "Status";
+            Choice {
+                label: "Status";
+                options: ["Berjalan", "Tamat", "Hiatus", "Dihentikan"];
+                selected: State.title-state;
+                chosen(i) => { State.title-state = i; }
+            }
+        }
+        Row {
+            name: "Genre";
+            TextField {
+                value: State.title-genres;
+                placeholder: "Pisahkan dengan koma";
+                label: "Genre, pisahkan dengan koma";
+                read-only: State.title-saving;
+                edited(t) => { State.title-genres = t; }
+                accepted => { add(); }
+            }
+        }
+        Row {
+            name: "Judul lain";
+            TextField {
+                value: State.title-others;
+                placeholder: "Pisahkan dengan titik koma (;)";
+                label: "Judul lain, pisahkan dengan titik koma";
+                read-only: State.title-saving;
+                edited(t) => { State.title-others = t; }
+                accepted => { add(); }
+            }
+        }
+        Row {
+            name: "Sinopsis";
+            TextArea {
+                height: 60px;
+                value: State.title-synopsis;
+                label: "Sinopsis";
+                read-only: State.title-saving;
+                edited(t) => { State.title-synopsis = t; }
+            }
+        }
+        if State.title-groups.length > 1: Row {
+            name: "Untuk grup";
+            ScrollView {
+                height: 40px;
+                HorizontalLayout {
+                    padding: 3px;
+                    Choice {
+                        label: "Untuk grup";
+                        options: State.title-groups;
+                        selected: State.title-group;
+                        chosen(i) => { State.title-group = i; }
+                    }
+                }
+            }
+        }
+        Label {
+            text: State.title-note;
+            font-size: 13px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        if State.title-problem != "": Said {
+            text: State.title-problem;
+            font-size: 13px;
+            color: Theme.danger;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                text: "Kembali";
+                enabled: !State.title-saving;
+                clicked => { Actions.back-to-titles(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            // After a failure the title may be there; looking is the safe way on.
+            if State.title-problem != "" && !State.title-unsure: Button {
+                text: "Cari judulnya";
+                clicked => { Actions.find-title(); }
+            }
+            Button {
+                text: "Batal";
+                enabled: !State.title-saving;
+                clicked => { root.dismissed(); }
+            }
+            if !State.title-unsure: Button {
+                text: State.title-saving ? "Menambahkan…" : "Tambah";
+                kind: ButtonKind.primary;
+                enabled: State.title-ready;
+                clicked => { add(); }
+            }
+            if State.title-unsure: Button {
+                text: "Cari judulnya";
+                kind: ButtonKind.primary;
+                clicked => { Actions.find-title(); }
+                init => { self.take-focus(); }
+            }
+        }
+    }
+
+    if State.title-step == TitleStep.existing: VerticalLayout {
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 8px;
+            Heading { horizontal-stretch: 1; }
+            if State.title-has-page: Button {
+                height: 30px;
+                text: "Buka di AniList";
+                label: "Buka halaman AniList di browser, untuk memastikan judulnya benar";
+                clicked => { Actions.open-anilist(); }
+            }
+        }
+        Said { text: "Judul ini sudah ada di KomikDex, jadi tidak perlu ditambahkan lagi:"; }
+        Label {
+            text: State.title-existing;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                text: "Kembali";
+                clicked => { Actions.back-to-titles(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "Batal";
+                clicked => { root.dismissed(); }
+            }
+            Button {
+                text: "Pakai judul ini";
+                kind: ButtonKind.primary;
+                clicked => { Actions.use-existing-title(); }
+                init => { self.take-focus(); }
+            }
+        }
+    }
+}

@@ -129,6 +129,30 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 actions.invoke_settings_edited();
             }
         }
+        name if name.starts_with("add-title") => {
+            let header = state
+                .get_drafts()
+                .iter()
+                .find(|row| row.header && row.series == "Frieren")
+                .ok_or("no series to add")?;
+            actions.invoke_pick_manga(header.key.clone());
+            settle();
+            actions.invoke_open_new_title();
+            controller.apply(engine.snapshot(), Instant::now());
+            settle();
+            if name == "add-title-existing" {
+                actions.invoke_choose_title(1);
+            } else if name == "add-title-manual" {
+                actions.invoke_fill_title();
+            } else if name != "add-title" {
+                actions.invoke_choose_title(0);
+            }
+            settle();
+            if name == "add-title-lost" {
+                actions.invoke_add_title();
+                controller.apply(engine.snapshot(), Instant::now());
+            }
+        }
         "search" => {
             let header = state
                 .get_drafts()
@@ -159,6 +183,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     title: "Frieren: Prelude".into(),
                 },
             ];
+            found.unreviewed.insert("3".into());
             controller.apply(found, Instant::now());
         }
         "queue" => {

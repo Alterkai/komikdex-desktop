@@ -19,6 +19,9 @@ use crate::library::time::http_date;
 use crate::rules::ImageRules;
 use crate::secret::Secret;
 
+mod titles;
+pub use titles::{CreatedTitle, Existing, Metadata, NewTitle, TitleAccess, TitleGroup};
+
 mod library;
 pub use library::{
     BadPage, ChapterPages, LibraryChapter, LibraryData, LibraryGroup, LibraryTitle, RemotePage,
@@ -136,6 +139,9 @@ pub struct Manga {
     /// Whatever shape the server uses for it; read it through [`Manga::other_titles`].
     #[serde(default)]
     pub alternative_titles: serde_json::Value,
+    /// Staff did not review it yet; only its group sees it.
+    #[serde(default, rename = "isDraft")]
+    pub is_draft: bool,
 }
 
 impl Manga {
@@ -488,6 +494,13 @@ impl Api {
         #[derive(Deserialize)]
         struct Page {
             data: Vec<Manga>,
+        }
+        // Signed in to KomikDex, drafts of the own groups are found too.
+        if !self.is_wordpress()
+            && self.has_token()
+            && let Some(list) = self.own_titles(query, limit).await?
+        {
+            return Ok(list);
         }
         let mut url = self.url(&["manga"]);
         url.query_pairs_mut()

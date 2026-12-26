@@ -44,7 +44,9 @@ Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `bot
 `update-downloading`, `update-failed`, `update-busy`, and with a WordPress site too: `sites`,
 `sites-queue`, `sites-signedout`, `sites-list`, `sites-add`;
 `--shot` also has `search`, `drop`, `menu`, `problems`, `about`, `signout`, `schedule-menu`,
-`schedule-dialog`, `schedule-one`, `sites-menu`, `sites-search`, `sites-remove` and `newer`. The library pages:
+`schedule-dialog`, `schedule-one`, `sites-menu`, `sites-search`, `sites-remove`, `newer`,
+`add-title`, `add-title-form`, `add-title-manual`, `add-title-existing`, `add-title-denied` and
+`add-title-lost`. The library pages:
 `backup-empty`, `backup-list`, `backup-running`, `backup-done`,
 `backup-done-closed`, `backup-auto`, `backup-auto-failed`, `backup-settings`, `backup-sites`,
 `backup-sites-settings`, `slim-list`, `slim-running`, `slim-recent`, `slim-analysing`,

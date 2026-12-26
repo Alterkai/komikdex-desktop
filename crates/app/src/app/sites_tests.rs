@@ -119,6 +119,8 @@ fn every_site_has_its_own_manga_and_box() {
     harness.draw();
     assert_eq!(state(&harness).get_search_title(), "Pilih manga di Blogku");
     assert_eq!(harness.take(), [Command::SearchManga(BLOG, "A".into())]);
+    // Titles of such a site are made there.
+    assert!(!state(&harness).get_search_can_add());
     // An answer from the other site is not for this question.
     let mut found = two(vec![both(1), both(2)], inside());
     let manga = |id: &str| MangaRef {

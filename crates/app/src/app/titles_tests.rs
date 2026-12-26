@@ -166,7 +166,11 @@ fn staff_add_by_hand_without_a_group() {
 fn someone_who_may_not_add_reads_why_and_leaves() {
     let harness = opened(answer(AccessState::No, vec![found()]));
     assert_eq!(state(&harness).get_title_step(), TitleStep::Refused);
-    assert!(state(&harness).get_title_message().contains("ketua grup"));
+    assert!(
+        state(&harness)
+            .get_title_message()
+            .contains("pemimpin grup")
+    );
     harness.key(Key::Return);
     assert!(harness.take().is_empty());
 }

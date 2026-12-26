@@ -271,7 +271,7 @@ impl Controller {
             (AccessState::Checking, _) => (TitleStep::Checking, "Memeriksa akunmu…"),
             (AccessState::No, _) => (
                 TitleStep::Refused,
-                "Hanya ketua grup atau staf yang bisa menambah judul. Minta ketua grupmu untuk menambahkannya.",
+                "Hanya pemimpin grup atau staf yang bisa menambah judul. Minta pemimpin grupmu untuk menambahkannya.",
             ),
             (AccessState::Failed(message), _) => (TitleStep::Failed, message.as_str()),
             (_, At::Search) => (TitleStep::Search, ""),

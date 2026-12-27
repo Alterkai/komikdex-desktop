@@ -129,14 +129,23 @@ fn shared_prefix(folder: &Path) -> String {
 
 /// Named after what decides how the pages come out, so not after the version of
 /// the rules, which every site has its own words for.
-fn shared_work(folder: &Path, fingerprint: &str, rules: &ImageRules, backup: bool) -> String {
+fn shared_work(
+    folder: &Path,
+    fingerprint: &str,
+    rules: &ImageRules,
+    quality: Option<u8>,
+    backup: bool,
+) -> String {
     let rules = ImageRules {
         version: String::new(),
         ..rules.clone()
     };
     let rules = serde_json::to_string(&rules).unwrap_or_default();
     let how = if backup { "backup" } else { "" };
-    let name = hash_hex(&[fingerprint, &rules, how]);
+    let quality = quality.map(|q| q.to_string());
+    let mut parts = vec![fingerprint, &rules, how];
+    parts.extend(quality.as_deref());
+    let name = hash_hex(&parts);
     format!("{}{}", shared_prefix(folder), &name[..40])
 }
 
@@ -449,7 +458,13 @@ impl Uploader<'_> {
             fingerprint: fingerprint.to_string(),
             rules_version: rules.version.clone(),
             work: match request.shared {
-                true => shared_work(&request.folder, fingerprint, rules, backup),
+                true => shared_work(
+                    &request.folder,
+                    fingerprint,
+                    rules,
+                    self.options.quality,
+                    backup,
+                ),
                 false => hash_hex(&[&run.id, fingerprint, &rules.version]),
             },
         };

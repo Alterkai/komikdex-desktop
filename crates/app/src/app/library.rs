@@ -68,6 +68,8 @@ impl Controller {
         let outdated = snapshot.komikdex().outdated.is_some();
         state.set_job_running(busy);
         state.set_all_threads(lib.all_threads);
+        let usual = state.get_upload_quality_usual();
+        state.set_upload_quality(snapshot.upload_quality.map_or(usual, i32::from));
         let job = lib.job.as_ref();
         let left = job.map_or(0, |job| library::work(job).1);
         let remaining = local.job_estimator.remaining(left);

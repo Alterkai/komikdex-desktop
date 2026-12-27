@@ -1429,6 +1429,7 @@ impl Demo {
                 ));
             }
             Command::SetAllThreads(all) => snapshot.library.all_threads = all,
+            Command::SetUploadQuality(quality) => snapshot.upload_quality = quality,
             Command::SetOptimizeSettings(settings) => snapshot.library.settings = settings,
             Command::PreviewOptimize { settings, .. } => {
                 snapshot.library.preview.sample = Some(Arc::new(sample(settings)));

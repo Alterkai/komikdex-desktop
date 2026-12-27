@@ -2,6 +2,8 @@
 mod network;
 #[path = "library/repair.rs"]
 mod repair;
+#[path = "library/requests.rs"]
+mod requests;
 #[path = "library/scheduled.rs"]
 mod scheduled;
 #[path = "library/scope.rs"]

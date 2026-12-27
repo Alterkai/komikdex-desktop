@@ -26,7 +26,7 @@ mod library;
 pub use library::{
     BackupReport, Backups, BadPage, ChapterPages, Copies, LibraryChapter, LibraryData,
     LibraryGroup, LibraryTitle, MissingPage, MissingPages, RemotePage, RepairOutcome, RepairSlot,
-    ReplaceOutcome, Replaced, Replacement, Restored, SavedChapter,
+    ReplaceOutcome, Replaced, Replacement, Restored, SavedChapter, Wanted,
 };
 
 pub const DEFAULT_API: &str = "https://komikdex.net/api";

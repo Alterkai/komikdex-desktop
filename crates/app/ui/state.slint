@@ -47,6 +47,8 @@ export struct DraftItem {
     bad-number: bool,
     warning: string,
     folder: string,
+    // Of its first page; empty until it was read.
+    thumb: image,
     // Header and site rows: the series' group, and whether a chapter still lacks one.
     group: string,
     group-unset: bool,
@@ -308,6 +310,10 @@ export global State {
     in property <string> network-status;
     in property <string> network-missing;
     in property <bool> network-can-save;
+    // What happens when an admin asks for images; -1 until answered.
+    in property <int> network-sends;
+    // What they ask for now; empty when nothing waits for an answer.
+    in property <string> network-request;
     in property <JobView> backup-job;
 
     in property <[MangaRow]> slim-rows;
@@ -457,6 +463,8 @@ export global Actions {
     callback repair-missing();
     callback join-network();
     callback leave-network();
+    callback set-sends(int);
+    callback answer-request();
     callback save-uncopied();
     callback set-backup-scope(at: int);
     callback preview-draft(key: string);

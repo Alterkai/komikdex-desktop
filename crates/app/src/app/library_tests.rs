@@ -3,7 +3,7 @@
 use komikdex_core::engine::{
     BackupScope, Estimate, JobSteps, Library, LibraryJob, LibraryJobKind, LibraryJobState,
     LibraryManga, MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, Outdated, Queued,
-    RepairState, Sample, SampleSide,
+    RepairState, Request, Sample, SampleSide, Sends,
 };
 
 use super::*;
@@ -585,6 +585,62 @@ fn no_to_the_backup_network_is_an_answer_too() {
 #[test]
 fn closing_the_question_about_the_network_answers_nothing() {
     answering(None);
+}
+
+/// A member of the network who was asked nothing else yet.
+fn member(sends: Option<Sends>, requests: &[&str]) -> Library {
+    let mut lib = unanswered();
+    let network = lib.network.as_mut().unwrap();
+    (network.joined, network.asked, network.sends) = (Some(true), true, sends);
+    network.requests = requests
+        .iter()
+        .map(|id| Request {
+            chapter: (*id).into(),
+            name: format!("Judul chapter {id}"),
+            images: 4,
+        })
+        .collect();
+    lib
+}
+
+#[test]
+fn a_member_is_asked_once_whether_to_send_what_admins_want() {
+    let harness = Harness::new(with(member(None, &[])));
+    assert_eq!(state(&harness).get_confirm_title(), "", "not on this page");
+    harness.controller.shortcut(1);
+    let title = state(&harness).get_confirm_title();
+    assert_eq!(title, "Kirim gambar kalau admin meminta?");
+    harness.take();
+    // Closing it is the careful answer.
+    actions(&harness).invoke_confirm_closed(false);
+    assert_eq!(harness.take(), [Command::SetSends(Sends::Ask)]);
+    actions(&harness).invoke_set_sends(0);
+    assert_eq!(harness.take(), [Command::SetSends(Sends::Auto)]);
+}
+
+#[test]
+fn a_request_is_put_once_and_can_be_answered_later() {
+    let harness = Harness::new(with(member(Some(Sends::Ask), &["1", "2"])));
+    harness.apply(with(member(Some(Sends::Ask), &["1", "2"])));
+    let state = state(&harness);
+    assert_eq!(state.get_confirm_title(), "Admin meminta gambar");
+    let words = "Admin meminta 8 gambar dari 2 chapter.";
+    assert!(state.get_confirm_body().starts_with(words));
+    actions(&harness).invoke_confirm_closed(false);
+    harness.take();
+    state.set_confirm_title("".into());
+    harness.apply(with(member(Some(Sends::Ask), &["1", "2"])));
+    assert_eq!(state.get_confirm_title(), "", "not again in this run");
+    assert_eq!(state.get_network_request(), words);
+
+    actions(&harness).invoke_answer_request();
+    actions(&harness).invoke_confirmed();
+    let ids = vec!["1".to_string(), "2".to_string()];
+    assert_eq!(harness.take(), [Command::AnswerRequests(ids, true)]);
+    harness.apply(with(member(Some(Sends::Ask), &["3"])));
+    actions(&harness).invoke_confirm_closed(true);
+    let sent = harness.take();
+    assert_eq!(sent, [Command::AnswerRequests(vec!["3".into()], false)]);
 }
 
 #[test]

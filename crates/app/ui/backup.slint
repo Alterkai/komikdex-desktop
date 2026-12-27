@@ -8,6 +8,7 @@ component NetworkPanel inherits Surface {
     // Only the first line, in a low window.
     in property <bool> compact;
     vertical-stretch: 0;
+    VerticalLayout {
     HorizontalLayout {
         padding: root.compact ? 4px : 10px;
         padding-left: 12px;
@@ -17,7 +18,8 @@ component NetworkPanel inherits Surface {
             alignment: center;
             spacing: 3px;
             Label {
-                text: root.compact && State.network-missing != ""
+                text: root.compact && State.network-request != "" ? State.network-request
+                    : root.compact && State.network-missing != ""
                     ? State.network-title + ". " + State.network-missing : State.network-title;
                 font-weight: 600;
                 overflow: elide;
@@ -26,11 +28,26 @@ component NetworkPanel inherits Surface {
                 text: State.network-status;
                 wrap: word-wrap;
             }
+            if State.network-request != "" && !root.compact: Label {
+                text: State.network-request;
+                font-size: 13px;
+                color: Theme.warning;
+                wrap: word-wrap;
+            }
             if State.network-missing != "" && !root.compact: Label {
                 text: State.network-missing;
                 font-size: 13px;
                 color: Theme.warning;
                 wrap: word-wrap;
+            }
+        }
+        if State.network-request != "": VerticalLayout {
+            alignment: center;
+            Button {
+                height: 32px;
+                kind: ButtonKind.primary;
+                text: "Jawab permintaan";
+                clicked => { Actions.answer-request(); }
             }
         }
         if State.network-can-save: VerticalLayout {
@@ -54,6 +71,24 @@ component NetworkPanel inherits Surface {
                 }
             }
         }
+    }
+    if State.network-joined && !root.compact: HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        alignment: start;
+        Label {
+            text: "Kalau admin meminta gambar";
+            color: Theme.text-secondary;
+        }
+        Choice {
+            label: "Kalau admin meminta gambar";
+            options: ["Kirim otomatis", "Tanya dulu", "Jangan kirim"];
+            selected: State.network-sends;
+            chosen(i) => { Actions.set-sends(i); }
+        }
+    }
     }
 }
 

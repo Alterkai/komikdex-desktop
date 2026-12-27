@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::actor::{Actor, Msg};
-use crate::engine::{SiteId, ViewSource, ViewWant, Viewing, is_offline};
+use crate::engine::{ChapterId, SiteId, Thumb, ViewSource, ViewWant, Viewing, is_offline};
 use crate::error::Error;
 use crate::library::viewer::{self, Source, Update};
 
@@ -27,6 +27,29 @@ struct Active {
 }
 
 impl Actor {
+    /// Reads the first page of the next draft that has no small picture yet.
+    pub fn next_thumb(&mut self) {
+        if self.reading_thumb || self.stopping {
+            return;
+        }
+        let Some(draft) = self.drafts.iter().find(|d| d.thumb.is_none()) else {
+            return;
+        };
+        self.reading_thumb = true;
+        let (id, folder, tx) = (draft.id, draft.folder.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let read = tokio::task::spawn_blocking(move || viewer::thumbnail(&folder)).await;
+            let _ = tx.send(Msg::Thumb(id, read.ok().flatten()));
+        });
+    }
+
+    pub fn thumb_read(&mut self, id: ChapterId, thumb: Option<Thumb>) {
+        self.reading_thumb = false;
+        if let Some(draft) = self.drafts.iter_mut().find(|d| d.id == id) {
+            draft.thumb = Some(thumb);
+        }
+    }
+
     /// Downloads that closing the app cut short.
     pub fn clean_views(&self) {
         let entries = std::fs::read_dir(&self.data_dir).into_iter().flatten();

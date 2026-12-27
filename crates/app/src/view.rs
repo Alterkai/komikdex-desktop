@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use komikdex_core::engine::{
     Account, ChapterId, Draft, DraftTarget, KOMIKDEX, Lookup, MangaMatch, MangaRef, Outdated,
-    Problem, Queued, QueuedState, Search, Site, SiteId, Snapshot, TitleInfo, Update, UpdateState,
+    Problem, Queued, QueuedState, Search, Site, SiteId, Snapshot, Thumb, TitleInfo, Update,
+    UpdateState,
 };
 
 use komikdex_core::schedule::{Plan, Publish};
@@ -27,6 +28,8 @@ pub struct Memory {
     /// A draft field has the keyboard, so rows must not move under it.
     pub editing: bool,
     pub clock: Clock,
+    /// The small pictures of drafts, kept as the window has them.
+    pub thumbs: HashMap<ChapterId, (Thumb, slint::Image)>,
 }
 
 #[derive(Default)]
@@ -228,6 +231,8 @@ fn ordered<'a>(drafts: &'a [Draft], memory: &mut Memory) -> Vec<&'a Draft> {
 
 pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
     let mut result = DraftList::default();
+    let ids: HashSet<ChapterId> = snapshot.drafts.iter().map(|d| d.id).collect();
+    memory.thumbs.retain(|id, _| ids.contains(id));
     let list = ordered(&snapshot.drafts, memory);
     let komikdex = snapshot.komikdex();
     let groupless = komikdex.signed_in() && komikdex.groups_known && komikdex.groups.is_empty();
@@ -364,6 +369,7 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                 }
                 .into(),
                 scheduled: matches!(draft.plan, Plan::Schedule(_)),
+                thumb: thumb_of(draft, &mut memory.thumbs),
                 own_time: draft.own_time,
                 bad_time: draft
                     .problems
@@ -390,6 +396,20 @@ fn manga_of(members: &[&Draft], site: SiteId) -> (MangaState, String) {
 }
 
 /// Whether a series goes to a site, and what it is called there.
+fn thumb_of(draft: &Draft, thumbs: &mut HashMap<ChapterId, (Thumb, slint::Image)>) -> slint::Image {
+    let Some(thumb) = &draft.thumb else {
+        return slint::Image::default();
+    };
+    match thumbs.get(&draft.id) {
+        Some((known, image)) if known == thumb => image.clone(),
+        _ => {
+            let image = crate::viewer::image(&thumb.pixels, thumb.width, thumb.height);
+            thumbs.insert(draft.id, (thumb.clone(), image.clone()));
+            image
+        }
+    }
+}
+
 fn site_row(site: &Site, header_key: &str, members: &[&Draft]) -> DraftItem {
     let chosen = members[0].target(site.id).is_some();
     let (manga_state, title) = match chosen {

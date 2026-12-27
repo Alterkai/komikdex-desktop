@@ -1,7 +1,7 @@
 //! Connects the window to the engine: commands go out, snapshots come in.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use komikdex_core::engine::{
     Account, ChapterId, Command, Engine, KOMIKDEX, LibraryJobState, MangaMatch, MangaRef, OnChange,
-    QueuedState, SiteId, Snapshot, UpdateState,
+    QueuedState, Sends, SiteId, Snapshot, UpdateState,
 };
 use komikdex_core::schedule;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -76,6 +76,11 @@ enum Confirm {
     Update,
     /// The backup network; "no" is an answer, closing the question is none.
     Network,
+    /// Whether to send images whenever an admin asks; anything but yes is to
+    /// ask each time.
+    Sends,
+    /// Chapter ids an admin wants images of; closing the question is no answer.
+    Requests(Vec<String>),
 }
 
 enum Menu {
@@ -133,6 +138,8 @@ struct Local {
     looking: viewer_actions::Looking,
     /// The question about the backup network was put in this run.
     asked_network: bool,
+    /// Chapters whose request was put in this run.
+    asked_requests: HashSet<String>,
     auto: auto_actions::Settings,
     /// Manga ids being analysed, and which page of them is shown.
     preview_from: Vec<String>,
@@ -313,6 +320,7 @@ impl Controller {
             local.choices = Choices::default();
             local.asked_library = false;
             local.asked_network = false;
+            local.asked_requests.clear();
             self.window.global::<State>().set_page(0);
         }
         if no_images {
@@ -326,6 +334,7 @@ impl Controller {
         self.refresh();
         self.refresh_viewer();
         self.maybe_ask_network();
+        self.maybe_ask_requests();
         if let Some(news) = news.flatten() {
             self.tell(news);
         }
@@ -659,6 +668,8 @@ impl Controller {
             Some(Confirm::Update) => self.install(),
             Some(Confirm::RestoreImages(id)) => self.send(Command::RestoreImages(id)),
             Some(Confirm::Network) => self.send(Command::AnswerNetwork(true)),
+            Some(Confirm::Sends) => self.send(Command::SetSends(Sends::Auto)),
+            Some(Confirm::Requests(ids)) => self.send(Command::AnswerRequests(ids, true)),
             None => {}
         }
     }
@@ -914,6 +925,10 @@ impl Controller {
         on!(on_join_network, |this| this.ask_network());
         on!(on_leave_network, |this| this
             .send(Command::AnswerNetwork(false)));
+        on!(on_set_sends, |this, at| this.send(Command::SetSends(
+            library::SENDS[at.clamp(0, 2) as usize]
+        )));
+        on!(on_answer_request, |this| this.ask_request());
         on!(on_save_uncopied, |this| this.save_uncopied());
         on!(on_check_missing, |this| this.check_missing());
         on!(on_repair_missing, |this| this.send(Command::RepairMissing));

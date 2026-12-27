@@ -143,12 +143,14 @@ pub(crate) async fn check(job: &Job, folder: Option<PathBuf>, chapters: Vec<Targ
     Ok(())
 }
 
-/// Puts back what the backup has of the chapters a check found.
+/// Puts back what the backup has of these chapters. Where an admin `requested`
+/// them, the website learns which ones this computer cannot complete.
 pub(crate) async fn repair(
     job: &Job,
     folder: PathBuf,
     gaps: Vec<Gap>,
     mut uploading: watch::Receiver<bool>,
+    requested: bool,
 ) -> Result<()> {
     job.report(Report::Totals {
         chapters: gaps.len(),
@@ -161,7 +163,15 @@ pub(crate) async fn repair(
         job.report(Report::Current(gap.target.name.clone()));
         match chapter(job, &index, &gap.target.id).await {
             Ok(None) => {}
-            Ok(Some(message)) => failure(job, &gap.target, message),
+            Ok(Some(message)) => {
+                failure(job, &gap.target, message);
+                // A drive that was taken out says nothing about the backup.
+                if requested && folder.is_dir() {
+                    let id = std::slice::from_ref(&gap.target.id);
+                    // Not learned now: the chapter is asked for again later.
+                    let _ = job.guard(job.api.refuse_images(id, "UNUSABLE")).await?;
+                }
+            }
             Err(error) => failure(job, &gap.target, of_chapter(error)?),
         }
         job.connected();

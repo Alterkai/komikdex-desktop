@@ -92,6 +92,10 @@ pub enum Command {
     RepairMissing,
     /// Whether to tell KomikDex what this computer holds; no takes it back.
     AnswerNetwork(bool),
+    /// What to do when an admin asks for lost images that are saved here.
+    SetSends(Sends),
+    /// Whether to send the lost images of these chapters that were asked for.
+    AnswerRequests(Vec<String>, bool),
     /// Manga ids, as below of KomikDex. Replaces heavy pages on the website with smaller ones.
     StartOptimize(Vec<String>),
     /// How later optimising converts pages; ignored while one runs.
@@ -423,6 +427,8 @@ pub struct Draft {
     pub publish: Option<Publish>,
     /// The time was chosen for this chapter alone.
     pub own_time: bool,
+    /// Of its first page, once that was read.
+    pub thumb: Option<Thumb>,
     /// Must be fixed before the chapter can start, on any of its sites.
     pub problems: Vec<Problem>,
     /// Worth a look, such as skipped files.
@@ -765,6 +771,28 @@ pub struct OptimizedChapter {
     pub restoring: bool,
 }
 
+/// A small picture for a list, 3 wide to 4 high.
+#[derive(Clone)]
+pub struct Thumb {
+    pub width: u32,
+    pub height: u32,
+    /// RGB, row by row.
+    pub pixels: Arc<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Thumb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Thumb({}x{})", self.width, self.height)
+    }
+}
+
+impl PartialEq for Thumb {
+    /// The same pixels are the same allocation.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels)
+    }
+}
+
 /// What [`Command::OpenViewer`] shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewSource {
@@ -782,7 +810,7 @@ pub enum ViewSource {
 /// Rows of a tile; see [`ViewTile`].
 pub const TILE: u32 = 1024;
 
-pub use crate::library::network::Network;
+pub use crate::library::network::{Network, Request, Sends};
 pub use crate::library::viewer::{shown_height, shown_width};
 
 /// What the window shows of a chapter.

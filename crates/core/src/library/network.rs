@@ -19,6 +19,34 @@ const AT_ONCE: usize = 1000;
 /// The setting of the scope of the newest backup of KomikDex.
 const SCOPE: &str = "backup_scope";
 
+/// What happens when an admin asks for lost images that are saved here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Sends {
+    Auto,
+    Ask,
+    Never,
+}
+
+impl Sends {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "AUTO",
+            Self::Ask => "ASK",
+            Self::Never => "NEVER",
+        }
+    }
+}
+
+/// Lost images of a chapter that an admin asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub chapter: String,
+    /// Such as "Judul Manga chapter 12".
+    pub name: String,
+    pub images: usize,
+}
+
 /// What the person answered, per account. Only the engine writes it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +54,8 @@ pub(crate) struct Consent {
     pub join: Option<bool>,
     /// The question was shown.
     pub asked: bool,
+    /// `None` until the person has answered; then nothing is looked for.
+    pub sends: Option<Sends>,
 }
 
 /// What the website was told, per account. Only [`sync`] writes it.
@@ -86,6 +116,10 @@ pub struct Network {
     pub reported_at: Option<i64>,
     /// Ids of the mangas with a chapter that nobody holds.
     pub without_copy: Vec<String>,
+    /// `None` until the person has answered.
+    pub sends: Option<Sends>,
+    /// Those that wait for a yes or no.
+    pub requests: Vec<Request>,
 }
 
 /// What one look at the website ended with.
@@ -152,6 +186,8 @@ pub(crate) async fn sync(
                 .and_then(unix_seconds)
                 .and_then(|at| i64::try_from(at).ok()),
             without_copy: without.map(|manga| manga.manga_id.clone()).collect(),
+            sends: consent.sends,
+            requests: Vec::new(),
         },
     }))
 }

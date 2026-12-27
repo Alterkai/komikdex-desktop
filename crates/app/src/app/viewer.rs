@@ -3,11 +3,10 @@
 use std::collections::HashMap;
 
 use komikdex_core::engine::{LibraryEntry, ViewSource, ViewTile, ViewWant, Viewing};
-use slint::{Rgb8Pixel, SharedPixelBuffer};
 
 use super::*;
-use crate::viewer::{self, Area, Position};
-use crate::{ChapterRow, ViewItem, ViewPicture, Viewer};
+use crate::viewer::{self, Area, Position, grid};
+use crate::{ChapterRow, GridItem, ViewItem, ViewPicture, Viewer};
 
 #[derive(Default)]
 pub(super) struct Looking {
@@ -17,6 +16,17 @@ pub(super) struct Looking {
     round: u64,
     /// The last round seen before this one was asked for.
     before: u64,
+    /// All pages small, instead of one below the other.
+    grid: bool,
+    /// How far the grid is scrolled.
+    down: f32,
+    /// The page of the grid that the keyboard is at.
+    picked: usize,
+    /// Small pictures by page, kept while looking at one of them.
+    small: HashMap<usize, slint::Image>,
+    /// The pages on screen when the last ones were asked for.
+    asked: Option<(std::ops::Range<usize>, u32)>,
+    cells: Rc<VecModel<GridItem>>,
     at: Position,
     area: Area,
     want: Option<ViewWant>,
@@ -36,11 +46,7 @@ impl Looking {
 }
 
 fn image(tile: &ViewTile) -> slint::Image {
-    slint::Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-        &tile.pixels,
-        tile.width,
-        tile.height,
-    ))
+    viewer::image(&tile.pixels, tile.width, tile.height)
 }
 
 fn number(number: f64) -> String {
@@ -60,12 +66,25 @@ impl Controller {
                 });
             }};
         }
-        on!(on_scrolled, |this, by| this.look(|blocks, at, area| {
-            viewer::scroll(blocks, at, by, area)
-        }));
-        on!(on_screens, |this, by| this.look(|blocks, at, area| {
-            viewer::scroll(blocks, at, by * area.height, area)
-        }));
+        on!(on_scrolled, |this, by| {
+            if !this.slide(|down, _| down + by) {
+                this.look(|blocks, at, area| viewer::scroll(blocks, at, by, area));
+            }
+        });
+        on!(on_screens, |this, by| {
+            if !this.slide(|down, area| down + by * area.height) {
+                this.look(|blocks, at, area| viewer::scroll(blocks, at, by * area.height, area));
+            }
+        });
+        on!(on_pick, |this, columns, rows| this.step_grid(columns, rows));
+        on!(on_open_picked, |this| {
+            let picked = this.local.borrow().looking.picked;
+            this.show_page(picked)
+        });
+        on!(on_open_page, |this, page| {
+            this.show_page(usize::try_from(page).unwrap_or(0))
+        });
+        on!(on_show_grid, |this| this.show_grid());
         on!(on_step, |this, pages| this.look(|blocks, at, area| {
             let now = viewer::current(blocks, at, area);
             // Back first goes to the top of this page.
@@ -73,13 +92,20 @@ impl Controller {
             let to = now.saturating_add_signed(pages as isize + isize::from(back));
             viewer::jump(blocks, to)
         }));
-        on!(on_ends, |this, last| this.look(|blocks, _, _| {
-            viewer::jump(blocks, if last { blocks.len() } else { 0 })
-        }));
-        on!(on_seek, |this, to| this.look(|blocks, _, area| {
-            let end = (viewer::total(blocks) - area.height).max(0.0);
-            viewer::position(blocks, to * end)
-        }));
+        on!(on_ends, |this, last| {
+            if !this.slide(|_, _| if last { f32::MAX } else { 0.0 }) {
+                this.look(|blocks, _, _| viewer::jump(blocks, if last { blocks.len() } else { 0 }));
+            }
+        });
+        on!(on_seek, |this, to| {
+            let pages = this.page_count();
+            if !this.slide(|_, area| to * (grid::total(pages, area) - area.height)) {
+                this.look(|blocks, _, area| {
+                    let end = (viewer::total(blocks) - area.height).max(0.0);
+                    viewer::position(blocks, to * end)
+                });
+            }
+        });
         on!(on_close, |this| this.close_viewer());
         on!(on_preview_chapter, |this, key| this.preview_chapter(&key));
         let weak = Rc::downgrade(self);
@@ -87,14 +113,10 @@ impl Controller {
             let Some(this) = weak.upgrade() else {
                 return false;
             };
-            let pages = {
-                let local = this.local.borrow();
-                local.snapshot.viewing.as_ref().map_or(0, |v| v.pages.len())
-            };
-            let Some(page) = viewer::typed_page(&text, pages) else {
+            let Some(page) = viewer::typed_page(&text, this.page_count()) else {
                 return false;
             };
-            this.look(|blocks, _, _| viewer::jump(blocks, page));
+            this.show_page(page);
             true
         });
         let weak = Rc::downgrade(self);
@@ -136,8 +158,16 @@ impl Controller {
             local.looking.at = Position::default();
             local.looking.want = None;
             local.looking.images.clear();
+            local.looking.grid = true;
+            local.looking.down = 0.0;
+            local.looking.picked = 0;
+            local.looking.small.clear();
+            local.looking.asked = None;
+            local.looking.cells = Rc::default();
         }
         let global = self.window.global::<Viewer>();
+        global.set_grid(true);
+        global.set_cells(ModelRc::from(self.local.borrow().looking.cells.clone()));
         let title = match &source {
             ViewSource::Folder { title, .. } | ViewSource::Chapter { title, .. } => title,
         };
@@ -157,11 +187,14 @@ impl Controller {
             let local = &mut *self.local.borrow_mut();
             local.looking.open = false;
             local.looking.images.clear();
+            local.looking.small.clear();
+            local.looking.cells = Rc::default();
             local.looking.listing.is_some()
         };
         let global = self.window.global::<Viewer>();
         global.set_items(ModelRc::default());
         global.set_pictures(ModelRc::default());
+        global.set_cells(ModelRc::default());
         self.send(Command::CloseViewer);
         // Back to where it was opened from.
         if listed {
@@ -297,6 +330,73 @@ impl Controller {
         }
     }
 
+    fn page_count(&self) -> usize {
+        let local = self.local.borrow();
+        local.snapshot.viewing.as_ref().map_or(0, |v| v.pages.len())
+    }
+
+    /// Scrolls the grid. Returns whether that is what is shown.
+    fn slide(&self, to: impl FnOnce(f32, Area) -> f32) -> bool {
+        let pages = self.page_count();
+        {
+            let looking = &mut self.local.borrow_mut().looking;
+            if !looking.grid {
+                return false;
+            }
+            looking.down = grid::clamp(to(looking.down, looking.area), pages, looking.area);
+        }
+        self.refresh_viewer();
+        true
+    }
+
+    fn step_grid(&self, columns: i32, rows: i32) {
+        let pages = self.page_count();
+        {
+            let looking = &mut self.local.borrow_mut().looking;
+            let area = looking.area;
+            looking.picked = grid::step(looking.picked, columns, rows, pages, area);
+            looking.down = grid::reveal(looking.picked, looking.down, pages, area);
+        }
+        self.refresh_viewer();
+    }
+
+    /// Shows this page large, with the others above and below it.
+    fn show_page(&self, page: usize) {
+        if page >= self.page_count() {
+            return;
+        }
+        {
+            let looking = &mut self.local.borrow_mut().looking;
+            looking.grid = false;
+            looking.want = None;
+        }
+        self.window.global::<Viewer>().set_grid(false);
+        self.look(|blocks, _, _| viewer::jump(blocks, page));
+    }
+
+    /// Back to all pages, at the one that was read.
+    fn show_grid(&self) {
+        {
+            let local = &mut *self.local.borrow_mut();
+            let Some(viewing) = &local.snapshot.viewing else {
+                return;
+            };
+            let looking = &mut local.looking;
+            let area = looking.area;
+            let blocks = viewer::blocks(&viewing.pages, area);
+            looking.picked = viewer::current(&blocks, looking.at, area);
+            looking.down = grid::reveal(looking.picked, looking.down, blocks.len(), area);
+            looking.grid = true;
+            looking.asked = None;
+            looking.images.clear();
+        }
+        let global = self.window.global::<Viewer>();
+        global.set_grid(true);
+        global.set_items(ModelRc::default());
+        global.set_pictures(ModelRc::default());
+        self.refresh_viewer();
+    }
+
     /// Moves to another place in the chapter.
     fn look(&self, to: impl FnOnce(&[viewer::Block], Position, Area) -> Position) {
         {
@@ -328,12 +428,78 @@ impl Controller {
                 return;
             }
             looking.round = viewing.round;
-            show(&self.window.global::<Viewer>(), looking, viewing)
+            let global = self.window.global::<Viewer>();
+            match looking.grid {
+                true => show_small(&global, looking, viewing),
+                false => show(&global, looking, viewing),
+            }
         };
         if let Some(want) = want {
             self.send(Command::ViewPages(want));
         }
     }
+}
+
+/// The grid; returns what to ask for, when other pages came on screen.
+fn show_small(global: &Viewer<'_>, looking: &mut Looking, viewing: &Viewing) -> Option<ViewWant> {
+    let area = looking.area;
+    let pages = &viewing.pages;
+    global.set_title(viewing.title.as_str().into());
+    global.set_busy(viewing.busy);
+    global.set_error(viewing.error.clone().unwrap_or_default().into());
+    global.set_counter(viewer::page_count(pages.len()).into());
+    if pages.is_empty() || area.width <= 0.0 {
+        return None;
+    }
+    let pixels = grid::pixels(area);
+    for tile in viewing.tiles.iter().filter(|t| t.tile == 0) {
+        let page = &pages[tile.page];
+        // One of the large pages is still there after coming back.
+        let fits = page
+            .size
+            .is_some_and(|size| tile.width == komikdex_core::engine::shown_width(size.0, pixels));
+        if fits && !looking.small.contains_key(&tile.page) {
+            // Of a long strip only the top shows.
+            let (width, height) = grid::fitted(page);
+            let rows = (tile.width as f32 * height / width).ceil() as u32;
+            let rows = rows.clamp(1, tile.height);
+            let part = &tile.pixels[..(tile.width * rows * 3) as usize];
+            let image = viewer::image(part, tile.width, rows);
+            looking.small.insert(tile.page, image);
+        }
+    }
+    looking.down = grid::clamp(looking.down, pages.len(), area);
+    let shown = grid::visible(looking.down, pages.len(), area);
+    let cells = shown.clone().map(|index| {
+        let page = &pages[index];
+        let (x, y) = grid::place(index, area);
+        let (width, height) = grid::fitted(page);
+        let picture = looking.small.get(&index);
+        GridItem {
+            key: format!("{index}").into(),
+            page: index as i32,
+            name: page.name.as_str().into(),
+            x,
+            y: y - looking.down,
+            picture_width: width,
+            picture_height: height,
+            problem: page.problem.clone().unwrap_or_default().into(),
+            ready: picture.is_some(),
+            picture: picture.cloned().unwrap_or_default(),
+            picked: index == looking.picked,
+        }
+    });
+    sync::sync(&*looking.cells, cells.collect(), |cell| &cell.key);
+    let total = grid::total(pages.len(), area);
+    global.set_at((looking.down / (total - area.height).max(1.0)).min(1.0));
+    global.set_part((area.height / total).min(1.0));
+
+    let asked = Some((shown, pixels));
+    (looking.asked != asked).then(|| {
+        looking.asked = asked;
+        let small = &looking.small;
+        grid::wants(pages, looking.down, area, |page| small.contains_key(&page))
+    })
 }
 
 /// Returns what to ask for, when that changed.

@@ -20,6 +20,8 @@ mod sites;
 mod titles;
 #[path = "update_tests.rs"]
 mod update;
+#[path = "viewer_tests.rs"]
+mod viewer;
 
 #[derive(Default)]
 struct Recorder {
@@ -73,6 +75,7 @@ fn draft(id: ChapterId) -> Draft {
         plan: Plan::Now,
         publish: Some(Publish::Now),
         own_time: false,
+        thumb: None,
         problems: Vec::new(),
         warnings: Vec::new(),
     }
@@ -360,7 +363,7 @@ fn a_row_can_grow_its_second_line_while_it_is_typed_in() {
 fn the_folder_tooltip_does_not_swallow_clicks() {
     let harness = Harness::new(signed_in(vec![draft(1)]));
     let window = harness.controller.window().window();
-    let position = slint::LogicalPosition::new(130.0, 180.0);
+    let position = slint::LogicalPosition::new(170.0, 180.0);
     let button = slint::platform::PointerEventButton::Left;
     window.dispatch_event(WindowEvent::PointerMoved { position });
     window.dispatch_event(WindowEvent::PointerPressed { position, button });

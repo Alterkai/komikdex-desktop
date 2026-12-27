@@ -326,6 +326,10 @@ export global State {
     in property <bool> slim-ready;
     in property <string> slim-hint;
     in property <bool> all-threads;
+    in-out property <int> upload-quality: 82;
+    in property <int> upload-quality-usual: 82;
+    in property <int> upload-quality-min: 40;
+    in property <int> upload-quality-max: 95;
     in property <JobView> slim-job;
     in property <[RecentRow]> recent;
     in property <int> recent-count;
@@ -443,6 +447,7 @@ export global Actions {
 
     callback download-plugin();
     callback use-all-threads(all: bool);
+    callback set-upload-quality(quality: int);
     callback open-page(page: int);
     callback reload-library();
     callback choose-backup-folder();

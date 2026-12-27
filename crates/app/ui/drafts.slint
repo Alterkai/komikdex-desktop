@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { State, Actions, DraftItem, MangaState } from "state.slint";
-import { Button, ButtonKind, TextField, CheckBox, Surface, Muted, Label } from "components.slint";
+import { Button, ButtonKind, TextField, CheckBox, Slider, Surface, Muted, Label } from "components.slint";
 
 component DraftHeader inherits Rectangle {
     in property <DraftItem> item;
@@ -446,6 +446,40 @@ export component DraftsPane inherits VerticalLayout {
         }
     }
 
+    if State.draft-count > 0: HorizontalLayout {
+        height: 28px;
+        spacing: 12px;
+        Label {
+            text: "Kualitas gambar: " + State.upload-quality;
+            min-width: 136px;
+        }
+        Slider {
+            width: 200px;
+            label: "Kualitas gambar";
+            minimum: State.upload-quality-min;
+            maximum: State.upload-quality-max;
+            value: State.upload-quality;
+            changed-to(v) => {
+                State.upload-quality = v;
+                Actions.set-upload-quality(v);
+            }
+        }
+        if State.upload-quality == State.upload-quality-usual: Muted {
+            text: "Disarankan";
+            horizontal-stretch: 1;
+        }
+        if State.upload-quality != State.upload-quality-usual: Button {
+            height: 28px;
+            kind: ButtonKind.ghost;
+            font-size: 13px;
+            text: "Kembalikan ke " + State.upload-quality-usual;
+            clicked => {
+                State.upload-quality = State.upload-quality-usual;
+                Actions.set-upload-quality(State.upload-quality-usual);
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
     if State.draft-count > 0: HorizontalLayout {
         height: 40px;
         spacing: 12px;

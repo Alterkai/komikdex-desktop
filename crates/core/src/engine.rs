@@ -102,6 +102,8 @@ pub enum Command {
     SetOptimizeSettings(OptimizeSettings),
     /// Whether optimising uses the whole processor; also changes a job that runs.
     SetAllThreads(bool),
+    /// WebP quality of the chapters prepared from now on; `None` for the website's own.
+    SetUploadQuality(Option<u8>),
     /// Tries settings on one heavy page of these manga ids, changing nothing.
     /// Another number shows another page.
     PreviewOptimize {
@@ -147,6 +149,8 @@ pub struct Snapshot {
     pub drafts: Vec<Draft>,
     /// In the order they are uploaded; the sites of one chapter together.
     pub queue: Vec<Queued>,
+    /// `None` while uploads use the website's own WebP quality.
+    pub upload_quality: Option<u8>,
     /// What was removed a moment ago.
     pub removed: Option<Removed>,
     pub paused: bool,
@@ -173,6 +177,7 @@ impl Default for Snapshot {
             adding: Adding::default(),
             drafts: Vec::new(),
             queue: Vec::new(),
+            upload_quality: None,
             removed: None,
             paused: false,
             search: Search::default(),

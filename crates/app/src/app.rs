@@ -773,6 +773,11 @@ impl Controller {
         on!(on_download_plugin, |this| this.browse(PLUGIN.into()));
         on!(on_use_all_threads, |this, all| this
             .send(Command::SetAllThreads(all)));
+        on!(on_set_upload_quality, |this, quality| {
+            let usual = this.window.global::<State>().get_upload_quality_usual();
+            let quality = (quality != usual).then_some(quality as u8);
+            this.send(Command::SetUploadQuality(quality));
+        });
         on!(on_remove_site, |this, site| this.remove_site(&site));
         on!(on_toggle_site, |this, key| this.toggle_site(&key));
         on!(on_check_version, |this| this.send(Command::CheckVersion));

@@ -15,6 +15,7 @@ use crate::error::Result;
 const BACKUP_FOLDER: &str = "backup_folder";
 const RULES_VERSION: &str = "rules_version";
 const ALL_THREADS: &str = "optimize_all_threads";
+const UPLOAD_QUALITY: &str = "upload_quality";
 const OPTIMIZE: &str = "optimize";
 
 pub(crate) struct LibraryStore(Mutex<Connection>);
@@ -123,6 +124,18 @@ impl LibraryStore {
 
     pub fn set_optimize_settings(&self, settings: &OptimizeSettings) -> Result<()> {
         self.set_setting(OPTIMIZE, &settings_text(settings))
+    }
+
+    /// `None` while uploads use the website's own quality.
+    pub fn upload_quality(&self) -> Result<Option<u8>> {
+        Ok(self.setting(UPLOAD_QUALITY)?.and_then(|q| q.parse().ok()))
+    }
+
+    pub fn set_upload_quality(&self, quality: Option<u8>) -> Result<()> {
+        match quality {
+            Some(quality) => self.set_setting(UPLOAD_QUALITY, &quality.to_string()),
+            None => self.forget_setting(UPLOAD_QUALITY),
+        }
     }
 
     pub fn all_threads(&self) -> Result<bool> {

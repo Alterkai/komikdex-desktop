@@ -221,6 +221,7 @@ fn a_tiny_memory_budget_still_finishes() {
     let options = ProcessOptions {
         threads: 4,
         memory_budget: 1,
+        quality: None,
     };
     let done = process_pages(
         &pages,
@@ -264,4 +265,60 @@ fn an_unwritable_output_directory_is_an_io_error() {
         &no_events(),
     );
     assert!(matches!(result, Err(Error::Io(_))));
+}
+
+/// Grey noise, which hardly compresses.
+fn noise() -> Vec<u8> {
+    let mut rng = fastrand::Rng::with_seed(1);
+    let image = image::RgbImage::from_fn(600, 800, |_, _| image::Rgb([rng.u8(90..166); 3]));
+    encode(image.into(), image::ImageFormat::Png)
+}
+
+fn size_at(quality: Option<u8>, source: &[u8], limit: u64) -> Result<u64> {
+    let run = Run::new(&[("1.png", source.to_vec())]);
+    let mut rules = ImageRules::default();
+    rules.max_bytes.compressed = limit;
+    let pages = process_pages(
+        &list_pages(run.input.path())?.pages,
+        &rules,
+        run.output.path(),
+        &ProcessOptions {
+            quality,
+            ..ProcessOptions::default()
+        },
+        &CancellationToken::new(),
+        &no_events(),
+    )?;
+    Ok(pages[0].size)
+}
+
+#[test]
+fn quality_goes_down_in_steps() {
+    let steps = |quality| quality_steps(quality).collect::<Vec<_>>();
+    assert_eq!(steps(82.0), [82.0, 75.0, 68.0]);
+    assert_eq!(steps(95.0), [95.0, 88.0, 81.0, 74.0, 68.0]);
+    assert_eq!(steps(40.0), [40.0, 33.0, 26.0]);
+}
+
+#[test]
+fn a_page_over_the_limit_is_compressed_further() {
+    let page = noise();
+    let size = |quality| size_at(Some(quality), &page, u64::MAX).unwrap();
+    assert_eq!(size_at(None, &page, u64::MAX).unwrap(), size(82));
+    assert!(size(50) < size(68) && size(68) < size(75) && size(75) < size(82));
+    // Just too small a limit for 82 and for 75.
+    assert_eq!(size_at(None, &page, size(82) - 1).unwrap(), size(75));
+    assert_eq!(size_at(None, &page, size(75) - 1).unwrap(), size(68));
+    let failed = failures(size_at(None, &page, size(68) - 1).map(|_| Vec::new()));
+    assert!(failed[0].reason.contains("diturunkan ke 68"), "{failed:?}");
+}
+
+#[test]
+fn a_ready_webp_is_only_made_smaller_when_asked() {
+    let run = Run::new(&[("1.png", noise())]);
+    let ready = fs::read(&run.run().unwrap()[0].path).unwrap();
+    let whole = ready.len() as u64;
+    assert_eq!(size_at(None, &ready, u64::MAX).unwrap(), whole);
+    assert_eq!(size_at(Some(90), &ready, u64::MAX).unwrap(), whole);
+    assert!(size_at(Some(50), &ready, u64::MAX).unwrap() < whole);
 }

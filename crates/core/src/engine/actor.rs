@@ -167,10 +167,14 @@ impl Actor {
         });
 
         let library = LibraryState::open(&config.data_dir)?;
+        let options = ProcessOptions {
+            quality: library.store().upload_quality()?,
+            ..config.process
+        };
 
         let mut actor = Self {
             data_dir: config.data_dir,
-            options: config.process,
+            options,
             open_browser: config.open_browser,
             site_tokens: config.site_tokens,
             delays: config.delays,
@@ -388,6 +392,7 @@ impl Actor {
             Command::StartOptimize(mangas) => self.start_optimize(mangas),
             Command::SetOptimizeSettings(settings) => self.set_optimize_settings(settings),
             Command::SetAllThreads(all) => self.set_all_threads(all),
+            Command::SetUploadQuality(quality) => self.set_upload_quality(quality),
             Command::PreviewOptimize {
                 mangas,
                 settings,
@@ -971,6 +976,7 @@ impl Actor {
                 .map(|((d, checked), publish)| d.view(checked, publish))
                 .collect(),
             queue: self.queue_view(),
+            upload_quality: self.options.quality,
             removed: self.removed_view(),
             paused: self.paused || self.waits_for_connection(),
             search: self.search.clone(),

@@ -306,6 +306,22 @@ fn the_queue_and_drafts_survive_a_restart() {
 }
 
 #[test]
+fn the_upload_quality_is_remembered() {
+    let mut bench = Bench::started();
+    bench.wait(signed_in);
+    let set = |bench: &Bench, quality| {
+        bench.send(Command::SetUploadQuality(quality));
+        bench.wait(|s| s.upload_quality == quality);
+    };
+    set(&bench, Some(60));
+    bench.restart();
+    assert_eq!(bench.wait(signed_in).upload_quality, Some(60));
+    set(&bench, None);
+    bench.restart();
+    assert_eq!(bench.wait(signed_in).upload_quality, None);
+}
+
+#[test]
 fn closing_the_app_does_not_start_the_next_chapter() {
     let mut bench = Bench::started();
     bench.slow_uploads(60);

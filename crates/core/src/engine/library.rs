@@ -719,6 +719,13 @@ impl Actor {
         }
     }
 
+    pub fn set_upload_quality(&mut self, quality: Option<u8>) {
+        if let Err(error) = self.library.store.set_upload_quality(quality) {
+            self.notice = Some(error.message());
+        }
+        self.options.quality = quality;
+    }
+
     pub fn set_all_threads(&mut self, all: bool) {
         if let Err(error) = self.library.store.set_all_threads(all) {
             self.notice = Some(error.message());

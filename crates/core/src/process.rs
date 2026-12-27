@@ -32,6 +32,8 @@ pub struct ProcessOptions {
     pub threads: usize,
     /// Cap on decoded bytes held at once.
     pub memory_budget: u64,
+    /// WebP quality; the website's own when `None`.
+    pub quality: Option<u8>,
 }
 
 impl Default for ProcessOptions {
@@ -39,6 +41,7 @@ impl Default for ProcessOptions {
         Self {
             threads: num_cpus::get_physical().saturating_sub(1).clamp(1, 8),
             memory_budget: 512 * 1024 * 1024,
+            quality: None,
         }
     }
 }
@@ -66,8 +69,19 @@ impl From<std::io::Error> for Failure {
     }
 }
 
+/// The qualities to encode a page at until it fits the size limit: the chosen
+/// one, then lower ones, down to 68 or two steps below a choice near that.
+fn quality_steps(quality: f64) -> impl Iterator<Item = f64> {
+    const STEP: f64 = 7.0;
+    let lowest = (quality - 2.0 * STEP).clamp(0.0, 68.0);
+    std::iter::successors(Some(quality), move |&last| {
+        (last > lowest).then(|| (last - STEP).max(lowest))
+    })
+}
+
 struct Job<'a> {
     rules: &'a ImageRules,
+    quality: f64,
     out_dir: &'a Path,
     budget: Budget,
     cancel: &'a CancellationToken,
@@ -85,6 +99,7 @@ pub fn process_pages(
 ) -> Result<Vec<OutputPage>> {
     let job = Job {
         rules,
+        quality: options.quality.map_or(rules.webp_quality, f64::from),
         out_dir,
         budget: Budget::new(options.memory_budget),
         cancel,
@@ -302,12 +317,14 @@ impl Job<'_> {
 
         // Decoded even when passing through, so a damaged file is caught here.
         let mut image = DynamicImage::from_decoder(decoder).map_err(unreadable)?;
-        if passthrough {
+        // Asking for less than usual is asking for smaller files, WebP or not.
+        let smaller = passthrough && self.quality < self.rules.webp_quality;
+        if passthrough && !smaller {
             drop(image);
             let page = self.write(index, 0, source, plan.width, plan.height, &data)?;
             return Ok(vec![page]);
         }
-        drop(data);
+        let original = smaller.then_some(data);
         image.apply_orientation(orientation);
         let (pixels, layout) = into_pixels(image);
         let pixels = if (plan.width, plan.height) == (width, height) {
@@ -328,12 +345,42 @@ impl Job<'_> {
                 )));
             }
             let rows = &pixels[rect.top as usize * stride..][..rect.height as usize * stride];
-            let encoded = webp::Encoder::new(rows, layout.webp(), plan.width, rect.height)
-                .encode_simple(false, self.rules.webp_quality as f32)
-                .map_err(|_| Failure::Page("Gagal mengubah gambar ke webp.".into()))?;
-            outputs.push(self.write(index, slice, source, plan.width, rect.height, &encoded)?);
+            let encoder = webp::Encoder::new(rows, layout.webp(), plan.width, rect.height);
+            let encoded = self.encode_to_fit(&encoder)?;
+            let page = match &original {
+                Some(data) if data.len() <= encoded.len() => data.as_slice(),
+                _ => &encoded,
+            };
+            outputs.push(self.write(index, slice, source, plan.width, rect.height, page)?);
         }
         Ok(outputs)
+    }
+
+    /// At the chosen quality, or the first lower one that fits the size limit.
+    fn encode_to_fit(
+        &self,
+        encoder: &webp::Encoder<'_>,
+    ) -> std::result::Result<webp::WebPMemory, Failure> {
+        let limit = self.rules.max_bytes.compressed;
+        let mut size = 0;
+        let mut tried = self.quality;
+        for quality in quality_steps(self.quality) {
+            if self.cancel.is_cancelled() {
+                return Err(Failure::Fatal(Error::Cancelled));
+            }
+            let encoded = encoder
+                .encode_simple(false, quality as f32)
+                .map_err(|_| Failure::Page("Gagal mengubah gambar ke webp.".into()))?;
+            if encoded.len() as u64 <= limit {
+                return Ok(encoded);
+            }
+            (size, tried) = (encoded.len(), quality);
+        }
+        Err(Failure::Page(format!(
+            "Ukuran {:.1} MB melebihi batas {:.1} MB, padahal kualitasnya sudah diturunkan ke {tried}. Kecilkan lebar gambarnya, lalu coba lagi.",
+            size as f64 / 1e6,
+            limit as f64 / 1e6,
+        )))
     }
 
     fn write(

@@ -46,6 +46,12 @@ pub struct NetworkWorld {
     pub fails_after: Option<usize>,
     /// Reports that failed so.
     pub failed: usize,
+    /// (chapter, images) an admin wants; `None` is a website without requests.
+    pub wanted: Option<Vec<(String, usize)>>,
+    /// What each look for them said this computer allows.
+    pub looks: Vec<String>,
+    /// (chapter, reason) of every refusal.
+    pub refusals: Vec<(String, String)>,
 }
 
 /// Putting back files that are gone: missing are the pages whose entry has no object.
@@ -436,6 +442,60 @@ async fn report(
     ok(200, json!({"saved": count}))
 }
 
+async fn requests(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    let objects: std::collections::HashSet<String> = world.objects.keys().cloned().collect();
+    let chapters = world.library.chapters.clone();
+    let network = match network(&mut world, &headers) {
+        Ok(network) => network,
+        Err(refused) => return refused,
+    };
+    let Some(wanted) = &network.wanted else {
+        return fail(404, "Not found");
+    };
+    // What was put back is asked for no more.
+    let open = wanted.iter().filter(|(id, _)| {
+        let chapter = chapters.iter().find(|c| c.id == *id);
+        chapter.is_none_or(|c| c.pages.iter().any(|page| !objects.contains(page)))
+    });
+    let found: Vec<Value> = open
+        .map(|(id, images)| json!({"id": id, "mangaTitle": "Satu", "number": 1, "images": images}))
+        .collect();
+    network
+        .looks
+        .push(body["sends"].as_str().unwrap().to_string());
+    let found = if body["sends"] == "NEVER" {
+        Vec::new()
+    } else {
+        found
+    };
+    ok(200, json!({"chapters": found}))
+}
+
+async fn refuse(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    let network = match network(&mut world, &headers) {
+        Ok(network) => network,
+        Err(refused) => return refused,
+    };
+    for id in body["chapterIds"].as_array().unwrap() {
+        let (id, reason) = (id.as_str().unwrap(), body["reason"].as_str().unwrap());
+        network.refusals.push((id.into(), reason.into()));
+        if let Some(wanted) = &mut network.wanted {
+            wanted.retain(|(wanted, _)| wanted != id);
+        }
+    }
+    ok(200, json!({"refused": 1}))
+}
+
 async fn forget(State(world): State<Shared>, headers: HeaderMap) -> Response {
     let mut world = world.lock().unwrap();
     let network = match network(&mut world, &headers) {
@@ -579,6 +639,8 @@ pub fn routes() -> Router<Shared> {
         )
         .route("/desktop/library/chapters/{id}/repair", post(repair))
         .route("/desktop/backups", get(backups).post(report).delete(forget))
+        .route("/desktop/backups/requests", post(requests))
+        .route("/desktop/backups/requests/refuse", post(refuse))
         .route("/desktop/library/chapters/{id}", get(chapter))
         .route(
             "/desktop/library/chapters/{id}/replacements/presign",

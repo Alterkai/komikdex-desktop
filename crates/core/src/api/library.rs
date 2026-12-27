@@ -70,6 +70,21 @@ pub struct Copies {
     pub copies: usize,
 }
 
+/// A chapter an admin wants the lost images of from this computer.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wanted {
+    pub id: String,
+    pub manga_title: String,
+    pub number: f64,
+    pub images: usize,
+}
+
+#[derive(Deserialize)]
+struct WantedChapters {
+    chapters: Vec<Wanted>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BackupReport {
     /// Forget what was on record before.
@@ -347,6 +362,26 @@ impl Api {
     pub async fn forget_backups(&self) -> Result<()> {
         let url = self.url(&["desktop", "backups"]);
         let _: Value = self.retrying(Method::DELETE, url, None, true).await?;
+        Ok(())
+    }
+
+    /// What is asked of this computer; also tells what the person allows.
+    pub async fn wanted_images(&self, sends: &str) -> Result<Vec<Wanted>> {
+        let url = self.url(&["desktop", "backups", "requests"]);
+        let body = json!({ "sends": sends });
+        let found: WantedChapters = self.retrying(Method::POST, url, Some(&body), true).await?;
+        Ok(found.chapters)
+    }
+
+    /// Tells that these chapters will not come from this account.
+    pub async fn refuse_images(&self, chapters: &[String], reason: &str) -> Result<()> {
+        let url = self.url(&["desktop", "backups", "requests", "refuse"]);
+        for part in chapters.chunks(100) {
+            let body = json!({ "chapterIds": part, "reason": reason });
+            let _: Value = self
+                .retrying(Method::POST, url.clone(), Some(&body), true)
+                .await?;
+        }
         Ok(())
     }
 

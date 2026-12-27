@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use komikdex_core::engine::{
     BackupScope, Command, KOMIKDEX, LibraryJobKind, MangaKey, OptimizeFormat, OptimizeSettings,
-    Sample, SampleSide, Snapshot,
+    Request, Sample, SampleSide, Snapshot,
 };
 use slint::{
     ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
@@ -133,6 +133,8 @@ impl Controller {
             state.set_network_title(network.title.into());
             state.set_network_status(network.status.into());
             state.set_network_missing(network.missing.into());
+            state.set_network_sends(network.sends);
+            state.set_network_request(network.request.into());
             state.set_network_can_save(!busy && !blocked && !network.save.is_empty());
         }
         let checkable = library::checkable(lib, choices);
@@ -255,6 +257,7 @@ impl Controller {
             self.load_library();
         }
         self.maybe_ask_network();
+        self.maybe_ask_requests();
     }
 
     /// Ctrl+1, 2 and 3.
@@ -338,6 +341,66 @@ impl Controller {
              Bisa diubah kapan saja di halaman Cadangan.",
             "Ikut",
             "Tidak",
+        );
+    }
+
+    /// Asks a member once what to do when an admin asks for images, on the
+    /// backup page; and about new requests wherever the person is.
+    pub(super) fn maybe_ask_requests(&self) {
+        let (sends, requests) = {
+            let local = self.local.borrow();
+            let network = local.snapshot.library.network.as_ref();
+            let Some(network) = network.filter(|n| n.joined == Some(true)) else {
+                return;
+            };
+            if local.confirm.is_some() || local.looking_at_something() {
+                return;
+            }
+            let on_page = self.window.global::<State>().get_page() == BACKUP;
+            let new = |r: &Request| !local.asked_requests.contains(&r.chapter);
+            (
+                network.sends.is_none() && on_page && !job_running(&local.snapshot),
+                network.requests.iter().any(new),
+            )
+        };
+        if sends {
+            self.ask(
+                Confirm::Sends,
+                "Kirim gambar kalau admin meminta?",
+                "Kalau ada gambar chapter yang hilang di situs, admin bisa memintanya dari cadangan \
+                 di PC ini. Hanya gambar yang hilang yang dikirim, selama aplikasi terbuka. \
+                 Bisa diubah kapan saja di halaman Cadangan.",
+                "Kirim otomatis",
+                "Tanya dulu tiap kali",
+            );
+        } else if requests {
+            self.ask_request();
+        }
+    }
+
+    pub(super) fn ask_request(&self) {
+        let requests = {
+            let mut local = self.local.borrow_mut();
+            let network = local.snapshot.library.network.as_ref();
+            let requests = network.map(|n| n.requests.clone()).unwrap_or_default();
+            if requests.is_empty() || local.confirm.is_some() {
+                return;
+            }
+            let ids = requests.iter().map(|r| r.chapter.clone());
+            local.asked_requests.extend(ids);
+            requests
+        };
+        let body = format!(
+            "{} Gambarnya hilang di situs dan ada di cadangan PC ini. Kirim sekarang?",
+            library::request_words(&requests)
+        );
+        let ids = requests.into_iter().map(|r| r.chapter).collect();
+        self.ask(
+            Confirm::Requests(ids),
+            "Admin meminta gambar",
+            &body,
+            "Kirim",
+            "Tolak",
         );
     }
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 use komikdex_core::engine::{
     BackupScope, Estimate, KOMIKDEX, Library, LibraryJob, LibraryJobKind, LibraryJobState,
     LibraryManga, MangaKey, OptimizeFormat, OptimizeSettings, OptimizedChapter, RepairState,
-    SampleSide, Site, SiteId,
+    Request, SampleSide, Sends, Site, SiteId,
 };
 
 use crate::eta;
@@ -178,6 +178,23 @@ pub struct NetworkPanel {
     pub missing: String,
     /// Those of them that are not completely saved here.
     pub save: Vec<MangaKey>,
+    /// Position in [`SENDS`]; -1 until answered.
+    pub sends: i32,
+    /// What admins ask for; empty when nothing waits for an answer.
+    pub request: String,
+}
+
+/// As the backup page lists them.
+pub const SENDS: [Sends; 3] = [Sends::Auto, Sends::Ask, Sends::Never];
+
+/// "Admin meminta 20 gambar dari 2 chapter."
+pub fn request_words(requests: &[Request]) -> String {
+    let images: usize = requests.iter().map(|request| request.images).sum();
+    match requests {
+        [] => String::new(),
+        [one] => format!("Admin meminta {images} gambar dari {}.", one.name),
+        many => format!("Admin meminta {images} gambar dari {} chapter.", many.len()),
+    }
 }
 
 pub fn network(library: &Library, clock: Clock) -> Option<NetworkPanel> {
@@ -210,6 +227,11 @@ pub fn network(library: &Library, clock: Clock) -> Option<NetworkPanel> {
         status,
         missing,
         save: save.map(LibraryManga::key).collect(),
+        sends: SENDS
+            .iter()
+            .position(|sends| network.sends == Some(*sends))
+            .map_or(-1, |at| at as i32),
+        request: request_words(&network.requests),
     })
 }
 

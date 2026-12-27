@@ -92,6 +92,10 @@ pub enum Command {
     RepairMissing,
     /// Whether to tell KomikDex what this computer holds; no takes it back.
     AnswerNetwork(bool),
+    /// What to do when an admin asks for lost images that are saved here.
+    SetSends(Sends),
+    /// Whether to send the lost images of these chapters that were asked for.
+    AnswerRequests(Vec<String>, bool),
     /// Manga ids, as below of KomikDex. Replaces heavy pages on the website with smaller ones.
     StartOptimize(Vec<String>),
     /// How later optimising converts pages; ignored while one runs.
@@ -806,7 +810,7 @@ pub enum ViewSource {
 /// Rows of a tile; see [`ViewTile`].
 pub const TILE: u32 = 1024;
 
-pub use crate::library::network::Network;
+pub use crate::library::network::{Network, Request, Sends};
 pub use crate::library::viewer::{shown_height, shown_width};
 
 /// What the window shows of a chapter.

@@ -1,6 +1,6 @@
 //! A newer version: what is shown, and when the installer may close the app.
 
-use komikdex_core::engine::{Command, Snapshot, UpdateState};
+use komikdex_core::engine::{Command, Sends, Snapshot, UpdateState};
 
 use super::{Confirm, Controller, Local};
 use crate::{State, library, view};
@@ -110,6 +110,13 @@ impl Controller {
         let kind = self.local.borrow_mut().confirm.take();
         if declined && matches!(kind, Some(Confirm::Network)) {
             self.send(Command::AnswerNetwork(false));
+        }
+        match &kind {
+            Some(Confirm::Sends) => self.send(Command::SetSends(Sends::Ask)),
+            Some(Confirm::Requests(ids)) if declined => {
+                self.send(Command::AnswerRequests(ids.clone(), false));
+            }
+            _ => {}
         }
         if declined && matches!(kind, Some(Confirm::Update)) {
             self.local.borrow_mut().update_after = true;

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
+use crate::api::Wanted;
 use crate::api::{self, Chapter};
 use crate::awake::Awake;
 use crate::engine::db::{Db, Saved};
@@ -59,6 +60,8 @@ pub(super) enum Msg {
     /// The first page of a draft was read, or could not be.
     Thumb(ChapterId, Option<Thumb>),
     Network(u64, crate::error::Result<Option<Synced>>),
+    /// Of that look: what admins ask of this computer.
+    Wanted(u64, crate::error::Result<Vec<Wanted>>),
 }
 
 /// The small things that survive a restart.
@@ -317,6 +320,7 @@ impl Actor {
             Msg::Viewer(round, update) => self.viewer_message(round, update),
             Msg::Thumb(id, thumb) => self.thumb_read(id, thumb),
             Msg::Network(round, result) => self.network_synced(round, result),
+            Msg::Wanted(look, result) => self.wanted_found(look, result),
         }
     }
 
@@ -379,6 +383,8 @@ impl Actor {
             Command::CheckMissing(mangas) => self.check_missing(&mangas),
             Command::RepairMissing => self.repair_missing(),
             Command::AnswerNetwork(join) => self.answer_network(Some(join)),
+            Command::SetSends(sends) => self.set_sends(sends),
+            Command::AnswerRequests(chapters, send) => self.answer_requests(&chapters, send),
             Command::StartOptimize(mangas) => self.start_optimize(mangas),
             Command::SetOptimizeSettings(settings) => self.set_optimize_settings(settings),
             Command::SetAllThreads(all) => self.set_all_threads(all),

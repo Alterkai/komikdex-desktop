@@ -10,9 +10,9 @@ use komikdex_core::engine::{
     Command, Draft, DraftTarget, Engine, Estimate, Every, GroupRef, JobSteps, KOMIKDEX, Library,
     LibraryEntry, LibraryFailure, LibraryJob, LibraryJobKind, LibraryJobState, LibraryManga,
     Lookup, MangaKey, MangaMatch, MangaRef, Network, OnChange, OptimizeSettings, OptimizedChapter,
-    Outdated, Problem, Queued, QueuedState, Removed, RepairState, Sample, SampleSide, SaveProblem,
-    Site, SiteBackup, SiteId, Snapshot, TILE, Thumb, TitleInfo, Update, UpdateState, ViewAs,
-    ViewPage, ViewSource, ViewTile, Viewing, shown_height, shown_width,
+    Outdated, Problem, Queued, QueuedState, Removed, RepairState, Request, Sample, SampleSide,
+    SaveProblem, Sends, Site, SiteBackup, SiteId, Snapshot, TILE, Thumb, TitleInfo, Update,
+    UpdateState, ViewAs, ViewPage, ViewSource, ViewTile, Viewing, shown_height, shown_width,
 };
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
@@ -709,15 +709,32 @@ fn library_scene(name: &str) -> Library {
                 }
             });
         }
-        "backup-network" | "backup-network-ask" | "backup-network-off" => {
+        "backup-network"
+        | "backup-network-ask"
+        | "backup-network-off"
+        | "backup-network-sends"
+        | "backup-network-request" => {
             let asking = name == "backup-network-ask";
-            let joined = (!asking).then_some(name == "backup-network");
+            let joined = (!asking).then_some(name != "backup-network-off");
             library.network = Some(Network {
                 joined,
                 asked: !asking,
                 reported: if joined == Some(true) { 117 } else { 0 },
                 reported_at: (joined == Some(true)).then(|| schedule::now() - 3600),
                 without_copy: [TITLES[0], TITLES[2]].map(|t| manga(t).id).to_vec(),
+                sends: match name {
+                    "backup-network-sends" => None,
+                    "backup-network-request" => Some(Sends::Ask),
+                    _ => Some(Sends::Auto),
+                },
+                requests: match name {
+                    "backup-network-request" => vec![Request {
+                        chapter: "diminta".into(),
+                        name: format!("{} chapter 12", TITLES[0]),
+                        images: 20,
+                    }],
+                    _ => Vec::new(),
+                },
             });
         }
         _ => {}
@@ -1221,6 +1238,22 @@ impl Demo {
             Command::NetworkAsked => {
                 if let Some(network) = &mut snapshot.library.network {
                     network.asked = true;
+                }
+            }
+            Command::SetSends(sends) => {
+                if let Some(network) = &mut snapshot.library.network {
+                    network.sends = Some(sends);
+                }
+            }
+            Command::AnswerRequests(_, send) => {
+                if let Some(network) = &mut snapshot.library.network {
+                    network.requests.clear();
+                }
+                if send {
+                    snapshot.library.job = Some(library_job(
+                        LibraryJobKind::Repair,
+                        LibraryJobState::Running,
+                    ));
                 }
             }
             Command::AnswerNetwork(join) => {

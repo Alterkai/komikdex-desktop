@@ -697,8 +697,26 @@ impl Actor {
         self.library.checked = false;
         let uploading = self.uploading.subscribe();
         self.spawn_job(id, async move {
-            repair::repair(&job, folder, gaps, uploading).await
+            repair::repair(&job, folder, gaps, uploading, false).await
         });
+    }
+
+    /// Sends what an admin asked for, and returns the job, if it can start now.
+    pub(super) fn send_requested(&mut self, gaps: Vec<repair::Gap>) -> Option<u64> {
+        let folder = self.library.folder.clone().filter(|dir| dir.is_dir())?;
+        let mut new = self.new_job(LibraryJobKind::Repair, &[KOMIKDEX])?;
+        let (.., job) = new.jobs.pop()?;
+        let uploading = self.uploading.subscribe();
+        self.spawn_job(new.id, async move {
+            repair::repair(&job, folder, gaps, uploading, true).await
+        });
+        Some(new.id)
+    }
+
+    pub(super) fn stop_job(&mut self, id: u64) {
+        if self.library.active.as_ref().is_some_and(|a| a.id == id) {
+            self.stop_library_job();
+        }
     }
 
     pub fn set_all_threads(&mut self, all: bool) {
@@ -1321,7 +1339,10 @@ impl Actor {
             Msg::MangaGone(site, id) => self.manga_gone(site, &id),
             Msg::Previewed(id, made) => self.previewed(id, made),
             Msg::Estimated(id, made) => self.estimated(id, made),
-            Msg::BackupCheck => self.look_for_backup_later(),
+            Msg::BackupCheck => {
+                self.look_for_backup_later();
+                self.look_for_requests_now_and_then();
+            }
         }
     }
 }

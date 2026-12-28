@@ -146,7 +146,8 @@ impl Bench {
 
     #[track_caller]
     fn wait(&self, wanted: impl Fn(&Snapshot) -> bool) -> Snapshot {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // Windows runners are at times five times slower than usual.
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut seen = self.seen.0.lock().unwrap();
         let mut next = seen.len().saturating_sub(1);
         loop {

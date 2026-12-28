@@ -25,6 +25,19 @@ impl Bench {
         self.set(|w| std::mem::take(&mut w.library.network.as_mut().unwrap().posts))
     }
 
+    /// The same, once there is something; for what the window does not show.
+    #[track_caller]
+    fn next_posts(&self) -> Vec<Value> {
+        for _ in 0..1200 {
+            let posts = self.posts();
+            if !posts.is_empty() {
+                return posts;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("nothing was sent");
+    }
+
     fn on_record(&self) -> Vec<String> {
         self.set(|w| {
             let network = w.library.network.as_ref().unwrap();
@@ -136,8 +149,7 @@ fn a_yes_reports_all_of_it_and_then_only_what_changed() {
     // The website lost its record, so all of it is said again.
     bench.set(|w| w.library.network.as_mut().unwrap().reported.clear());
     bench.visit();
-    bench.wait(reported(2));
-    let posts = bench.posts();
+    let posts = bench.next_posts();
     assert_eq!(posts[0]["full"], json!(true));
     assert_eq!(bench.on_record(), ["m1-1", "m1-3"]);
 

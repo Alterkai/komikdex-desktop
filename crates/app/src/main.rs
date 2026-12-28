@@ -13,6 +13,7 @@ mod geometry;
 mod headless;
 mod library;
 mod news;
+mod project;
 #[cfg(feature = "demo")]
 mod shots;
 mod startup;

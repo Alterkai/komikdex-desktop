@@ -17,8 +17,9 @@ use crate::error::{Error, PageFailure, Result};
 use crate::events::{Event, Events};
 use crate::hash_hex;
 use crate::library::manifest::read_chapter;
-use crate::pages::{PageFile, list_pages};
+use crate::pages::{PageFile, PageList, list_pages};
 use crate::process::{ProcessOptions, keep_pages, process_pages};
+use crate::project::Inserts;
 use crate::rules::{ImageRules, WEBP};
 use crate::schedule::{self, Publish};
 use store::{PageRow, Processed, Record, State, Store};
@@ -43,6 +44,8 @@ pub struct UploadRequest {
     /// Other sites get this chapter too, so its processed pages stay until
     /// [`release`]; a site with the same image rules then uses them as they are.
     pub shared: bool,
+    /// Extra pages among those of the folder.
+    pub inserts: Option<Inserts>,
 }
 
 /// What became of a chapter that is on the website now.
@@ -219,6 +222,25 @@ pub fn abandon(data_dir: &Path, api_base: &Url, request: &UploadRequest) -> Resu
     }
 }
 
+/// The pages of a folder with the extra ones among them. A backup has those it was
+/// uploaded with, so it gets none.
+pub(crate) fn sources(folder: &Path, inserts: Option<&Inserts>) -> Result<PageList> {
+    let mut list = list_pages(folder)?;
+    if let Some(inserts) = inserts
+        && read_chapter(folder).is_none()
+    {
+        list.pages = inserts.apply(list.pages)?;
+    }
+    Ok(list)
+}
+
+async fn sources_of(request: &UploadRequest) -> Result<PageList> {
+    let (folder, inserts) = (request.folder.clone(), request.inserts.clone());
+    tokio::task::spawn_blocking(move || sources(&folder, inserts.as_ref()))
+        .await
+        .map_err(|e| Error::Io(std::io::Error::other(e)))?
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -228,7 +250,12 @@ fn now() -> u64 {
 fn fingerprint(pages: &[PageFile]) -> String {
     let parts: Vec<String> = pages
         .iter()
-        .flat_map(|p| [p.name.clone(), p.size.to_string(), p.modified.to_string()])
+        .flat_map(|p| {
+            let part = p.part.map(|part| format!("{part:?}"));
+            [p.name.clone(), p.size.to_string(), p.modified.to_string()]
+                .into_iter()
+                .chain(part)
+        })
         .collect();
     hash_hex(&parts.iter().map(String::as_str).collect::<Vec<_>>())
 }
@@ -277,10 +304,12 @@ impl Uploader<'_> {
             // Ours, if a finalize had already been sent for these same pages.
             let sent = record.as_ref().filter(|r| r.was_sent());
             // A folder that can no longer be read cannot have been changed for a retry.
-            let ours = sent.is_some_and(|r| {
-                list_pages(&request.folder)
-                    .map_or(true, |list| fingerprint(&list.pages) == r.fingerprint)
-            });
+            let ours = match sent {
+                Some(r) => sources_of(request)
+                    .await
+                    .map_or(true, |list| fingerprint(&list.pages) == r.fingerprint),
+                None => false,
+            };
             let sent = sent.map(|r| r.publish);
             if let Some(record) = &record {
                 self.discard(&run, record)?;
@@ -291,7 +320,7 @@ impl Uploader<'_> {
             };
         }
 
-        let listed = list_pages(&request.folder)?;
+        let listed = sources_of(request).await?;
         for warning in listed.warnings {
             (self.events)(Event::Warning(warning));
         }

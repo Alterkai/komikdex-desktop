@@ -11,6 +11,7 @@ mod events;
 mod library;
 pub mod pages;
 pub mod process;
+pub mod project;
 pub mod rules;
 pub mod schedule;
 mod secret;
@@ -24,6 +25,11 @@ pub use error::{Error, PageFailure, Result, SiteProblem};
 pub use events::{Event, Events, no_events};
 pub use secret::Secret;
 pub use tokio_util::sync::CancellationToken;
+
+pub(crate) fn hash_data(data: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(data))
+}
 
 /// Stable hex digest of several strings, for file names.
 pub(crate) fn hash_hex(parts: &[&str]) -> String {

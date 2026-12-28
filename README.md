@@ -20,6 +20,11 @@ The window can also keep a local backup of the chapters on the website, and repl
 heavy page images there with smaller ones. A backup is plain folders of images, described
 by `manga.json` and `chapter.json`. The routes this needs are in `docs/library-api.md`.
 
+The project page reads a folder with the titles someone works on: which chapters have raws,
+a translation, cleaned pages and a finished result. It never moves or changes files there.
+Pictures added as promotion or credit pages are put among the pages of a chapter while it
+is uploaded; where a promotion goes is random but always the same for the same chapter.
+
 ## Build
 
 Needs stable Rust and a C compiler (MSVC Build Tools on Windows).
@@ -46,7 +51,8 @@ Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `bot
 `--shot` also has `search`, `drop`, `menu`, `problems`, `about`, `whats-new`, `whats-new-many`, `signout`, `schedule-menu`,
 `schedule-dialog`, `schedule-one`, `sites-menu`, `sites-search`, `sites-remove`, `newer`,
 `add-title`, `add-title-form`, `add-title-manual`, `add-title-existing`, `add-title-denied` and
-`add-title-lost`, `view-as`; and the chapter viewer: `viewer`, `viewer-problem`, `viewer-error`.
+`add-title-lost`, `view-as`; the project page: `project`, `project-empty`, `project-search`,
+`project-menu`, `project-promo`, `project-edit`; and the chapter viewer: `viewer`, `viewer-problem`, `viewer-error`.
 The library pages:
 `backup-empty`, `backup-list`, `backup-running`, `backup-done`,
 `backup-done-closed`, `backup-auto`, `backup-auto-failed`, `backup-settings`, `backup-sites`,

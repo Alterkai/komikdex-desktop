@@ -350,6 +350,7 @@ impl Actor {
             let Some(&publish) = times.get(&id) else {
                 continue;
             };
+            let inserts = self.inserts(&self.drafts[index], Some(publish));
             let draft = self.drafts.remove(index);
             // A site that has it already is left out.
             let wanted: Vec<_> = draft
@@ -390,6 +391,7 @@ impl Actor {
                     site: target.site,
                     first: (nth > 0).then_some(id),
                     shared,
+                    inserts: inserts.clone(),
                 });
             }
         }

@@ -3,7 +3,7 @@ import { State, Actions } from "state.slint";
 import { Button, ButtonKind, Label, Muted } from "components.slint";
 
 // What a step of the tour points at.
-export enum Spot { none, upload, backup, slim, account }
+export enum Spot { none, upload, backup, slim, project, account }
 
 struct Step {
     spot: Spot,
@@ -47,6 +47,12 @@ export global Tour {
             text: "Perkecil gambar lama supaya chapter lebih cepat dibuka. Kamu bisa membandingkan hasilnya dulu, dan gambar lama disimpan 30 hari.",
         },
         {
+            spot: Spot.project,
+            page: 3,
+            title: "Proyek",
+            text: "Pilih folder kerjamu untuk melihat chapter mana yang belum punya raw, terjemahan, atau clean. Terjemahan lama bisa dicari di sini, dan halaman promosi diatur di sini juga.",
+        },
+        {
             spot: Spot.account,
             page: 0,
             title: "Situs dan akun",
@@ -56,25 +62,29 @@ export global Tour {
     out property <Spot> spot: running ? steps[step].spot : Spot.none;
 
     public pure function offered(step: int) -> bool {
-        return step >= 0 && step < 5
+        return step >= 0 && step < 6
             && (steps[step].spot != Spot.backup || State.has-library)
-            && (steps[step].spot != Spot.slim || (State.has-library && State.can-optimize));
+            && (steps[step].spot != Spot.slim || (State.has-library && State.can-optimize))
+            && (steps[step].spot != Spot.project || State.has-project);
     }
     out property <int> total: (offered(0) ? 1 : 0) + (offered(1) ? 1 : 0) + (offered(2) ? 1 : 0)
-        + (offered(3) ? 1 : 0) + (offered(4) ? 1 : 0);
+        + (offered(3) ? 1 : 0) + (offered(4) ? 1 : 0) + (offered(5) ? 1 : 0);
     out property <int> number: 1 + (step > 0 && offered(0) ? 1 : 0) + (step > 1 && offered(1) ? 1 : 0)
-        + (step > 2 && offered(2) ? 1 : 0) + (step > 3 && offered(3) ? 1 : 0);
+        + (step > 2 && offered(2) ? 1 : 0) + (step > 3 && offered(3) ? 1 : 0)
+        + (step > 4 && offered(4) ? 1 : 0);
 
     public function go(to: int) {
         step = to;
         Actions.open-page(steps[to].page);
     }
-    // Never more than two steps in a row are left out.
+    // Never more than three steps in a row are left out.
     public function next() {
-        go(offered(step + 1) ? step + 1 : offered(step + 2) ? step + 2 : step + 3);
+        go(offered(step + 1) ? step + 1 : offered(step + 2) ? step + 2
+            : offered(step + 3) ? step + 3 : step + 4);
     }
     public function back() {
-        go(offered(step - 1) ? step - 1 : offered(step - 2) ? step - 2 : step - 3);
+        go(offered(step - 1) ? step - 1 : offered(step - 2) ? step - 2
+            : offered(step - 3) ? step - 3 : step - 4);
     }
 }
 

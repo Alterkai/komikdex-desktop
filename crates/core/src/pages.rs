@@ -13,6 +13,29 @@ pub struct PageFile {
     pub size: u64,
     /// Modification time in nanoseconds since the epoch.
     pub modified: u128,
+    /// Only these rows of the upright picture, from the first up to the second.
+    pub part: Option<(u32, Option<u32>)>,
+}
+
+impl PageFile {
+    pub(crate) fn rows(&self, from: u32, to: Option<u32>) -> Self {
+        Self {
+            part: Some((from, to)),
+            ..self.clone()
+        }
+    }
+
+    /// The size of what is used of a picture of this size.
+    pub(crate) fn used(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let (from, to) = self.span(height);
+        (width, to - from)
+    }
+
+    pub(crate) fn span(&self, height: u32) -> (u32, u32) {
+        let (from, to) = self.part.unwrap_or((0, None));
+        let to = to.map_or(height, |to| to.min(height));
+        (from.min(to), to)
+    }
 }
 
 #[derive(Debug)]
@@ -60,6 +83,7 @@ pub fn list_pages(dir: &Path) -> Result<PageList> {
             name,
             size: meta.len(),
             modified,
+            part: None,
         });
     }
     if pages.is_empty() {

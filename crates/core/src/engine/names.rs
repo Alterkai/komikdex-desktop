@@ -5,7 +5,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Parsed {
+pub(crate) struct Parsed {
     pub series: String,
     /// E.g. "12.5"; empty when absent or unclear.
     pub number: String,
@@ -57,7 +57,7 @@ const STOP: &[&str] = &[
 ];
 
 /// Case, punctuation, spacing and accents never make two titles different.
-pub(super) fn normalise(title: &str) -> String {
+pub(crate) fn normalise(title: &str) -> String {
     title
         .nfkd()
         .filter(|c| !is_combining_mark(*c))
@@ -390,8 +390,19 @@ fn parent_series(parents: &[&str]) -> Option<String> {
     None
 }
 
+/// Whether a name says "chapter 12" in some way, not just a number.
+pub(crate) fn has_marker(name: &str) -> bool {
+    let text = clean(name);
+    let tokens = tokens(&text);
+    let name = Name {
+        text: &text,
+        tokens,
+    };
+    name.explicit().is_some()
+}
+
 /// `parents` are the names of the folders above, nearest first.
-pub(super) fn parse(folder: &str, parents: &[&str]) -> Parsed {
+pub(crate) fn parse(folder: &str, parents: &[&str]) -> Parsed {
     let text = clean(folder);
     let from_parents = parent_series(parents);
     let mut name = Name {

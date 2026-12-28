@@ -23,8 +23,8 @@ use crate::tour;
 use crate::view::{self, Memory, parse_chapter_key};
 use crate::whats_new;
 use crate::{
-    Actions, AppWindow, DraftItem, MangaRow, PresetRow, QueueItem, RecentRow, Screen, SearchItem,
-    SiteItem, State, Tour, WhatsNew, sync,
+    Actions, AppWindow, DraftItem, MangaRow, PresetRow, ProjectChapter, ProjectHit, ProjectTitle,
+    PromoRow, QueueItem, RecentRow, Screen, SearchItem, SiteItem, State, Tour, WhatsNew, sync,
 };
 
 /// Files of one drop arrive as separate events within this time.
@@ -41,6 +41,8 @@ mod auto_actions;
 mod library_actions;
 #[path = "app/whats_new.rs"]
 mod news_actions;
+#[path = "app/project.rs"]
+mod project_actions;
 #[path = "app/sites.rs"]
 mod site_actions;
 #[path = "app/titles.rs"]
@@ -91,6 +93,10 @@ enum Menu {
     Group(Vec<ChapterId>),
     /// Key of the header row.
     Publish(String),
+    /// Which version of a step of a project counts.
+    Versions(project_actions::Versions),
+    /// The title whose translations are searched.
+    SearchTitle,
 }
 
 /// The manga search that is open.
@@ -111,6 +117,7 @@ impl Local {
             || self.editing.is_some()
             || self.adding.is_some()
             || self.planning.is_some()
+            || self.project.editing.is_some()
             || self.looking.busy()
     }
 }
@@ -139,6 +146,7 @@ struct Local {
     geometry: Option<Geometry>,
     choices: Choices,
     looking: viewer_actions::Looking,
+    project: project_actions::Showing,
     /// The question about the backup network was put in this run.
     asked_network: bool,
     /// Chapters whose request was put in this run.
@@ -187,6 +195,11 @@ pub struct Controller {
     backup_rows: Rc<VecModel<MangaRow>>,
     slim_rows: Rc<VecModel<MangaRow>>,
     auto_rows: Rc<VecModel<MangaRow>>,
+    project_titles: Rc<VecModel<ProjectTitle>>,
+    project_chapters: Rc<VecModel<ProjectChapter>>,
+    project_hits: Rc<VecModel<ProjectHit>>,
+    promo_rows: Rc<VecModel<PromoRow>>,
+    promo_titles: Rc<VecModel<MangaRow>>,
     recent: Rc<VecModel<RecentRow>>,
     presets: Rc<VecModel<PresetRow>>,
     drop_timer: Timer,
@@ -236,6 +249,11 @@ impl Controller {
             backup_rows: Rc::default(),
             slim_rows: Rc::default(),
             auto_rows: Rc::default(),
+            project_titles: Rc::default(),
+            project_chapters: Rc::default(),
+            project_hits: Rc::default(),
+            promo_rows: Rc::default(),
+            promo_titles: Rc::default(),
             recent: Rc::default(),
             presets: Rc::default(),
             drop_timer: Timer::default(),
@@ -259,6 +277,7 @@ impl Controller {
         controller.bind();
         controller.bind_auto();
         controller.bind_viewer();
+        controller.bind_project();
         match (&controller.engine, failure) {
             (Some(engine), _) => controller.apply(engine.snapshot(), Instant::now()),
             (None, failure) => {
@@ -323,6 +342,7 @@ impl Controller {
             local.picking = None;
             local.adding = None;
             local.planning = None;
+            local.project.editing = None;
             local.confirm = None;
             local.choices = Choices::default();
             local.asked_library = false;
@@ -450,6 +470,7 @@ impl Controller {
         state.set_has_finished(snapshot.queue.iter().any(|c| c.state == QueuedState::Done));
         self.refresh_library(local);
         self.refresh_auto(local);
+        self.refresh_project(local);
         self.refresh_new_title(local);
         let snapshot = &local.snapshot;
 
@@ -616,6 +637,10 @@ impl Controller {
                 1 => self.window.invoke_open_tour(),
                 2 => self.open_news(),
                 3 => self.window.invoke_open_about(),
+                4 => {
+                    let hidden = self.local.borrow().snapshot.project.hidden;
+                    self.hide_project(!hidden);
+                }
                 _ => self.sign_out(&KOMIKDEX.to_string(), false),
             },
             (Some(Menu::Group(ids)), Some(index)) => {
@@ -627,19 +652,29 @@ impl Controller {
                     self.send(Command::SetGroup(ids, group));
                 }
             }
+            (Some(Menu::Versions(versions)), Some(index)) => self.version_chosen(versions, index),
+            (Some(Menu::SearchTitle), Some(index)) => self.search_title_chosen(index),
             (Some(Menu::Publish(key)), Some(index)) => self.publish_chosen(&key, index),
             _ => {}
         }
     }
 
     fn open_account_menu(&self, x: f32, y: f32) {
-        let alone = self.local.borrow().snapshot.sites.len() == 1;
+        let (alone, hidden) = {
+            let snapshot = &self.local.borrow().snapshot;
+            (snapshot.sites.len() == 1, snapshot.project.hidden)
+        };
+        let project = match hidden {
+            true => "Tampilkan halaman Proyek",
+            false => "Sembunyikan halaman Proyek",
+        };
         let items = match alone {
             true => vec![
                 "Tambah situs WordPress…".into(),
                 "Tur singkat".into(),
                 "Yang baru".into(),
                 "Tentang".into(),
+                project.into(),
                 // Not first: that is what Enter chooses.
                 "Keluar".into(),
             ],
@@ -648,6 +683,7 @@ impl Controller {
                 "Tur singkat".into(),
                 "Yang baru".into(),
                 "Tentang".into(),
+                project.into(),
             ],
         };
         self.open_menu(Menu::Account, items, -1, x, y);
@@ -1085,6 +1121,7 @@ impl Controller {
         self.local.borrow_mut().away = !focused;
         if focused {
             self.send(Command::CheckAccount);
+            self.freshen_project();
         }
     }
 
@@ -1095,9 +1132,9 @@ impl Controller {
             .start(TimerMode::SingleShot, DROP_SETTLES, move || {
                 let Some(this) = weak.upgrade() else { return };
                 this.window.global::<State>().set_drop_hover(false);
-                let paths = std::mem::take(&mut this.local.borrow_mut().dropped);
+                let mut paths = std::mem::take(&mut this.local.borrow_mut().dropped);
                 let signed_in = site_actions::signed_in(&this.local.borrow().snapshot);
-                if signed_in {
+                if signed_in && !this.dropped_on_project(&mut paths) {
                     this.window.global::<State>().set_tab(0);
                     this.open_page(0);
                     this.send(Command::AddPaths(paths));
@@ -1128,6 +1165,7 @@ fn page_of(key: winit::keyboard::PhysicalKey) -> Option<i32> {
         PhysicalKey::Code(KeyCode::Digit1 | KeyCode::Numpad1) => Some(0),
         PhysicalKey::Code(KeyCode::Digit2 | KeyCode::Numpad2) => Some(1),
         PhysicalKey::Code(KeyCode::Digit3 | KeyCode::Numpad3) => Some(2),
+        PhysicalKey::Code(KeyCode::Digit4 | KeyCode::Numpad4) => Some(3),
         _ => None,
     }
 }

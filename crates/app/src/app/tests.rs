@@ -14,6 +14,8 @@ use crate::headless;
 mod auto;
 #[path = "library_tests.rs"]
 mod library;
+#[path = "project_tests.rs"]
+mod project;
 #[path = "sites_tests.rs"]
 mod sites;
 #[path = "titles_tests.rs"]
@@ -71,6 +73,7 @@ fn draft(id: ChapterId) -> Draft {
         number: id.to_string(),
         title: String::new(),
         pages: 10,
+        extras: 0,
         bytes: 1000,
         plan: Plan::Now,
         publish: Some(Publish::Now),
@@ -756,13 +759,17 @@ fn the_tour_shows_every_page_that_is_there() {
         assert_eq!(state.get_page(), 0);
         seen
     };
-    assert_eq!(walk(), [(0, 0), (1, 0), (2, 1), (3, 2), (4, 0)]);
+    assert_eq!(walk(), [(0, 0), (1, 0), (2, 1), (3, 2), (4, 3), (5, 0)]);
     harness.apply(with_library(false));
-    assert_eq!(walk(), [(0, 0), (1, 0), (2, 1), (4, 0)]);
+    assert_eq!(walk(), [(0, 0), (1, 0), (2, 1), (4, 3), (5, 0)]);
+    let mut hidden = with_library(false);
+    hidden.project.hidden = true;
+    harness.apply(hidden);
+    assert_eq!(walk(), [(0, 0), (1, 0), (2, 1), (5, 0)]);
 
     // Back leaves out the same page, and Esc ends it anywhere.
     window.invoke_open_tour();
-    tour.invoke_go(4);
+    tour.invoke_go(5);
     tour.invoke_back();
     harness.draw();
     assert_eq!(tour.get_step(), 2);

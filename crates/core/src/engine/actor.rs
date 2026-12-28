@@ -18,6 +18,7 @@ use crate::engine::library::{self, LibraryState};
 use crate::engine::model::{Checked, DraftItem, ItemState, Manga, QueueItem, Target};
 use crate::engine::names::{self, normalise};
 use crate::engine::network::NetworkState;
+use crate::engine::project::{ProjectMsg, ProjectState};
 use crate::engine::publish::Publisher;
 use crate::engine::queue::{Running, is_offline};
 use crate::engine::removed::Bin;
@@ -54,6 +55,7 @@ pub(super) enum Msg {
     /// Which removal the time to undo was for.
     ForgetRemoved(u64),
     Library(library::Msg),
+    Project(ProjectMsg),
     Update(updates::Msg),
     /// Of which round of the viewer.
     Viewer(u64, viewer::Update),
@@ -125,6 +127,7 @@ pub(super) struct Actor {
     pub scanning: usize,
     pub library: LibraryState,
     pub viewer: ViewerState,
+    pub project: ProjectState,
     /// One is being read; they are read one at a time.
     pub reading_thumb: bool,
     pub network: NetworkState,
@@ -172,6 +175,7 @@ impl Actor {
             ..config.process
         };
 
+        let project = ProjectState::open(library.store())?;
         let mut actor = Self {
             data_dir: config.data_dir,
             options,
@@ -208,6 +212,7 @@ impl Actor {
             scanning: 0,
             library,
             viewer: ViewerState::default(),
+            project,
             reading_thumb: false,
             network: NetworkState::default(),
             uploading: watch::Sender::new(false),
@@ -275,6 +280,7 @@ impl Actor {
         }
         self.clean_work();
         self.clean_views();
+        self.start_project();
         self.read_backup_folder();
         self.plan_update_checks();
         self.look_for_backup_later();
@@ -320,6 +326,7 @@ impl Actor {
             Msg::Uploaded(run, result) => self.uploaded(run, result),
             Msg::ForgetRemoved(round) => self.forget_removed_after(round),
             Msg::Library(message) => self.library_message(message),
+            Msg::Project(message) => self.project_message(message),
             Msg::Update(message) => self.update_message(message),
             Msg::Viewer(round, update) => self.viewer_message(round, update),
             Msg::Thumb(id, thumb) => self.thumb_read(id, thumb),
@@ -417,6 +424,21 @@ impl Actor {
             Command::DownloadUpdate => self.download_update(),
             Command::CancelUpdate => self.cancel_update(),
             Command::InstallUpdate => self.install_update(),
+            Command::SetProjectFolder(folder) => self.set_project_folder(folder),
+            Command::ReadProject => self.read_project(),
+            Command::HideProject(hidden) => self.hide_project(hidden),
+            Command::PickVersion {
+                title,
+                chapter,
+                kind,
+                path,
+            } => self.pick_version(&title, &chapter, kind, path),
+            Command::PrepareChapters(chapters) => self.prepare_chapters(&chapters),
+            Command::SearchTranslations { query, title } => self.search_translations(query, title),
+            Command::AddPromos(paths) => self.add_promos(paths),
+            Command::SetPromo(promo) => self.set_promo(promo),
+            Command::RemovePromo(id) => self.remove_promo(id),
+            Command::SetPlacement(placement) => self.set_placement(placement),
         }
     }
 
@@ -490,7 +512,12 @@ impl Actor {
                 .collect();
             let folder_name = names.first().cloned().unwrap_or_default();
             let parents: Vec<&str> = names.iter().skip(1).map(String::as_str).collect();
-            let parsed = names::parse(&folder_name, &parents);
+            let mut parsed = names::parse(&folder_name, &parents);
+            if let Some((series, number)) = self.project.known.remove(&chapter.key) {
+                parsed.series = series;
+                parsed.number = number;
+                parsed.title.clear();
+            }
             // One that joins a series goes where the others go.
             let key = normalise(&parsed.series);
             let joined = self
@@ -521,6 +548,7 @@ impl Actor {
                 targets,
                 manga: None,
                 group: None,
+                backup: chapter.backup.is_some(),
                 thumb: None,
             });
             if let Some(backup) = chapter.backup {
@@ -973,7 +1001,10 @@ impl Actor {
                 .iter()
                 .zip(self.check(&times))
                 .zip(times)
-                .map(|((d, checked), publish)| d.view(checked, publish))
+                .map(|((d, checked), publish)| {
+                    let extras = self.inserts(d, publish).map_or(0, |i| i.count());
+                    d.view(checked, publish, extras)
+                })
                 .collect(),
             queue: self.queue_view(),
             upload_quality: self.options.quality,
@@ -987,6 +1018,7 @@ impl Actor {
             library: self.library_view(),
             update: self.updates.update.clone(),
             viewing: self.viewer.viewing.clone(),
+            project: self.project.view(),
         }
     }
 

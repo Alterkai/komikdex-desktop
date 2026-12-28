@@ -1,6 +1,7 @@
 //! The actor's side of looking at the pages of a chapter (see
 //! [`crate::library::viewer`]).
 
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::watch;
@@ -10,6 +11,13 @@ use crate::engine::actor::{Actor, Msg};
 use crate::engine::{ChapterId, SiteId, Thumb, ViewSource, ViewWant, Viewing, is_offline};
 use crate::error::Error;
 use crate::library::viewer::{self, Source, Update};
+
+pub(super) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
 
 #[derive(Default)]
 pub(super) struct ViewerState {
@@ -65,7 +73,10 @@ impl Actor {
         self.viewer.rounds += 1;
         let round = self.viewer.rounds;
         let (site, title, source) = match source {
-            ViewSource::Folder { folder, title } => (None, title, Source::Folder(folder)),
+            ViewSource::Folder { folder, title } => {
+                let inserts = self.inserts_of_folder(&folder);
+                (None, title, Source::Folder(folder, inserts))
+            }
             ViewSource::Chapter { site, id, title } => {
                 let found = self.site(site).filter(|site| site.can_copy());
                 let Some(api) = found.map(|site| site.api.clone()) else {

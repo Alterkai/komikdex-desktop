@@ -38,7 +38,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "drop" | "problems" | "undo" => "drafts",
         "undo-queue" => "sites-queue",
         "slim-large" => "slim-analysis",
-        "about" | "menu" | "signout" => "both",
+        "about" | "menu" | "signout" | "whats-new" => "both",
         "tour" | "tour-backup" | "tour-slim" | "tour-end" => "empty",
         "tour-drafts" => "drafts",
         "sites-menu" => "sites",
@@ -277,10 +277,14 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "problems" => actions.invoke_jump_to_problem(),
         "drop" => state.set_drop_hover(true),
         "about" => window.invoke_open_about(),
+        "whats-new" => {
+            actions.invoke_open_account_menu(820.0, 50.0);
+            actions.invoke_menu_chosen(2);
+        }
         "menu" => actions.invoke_open_account_menu(820.0, 50.0),
         "signout" => {
             actions.invoke_open_account_menu(820.0, 50.0);
-            actions.invoke_menu_chosen(3);
+            actions.invoke_menu_chosen(4);
         }
         "tour" | "tour-drafts" | "tour-backup" | "tour-slim" | "tour-end" => {
             window.invoke_open_tour();

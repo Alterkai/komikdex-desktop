@@ -320,6 +320,7 @@ impl Controller {
                     .any(|c| c.site == KOMIKDEX && c.backed_up)
                 && !job_running(&local.snapshot)
                 && local.confirm.is_none()
+                && !self.telling_news()
                 && !local.looking_at_something()
         };
         if ask {
@@ -355,7 +356,7 @@ impl Controller {
             let Some(network) = network.filter(|n| n.joined == Some(true)) else {
                 return;
             };
-            if local.confirm.is_some() || local.looking_at_something() {
+            if local.confirm.is_some() || self.telling_news() || local.looking_at_something() {
                 return;
             }
             let on_page = self.window.global::<State>().get_page() == BACKUP;

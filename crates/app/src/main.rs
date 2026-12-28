@@ -21,6 +21,7 @@ mod task;
 mod tour;
 mod view;
 mod viewer;
+mod whats_new;
 mod when;
 
 use std::process::ExitCode;

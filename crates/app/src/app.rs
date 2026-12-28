@@ -21,9 +21,10 @@ use crate::library::{self, Choices};
 use crate::news;
 use crate::tour;
 use crate::view::{self, Memory, parse_chapter_key};
+use crate::whats_new;
 use crate::{
     Actions, AppWindow, DraftItem, MangaRow, PresetRow, QueueItem, RecentRow, Screen, SearchItem,
-    SiteItem, State, Tour, sync,
+    SiteItem, State, Tour, WhatsNew, sync,
 };
 
 /// Files of one drop arrive as separate events within this time.
@@ -38,6 +39,8 @@ const PLUGIN: &str =
 mod auto_actions;
 #[path = "app/library.rs"]
 mod library_actions;
+#[path = "app/whats_new.rs"]
+mod news_actions;
 #[path = "app/sites.rs"]
 mod site_actions;
 #[path = "app/titles.rs"]
@@ -158,6 +161,8 @@ struct Local {
     modifiers: winit::keyboard::ModifiersState,
     /// The tour was never seen and starts once someone is signed in.
     tour_due: bool,
+    /// What the update brought was not told yet.
+    news_due: bool,
     /// Another window has the keyboard.
     away: bool,
     /// Tests look here for what was told outside the window.
@@ -186,6 +191,7 @@ pub struct Controller {
     presets: Rc<VecModel<PresetRow>>,
     drop_timer: Timer,
     tour_timer: Timer,
+    news_timer: Timer,
     /// The newest snapshot the engine pushed and the window has not drawn.
     inbox: Arc<Mutex<Option<Snapshot>>>,
 }
@@ -234,6 +240,7 @@ impl Controller {
             presets: Rc::default(),
             drop_timer: Timer::default(),
             tour_timer: Timer::default(),
+            news_timer: Timer::default(),
             inbox,
         });
 
@@ -353,6 +360,7 @@ impl Controller {
         }
         self.follow_update(was_ready);
         self.offer_tour();
+        self.offer_news();
     }
 
     fn offer_tour(&self) {
@@ -606,7 +614,8 @@ impl Controller {
             (Some(Menu::Account), Some(index)) => match index {
                 0 => self.open_sites(),
                 1 => self.window.invoke_open_tour(),
-                2 => self.window.invoke_open_about(),
+                2 => self.open_news(),
+                3 => self.window.invoke_open_about(),
                 _ => self.sign_out(&KOMIKDEX.to_string(), false),
             },
             (Some(Menu::Group(ids)), Some(index)) => {
@@ -629,6 +638,7 @@ impl Controller {
             true => vec![
                 "Tambah situs WordPress…".into(),
                 "Tur singkat".into(),
+                "Yang baru".into(),
                 "Tentang".into(),
                 // Not first: that is what Enter chooses.
                 "Keluar".into(),
@@ -636,6 +646,7 @@ impl Controller {
             false => vec![
                 "Situs dan akun…".into(),
                 "Tur singkat".into(),
+                "Yang baru".into(),
                 "Tentang".into(),
             ],
         };
@@ -906,6 +917,19 @@ impl Controller {
                 tour::remember();
             }
         });
+        let weak = Rc::downgrade(self);
+        let whats_new = self.window.global::<WhatsNew>();
+        whats_new.on_closed(move || {
+            if let Some(this) = weak.upgrade() {
+                this.news_closed();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        whats_new.on_open_notes(move || {
+            if let Some(this) = weak.upgrade() {
+                this.open_notes();
+            }
+        });
         on!(on_menu_chosen, |this, index| this.menu_chosen(index));
         on!(on_confirmed, |this| this.confirmed());
         on!(on_confirm_closed, |this, declined| this
@@ -1025,6 +1049,7 @@ impl Controller {
                     this.local.borrow_mut().tour_due = true;
                     this.offer_tour();
                 }
+                this.set_news(whats_new::due());
             }
             match event {
                 WindowEvent::HoveredFile(_) => this.window.global::<State>().set_drop_hover(true),

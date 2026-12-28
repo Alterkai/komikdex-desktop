@@ -16,9 +16,10 @@ import { NewTitleDialog } from "titles.slint";
 import { Auto, AutoDialog } from "auto.slint";
 import { Viewer, ViewerScreen, ChaptersDialog, ViewItem, ViewPicture, GridItem, ChapterRow } from "viewer.slint";
 import { SitesDialog } from "sites.slint";
+import { WhatsNew, NewThing, WhatsNewDialog } from "whats-new.slint";
 import { Tour, TourSpot, TourCard, Spot } from "tour.slint";
 
-export { Viewer, ViewItem, ViewPicture, GridItem, ChapterRow, Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { WhatsNew, NewThing, Viewer, ViewItem, ViewPicture, GridItem, ChapterRow, Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -245,6 +246,14 @@ export component AppWindow inherits Window {
         Tour.running = false;
         tour.close();
     }
+    public function open-whats-new() {
+        WhatsNew.showing = true;
+        whats-new.show();
+    }
+    function close-whats-new() {
+        WhatsNew.showing = false;
+        whats-new.close();
+    }
     public function open-sites() { sites.show(); }
     // `confirming` when the question that is open is about the library.
     public function close-library(confirming: bool) {
@@ -264,6 +273,7 @@ export component AppWindow inherits Window {
         viewer.close();
         chapters.close();
         self.close-tour();
+        self.close-whats-new();
     }
 
     VerticalLayout {
@@ -596,6 +606,22 @@ export component AppWindow inherits Window {
             closed => {
                 viewer.close();
                 Viewer.close();
+            }
+        }
+    }
+
+    whats-new := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        WhatsNewDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => {
+                root.close-whats-new();
+                WhatsNew.closed();
             }
         }
     }

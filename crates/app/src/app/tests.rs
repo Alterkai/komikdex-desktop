@@ -622,6 +622,7 @@ fn signing_out_is_the_last_thing_in_the_menu() {
     let items = window.global::<State>().get_menu_items();
     assert_eq!(items.row_data(items.row_count() - 1).unwrap(), "Keluar");
     assert_eq!(items.row_data(1).unwrap(), "Tur singkat");
+    assert_eq!(items.row_data(2).unwrap(), "Yang baru");
     // Return on what is chosen first does no harm.
     harness.key(Key::Return);
     assert!(!harness.take().contains(&Command::SignOut(KOMIKDEX)));
@@ -694,6 +695,46 @@ fn the_tour_starts_once_someone_is_signed_in_and_can_be_skipped() {
     harness.apply(with_library(true));
     wait();
     assert!(!tour.get_running());
+}
+
+#[test]
+fn news_is_told_once_and_waits_for_the_main_page() {
+    let signed_out = || Snapshot {
+        sites: komikdex(Account::SignedOut { reason: None }),
+        ..Default::default()
+    };
+    let harness = Harness::new(signed_out());
+    let controller = &harness.controller;
+    let news = controller.window().global::<WhatsNew>();
+    let wait = || {
+        std::thread::sleep(TOUR_WAITS * 2);
+        harness.draw();
+    };
+    controller.set_news(whats_new::since(Some("1.4.0")));
+    wait();
+    assert!(!news.get_showing(), "nothing to show before signing in");
+    harness.apply(with_library(true));
+    wait();
+    assert!(news.get_showing());
+    let things: Vec<_> = news.get_things().iter().collect();
+    assert_eq!(things[0].version, env!("CARGO_PKG_VERSION"));
+    assert!(things.iter().any(|thing| thing.version == "1.5.0"));
+    harness.key(Key::Escape);
+    assert!(!news.get_showing());
+    harness.apply(with_library(true));
+    wait();
+    assert!(!news.get_showing(), "only once");
+
+    // Nothing new is not told at all.
+    controller.set_news(Vec::new());
+    wait();
+    assert!(!news.get_showing());
+    controller.open_news();
+    assert!(news.get_showing());
+    assert_eq!(news.get_things().row_data(0).unwrap().version, "");
+    controller.open_notes();
+    let browsed = controller.local.borrow().browsed.clone();
+    assert!(browsed[0].ends_with(env!("CARGO_PKG_VERSION")));
 }
 
 #[test]

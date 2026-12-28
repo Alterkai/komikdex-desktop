@@ -11,7 +11,7 @@ use slint::{ComponentHandle, Model};
 
 use crate::headless::{self, settle};
 use crate::task::Registered;
-use crate::{Actions, Auto, State, Tour, Viewer, app, demo};
+use crate::{Actions, Auto, Projects, State, Tour, Viewer, app, demo};
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (mut light, mut size, mut scale) = (false, (1080.0f32, 720.0f32), 2.0f32);
@@ -38,8 +38,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "drop" | "problems" | "undo" => "drafts",
         "undo-queue" => "sites-queue",
         "slim-large" => "slim-analysis",
-        "about" | "menu" | "signout" => "both",
-        "tour" | "tour-backup" | "tour-slim" | "tour-end" => "empty",
+        "about" | "menu" | "signout" | "whats-new" | "whats-new-many" => "both",
+        "project-edit" => "project-promo",
+        "tour" | "tour-backup" | "tour-slim" | "tour-project" | "tour-end" => "empty",
         "tour-drafts" => "drafts",
         "sites-menu" => "sites",
         "sites-remove" => "sites-queue",
@@ -85,6 +86,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         window.global::<Actions>().invoke_open_page(1);
     } else if name.starts_with("slim") {
         window.global::<Actions>().invoke_open_page(2);
+    } else if name.starts_with("project") {
+        window.global::<Actions>().invoke_open_page(3);
     }
     settle();
 
@@ -275,21 +278,48 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             controller.apply(snapshot, Instant::now());
         }
         "problems" => actions.invoke_jump_to_problem(),
+        "project" => window
+            .global::<Projects>()
+            .invoke_choose_title(demo::FRIEREN_FOLDER.into()),
+        "project-menu" => {
+            let projects = window.global::<Projects>();
+            projects.invoke_choose_title(demo::FRIEREN_FOLDER.into());
+            projects.invoke_step_clicked("144".into(), 1, 620.0, 330.0);
+        }
+        "project-search" => {
+            window.global::<Projects>().invoke_show(1);
+            window.set_project_search("himmel janji".into());
+        }
+        "project-promo" => window.global::<Projects>().invoke_show(2),
+        "project-edit" => {
+            let projects = window.global::<Projects>();
+            projects.invoke_show(2);
+            projects.invoke_edit_promo("3".into());
+        }
         "drop" => state.set_drop_hover(true),
         "about" => window.invoke_open_about(),
+        "whats-new-many" => {
+            controller.fill_news(crate::whats_new::since(Some("1.2.0")));
+            window.invoke_open_whats_new();
+        }
+        "whats-new" => {
+            actions.invoke_open_account_menu(820.0, 50.0);
+            actions.invoke_menu_chosen(2);
+        }
         "menu" => actions.invoke_open_account_menu(820.0, 50.0),
         "signout" => {
             actions.invoke_open_account_menu(820.0, 50.0);
-            actions.invoke_menu_chosen(3);
+            actions.invoke_menu_chosen(5);
         }
-        "tour" | "tour-drafts" | "tour-backup" | "tour-slim" | "tour-end" => {
+        "tour" | "tour-drafts" | "tour-backup" | "tour-slim" | "tour-project" | "tour-end" => {
             window.invoke_open_tour();
             let step = match name.as_str() {
                 "tour" => 0,
                 "tour-drafts" => 1,
                 "tour-backup" => 2,
                 "tour-slim" => 3,
-                _ => 4,
+                "tour-project" => 4,
+                _ => 5,
             };
             window.global::<Tour>().invoke_go(step);
         }

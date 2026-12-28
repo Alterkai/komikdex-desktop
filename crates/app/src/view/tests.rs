@@ -41,6 +41,7 @@ fn draft(id: ChapterId, series: &str, number: &str) -> Draft {
         targets: vec![target(KOMIKDEX, MangaMatch::Found(manga(series)))],
         number: number.into(),
         title: String::new(),
+        extras: 0,
         pages: 20,
         bytes: 3 * 1024 * 1024 + 200 * 1024,
         plan: Plan::Now,

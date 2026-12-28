@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::project::{Placement, Project, Promo, StageKind};
 use crate::schedule::{Plan, Publish};
 
 pub use crate::api::NewTitle;
@@ -139,6 +140,34 @@ pub enum Command {
     CancelUpdate,
     /// Starts the downloaded installer, after which the app has to close.
     InstallUpdate,
+    /// The folder that holds the titles people work on.
+    SetProjectFolder(PathBuf),
+    /// Looks at it again.
+    ReadProject,
+    /// Whether to leave the page out of the window.
+    HideProject(bool),
+    /// Which version of a step counts, where there are several.
+    PickVersion {
+        /// The folder.
+        title: PathBuf,
+        /// Its key.
+        chapter: String,
+        kind: StageKind,
+        path: PathBuf,
+    },
+    /// By title folder and key: lists what is finished as drafts.
+    PrepareChapters(Vec<(PathBuf, String)>),
+    /// In the text and names of the translations, of one title if given.
+    SearchTranslations {
+        query: String,
+        title: Option<String>,
+    },
+    /// Pictures to put into chapters that are uploaded from now on.
+    AddPromos(Vec<PathBuf>),
+    /// Changes the one with the same id.
+    SetPromo(Promo),
+    RemovePromo(u64),
+    SetPlacement(Placement),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +197,7 @@ pub struct Snapshot {
     pub update: Option<Update>,
     /// The chapter whose pages are being looked at.
     pub viewing: Option<Viewing>,
+    pub project: Project,
 }
 
 impl Default for Snapshot {
@@ -188,6 +218,7 @@ impl Default for Snapshot {
             library: Library::default(),
             update: None,
             viewing: None,
+            project: Project::default(),
         }
     }
 }
@@ -424,6 +455,8 @@ pub struct Draft {
     pub number: String,
     pub title: String,
     pub pages: usize,
+    /// Promotion and credit pages it gets besides.
+    pub extras: usize,
     pub bytes: u64,
     /// The same for the whole series.
     pub plan: Plan,
@@ -886,8 +919,9 @@ mod auto;
 mod db;
 mod library;
 mod model;
-mod names;
+pub(crate) mod names;
 mod network;
+mod project;
 mod publish;
 mod queue;
 pub(crate) mod real;

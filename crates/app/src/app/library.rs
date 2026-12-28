@@ -13,6 +13,7 @@ use slint::{
     ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
 
+use super::project_actions::PROJECT;
 use super::{Confirm, Controller, Local};
 use crate::library::{self, BACKUP, SLIM};
 use crate::{JobView, State, sync, view};
@@ -249,20 +250,30 @@ impl Controller {
         let allowed = {
             let snapshot = &self.local.borrow().snapshot;
             let library = super::site_actions::signed_in(snapshot);
-            page == 0 || library && (page != SLIM || snapshot.library.can_optimize)
+            match page {
+                0 => true,
+                SLIM => library && snapshot.library.can_optimize,
+                PROJECT => library && !snapshot.project.hidden,
+                _ => library,
+            }
         };
         if !allowed || state.get_page() == page {
             return;
         }
         state.set_page(page);
-        if page != 0 {
-            self.load_library();
+        match page {
+            0 => {}
+            PROJECT => {
+                self.refresh();
+                self.freshen_project();
+            }
+            _ => self.load_library(),
         }
         self.maybe_ask_network();
         self.maybe_ask_requests();
     }
 
-    /// Ctrl+1, 2 and 3.
+    /// Ctrl+1 to 4.
     pub(super) fn shortcut(&self, page: i32) {
         if self.window.global::<State>().get_screen() == crate::Screen::Main {
             self.open_page(page);
@@ -320,6 +331,7 @@ impl Controller {
                     .any(|c| c.site == KOMIKDEX && c.backed_up)
                 && !job_running(&local.snapshot)
                 && local.confirm.is_none()
+                && !self.telling_news()
                 && !local.looking_at_something()
         };
         if ask {
@@ -355,7 +367,7 @@ impl Controller {
             let Some(network) = network.filter(|n| n.joined == Some(true)) else {
                 return;
             };
-            if local.confirm.is_some() || local.looking_at_something() {
+            if local.confirm.is_some() || self.telling_news() || local.looking_at_something() {
                 return;
             }
             let on_page = self.window.global::<State>().get_page() == BACKUP;
@@ -743,7 +755,7 @@ fn show_sample(state: &State<'_>, sample: &Sample) {
 }
 
 /// Opens `folder` in the file manager.
-fn show_folder(folder: &Path) {
+pub(super) fn show_folder(folder: &Path) {
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {

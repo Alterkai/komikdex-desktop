@@ -38,14 +38,14 @@ impl From<Error> for Failure {
     }
 }
 
-pub(super) struct Picture {
+pub(crate) struct Picture {
     pub pixels: Vec<u8>,
     pub width: u32,
     pub height: u32,
 }
 
 /// The upright picture as RGB.
-pub(super) fn decode(data: &[u8]) -> Option<Picture> {
+pub(crate) fn decode(data: &[u8]) -> Option<Picture> {
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .ok()?;
@@ -66,7 +66,7 @@ pub(super) fn decode(data: &[u8]) -> Option<Picture> {
 }
 
 /// The slices of a page under each other again.
-pub(super) fn join(files: &[Vec<u8>]) -> Option<Picture> {
+pub(crate) fn join(files: &[Vec<u8>]) -> Option<Picture> {
     let (first, rest) = files.split_first()?;
     let mut whole = decode(first)?;
     for file in rest {
@@ -78,7 +78,7 @@ pub(super) fn join(files: &[Vec<u8>]) -> Option<Picture> {
 }
 
 impl Picture {
-    pub(super) fn resized(self, (width, height): (u32, u32)) -> Option<Self> {
+    pub(crate) fn resized(self, (width, height): (u32, u32)) -> Option<Self> {
         let from = (self.width, self.height);
         if from == (width, height) {
             return Some(self);
@@ -92,7 +92,7 @@ impl Picture {
     }
 
     /// Scaled so that it just covers this size.
-    pub(super) fn covering(self, (width, height): (u32, u32)) -> Option<Self> {
+    pub(crate) fn covering(self, (width, height): (u32, u32)) -> Option<Self> {
         let (w, h) = (f64::from(self.width), f64::from(self.height));
         let scale = (f64::from(width) / w).max(f64::from(height) / h);
         let side = |of: f64, least: u32| ((of * scale).round() as u32).max(least);
@@ -100,7 +100,7 @@ impl Picture {
     }
 
     /// The pixels of a part of it.
-    pub(super) fn part(&self, (left, top): (u32, u32), size: (u32, u32)) -> Vec<u8> {
+    pub(crate) fn part(&self, (left, top): (u32, u32), size: (u32, u32)) -> Vec<u8> {
         let row = self.width as usize * 3;
         let lines = self.pixels.chunks_exact(row);
         let lines = lines.skip(top as usize).take(size.1 as usize);
@@ -110,13 +110,13 @@ impl Picture {
             .collect()
     }
 
-    pub(super) fn rows(&self, top: u32, height: u32) -> Vec<u8> {
+    pub(crate) fn rows(&self, top: u32, height: u32) -> Vec<u8> {
         let row = self.width as usize * 3;
         self.pixels[top as usize * row..(top + height) as usize * row].to_vec()
     }
 
     /// Where a part shows most detail; margins and flat skies say nothing.
-    pub(super) fn busiest(&self, size: (u32, u32)) -> (u32, u32) {
+    pub(crate) fn busiest(&self, size: (u32, u32)) -> (u32, u32) {
         let place = |free: u32, at: u32, of: u32| {
             (u64::from(free) * u64::from(at) / u64::from(of - 1)) as u32
         };
@@ -210,7 +210,7 @@ fn compare(
 }
 
 /// Downloads a page by way of `file`.
-pub(super) async fn fetch(
+pub(crate) async fn fetch(
     api: &Api,
     url: &Secret,
     file: &Path,

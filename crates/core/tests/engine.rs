@@ -1846,3 +1846,115 @@ fn a_refusal_makes_the_account_be_looked_at_again() {
         "{message}"
     );
 }
+
+fn picture(bench: &Bench, name: &str, width: u32) -> PathBuf {
+    let path = bench.path(name);
+    image::RgbImage::from_pixel(width, 400, image::Rgb([9, 200, 9]))
+        .save(&path)
+        .unwrap();
+    path
+}
+
+/// Widths of the pages of the published chapters, in reading order.
+fn widths(bench: &Bench) -> Vec<Vec<u32>> {
+    let world = bench.world.lock().unwrap();
+    let width = |key: &String| {
+        image::load_from_memory(&world.objects[key])
+            .unwrap()
+            .width()
+    };
+    world
+        .chapters
+        .iter()
+        .map(|c| c.2.iter().map(width).collect())
+        .collect()
+}
+
+#[test]
+fn a_project_chapter_is_prepared_and_gets_its_promotions() {
+    let mut bench = Bench::started();
+    bench.chapter("proyek/Judul Manga/Chapter 7/Raw", 1);
+    bench.chapter("proyek/Judul Manga/Chapter 7/Hasil jadi", 6);
+    std::fs::write(bench.path("proyek/Judul Manga/Chapter 7/TL.txt"), "Janji").unwrap();
+    bench.send(Command::SetProjectFolder(bench.path("proyek")));
+    let s = bench.wait(|s| s.project.search.total == 1);
+    let title = &s.project.titles[0];
+    assert_eq!(title.chapters[0].name, "Chapter 7");
+    bench.send(Command::SearchTranslations {
+        query: "lain".into(),
+        title: None,
+    });
+    bench.wait(|s| !s.project.search.busy && s.project.search.total == 0);
+
+    // The picture is copied, so the original may go.
+    let (promo, credit) = (
+        picture(&bench, "discord.png", 500),
+        picture(&bench, "Kredit.png", 600),
+    );
+    let broken = bench.path("rusak.png");
+    std::fs::write(&broken, "x").unwrap();
+    bench.send(Command::AddPromos(vec![promo.clone(), credit, broken]));
+    let s = bench.wait(|s| s.project.promos.len() == 2);
+    assert!(s.notice.unwrap().contains("rusak.png"));
+    assert!(!s.project.promos[0].promo.credit && s.project.promos[1].promo.credit);
+    assert!(s.project.promos.iter().all(|p| p.thumb.is_some()));
+    std::fs::remove_file(promo).unwrap();
+
+    // The name of the folder itself says nothing about the chapter.
+    bench.send(Command::PrepareChapters(vec![(
+        title.folder.clone(),
+        "7".into(),
+    )]));
+    let s = bench.wait(ready(1));
+    let draft = &s.drafts[0];
+    assert_eq!(
+        (&*draft.number, &*draft.guessed_series),
+        ("7", "Judul Manga")
+    );
+    assert_eq!((draft.pages, draft.extras), (6, 2));
+
+    // Closed halfway, and changed after it was started: it stays as it was.
+    bench.slow_uploads(60);
+    bench.send(Command::Start(ids(&s)));
+    bench.wait(uploading);
+    let id = s.project.promos[1].promo.id;
+    bench.send(Command::RemovePromo(id));
+    bench.wait(|s| s.project.promos.len() == 1);
+    bench.restart();
+    let s = bench.wait(all_done);
+    assert_eq!((s.project.promos.len(), s.queue[0].pages), (1, 8));
+    let widths = widths(&bench);
+    assert_eq!((widths.len(), widths[0].len()), (1, 8));
+    assert_eq!(widths[0].iter().filter(|w| **w == 500).count(), 1);
+    assert_eq!(widths[0].last(), Some(&600));
+}
+
+#[test]
+fn a_promotion_that_is_over_or_for_another_title_is_left_out() {
+    let bench = Bench::started();
+    bench.send(Command::AddPromos(vec![picture(&bench, "a.png", 500)]));
+    let promo = bench.wait(|s| s.project.promos.len() == 1).project.promos[0]
+        .promo
+        .clone();
+    bench.drafts(&[1]);
+    let extras = |wanted: usize| move |s: &Snapshot| s.drafts.iter().all(|d| d.extras == wanted);
+    bench.wait(extras(1));
+    let set = |promo| bench.send(Command::SetPromo(promo));
+    set(komikdex_core::project::Promo {
+        titles: Some(vec!["Lain".into()]),
+        ..promo.clone()
+    });
+    bench.wait(extras(0));
+    set(komikdex_core::project::Promo {
+        until: Some(schedule::now() + 3600),
+        ..promo
+    });
+    let s = bench.wait(extras(1));
+    // It is over by the time the chapter appears.
+    let plan = Plan::Schedule(Schedule {
+        first: tomorrow(),
+        gap: Gap::Together,
+    });
+    bench.send(Command::SetPlan(ids(&s), plan));
+    bench.wait(extras(0));
+}

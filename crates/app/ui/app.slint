@@ -16,9 +16,11 @@ import { NewTitleDialog } from "titles.slint";
 import { Auto, AutoDialog } from "auto.slint";
 import { Viewer, ViewerScreen, ChaptersDialog, ViewItem, ViewPicture, GridItem, ChapterRow } from "viewer.slint";
 import { SitesDialog } from "sites.slint";
+import { Projects, ProjectPage, PromoDialog, ProjectTitle, StepState, ProjectStep, ProjectChapter, ProjectHit, PromoRow, SamplePage, Sample } from "project.slint";
+import { WhatsNew, NewThing, WhatsNewDialog } from "whats-new.slint";
 import { Tour, TourSpot, TourCard, Spot } from "tour.slint";
 
-export { Viewer, ViewItem, ViewPicture, GridItem, ChapterRow, Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { Projects, ProjectTitle, StepState, ProjectStep, ProjectChapter, ProjectHit, PromoRow, SamplePage, Sample, WhatsNew, NewThing, Viewer, ViewItem, ViewPicture, GridItem, ChapterRow, Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -213,6 +215,8 @@ export component AppWindow inherits Window {
     // The engine has a new snapshot waiting.
     callback engine-changed();
 
+    // Typed in the search through translations.
+    in-out property <string> project-search;
     in-out property <length> menu-x;
     in-out property <length> menu-y;
 
@@ -235,6 +239,14 @@ export component AppWindow inherits Window {
     public function close-viewer() { viewer.close(); }
     public function open-chapters() { chapters.show(); }
     public function close-chapters() { chapters.close(); }
+    public function open-promo() { promo.show(); }
+    public function close-promo() { promo.close(); }
+    public function copy-text(text: string) {
+        copier.text = text;
+        copier.select-all();
+        copier.copy();
+        copier.text = "";
+    }
     public function open-about() { about.show(); }
     public function open-tour() {
         Tour.running = true;
@@ -244,6 +256,14 @@ export component AppWindow inherits Window {
     function close-tour() {
         Tour.running = false;
         tour.close();
+    }
+    public function open-whats-new() {
+        WhatsNew.showing = true;
+        whats-new.show();
+    }
+    function close-whats-new() {
+        WhatsNew.showing = false;
+        whats-new.close();
     }
     public function open-sites() { sites.show(); }
     // `confirming` when the question that is open is about the library.
@@ -260,10 +280,21 @@ export component AppWindow inherits Window {
         confirm.close();
         about.close();
         analysis.close();
+        promo.close();
         sites.close();
         viewer.close();
         chapters.close();
         self.close-tour();
+        self.close-whats-new();
+    }
+
+    // Only there to reach the clipboard.
+    copier := TextInput {
+        width: 0px;
+        height: 0px;
+        visible: false;
+        single-line: false;
+        accessible-role: none;
     }
 
     VerticalLayout {
@@ -334,6 +365,11 @@ export component AppWindow inherits Window {
                                 spot: Spot.slim;
                                 badge: State.slim-badge;
                             }
+                            if State.has-project: PageTab {
+                                page: 3;
+                                name: "Proyek";
+                                spot: Spot.project;
+                            }
                         }
                         Rectangle { horizontal-stretch: 1; }
                         Button {
@@ -397,6 +433,11 @@ export component AppWindow inherits Window {
                         width: 100%;
                         height: 100%;
                     }
+                    if State.page == 3: ProjectPage {
+                        width: 100%;
+                        height: 100%;
+                        typed <=> root.project-search;
+                    }
                 }
             }
         }
@@ -424,7 +465,9 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center;
             }
             Label {
-                text: "Folder chapter atau folder manga";
+                text: State.page == 3 && Projects.view == 2 ? "Gambar promosi atau kredit: JPG, PNG, atau WebP"
+                    : State.page == 3 && Projects.folder == "" ? "Folder yang berisi semua judul proyekmu"
+                    : "Folder chapter atau folder manga";
                 color: Theme.text-secondary;
                 horizontal-alignment: center;
             }
@@ -498,6 +541,22 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             dismissed => { auto.close(); }
+        }
+    }
+
+    promo := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        PromoDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => {
+                promo.close();
+                Projects.promo-closed();
+            }
         }
     }
 
@@ -596,6 +655,22 @@ export component AppWindow inherits Window {
             closed => {
                 viewer.close();
                 Viewer.close();
+            }
+        }
+    }
+
+    whats-new := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        WhatsNewDialog {
+            width: 100%;
+            height: 100%;
+            dismissed => {
+                root.close-whats-new();
+                WhatsNew.closed();
             }
         }
     }

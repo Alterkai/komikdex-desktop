@@ -179,6 +179,18 @@ fn skipped_notice(skipped: &[String]) -> String {
     )
 }
 
+/// Each of these folders as one chapter, without looking further down.
+pub(super) fn scan_only(folders: &[PathBuf]) -> Scanned {
+    let mut walk = Walk::default();
+    for folder in folders {
+        walk.visit(folder, MAX_DEPTH);
+    }
+    Scanned {
+        notice: (!walk.skipped.is_empty()).then(|| skipped_notice(&walk.skipped)),
+        chapters: walk.chapters,
+    }
+}
+
 pub(super) fn scan(paths: &[PathBuf]) -> Scanned {
     let mut walk = Walk::default();
     let mut notices = Vec::new();

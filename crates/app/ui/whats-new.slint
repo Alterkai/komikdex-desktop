@@ -1,0 +1,75 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { State } from "state.slint";
+import { Button, ButtonKind, Label } from "components.slint";
+import { Dialog } from "dialogs.slint";
+
+export struct NewThing {
+    // Above the first one of a version, when there are several.
+    version: string,
+    title: string,
+    text: string,
+}
+
+export global WhatsNew {
+    in property <[NewThing]> things;
+    in-out property <bool> showing;
+    callback closed();
+    callback open-notes();
+}
+
+export component WhatsNewDialog inherits Dialog {
+    card-width: 520px;
+    name: "Yang baru di versi " + State.version;
+    Label {
+        text: root.name;
+        font-size: 18px;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    ScrollView {
+        height: min(list.preferred-height, max(120px, root.height - 180px));
+        content-width: self.visible-width;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            width: parent.width;
+            padding-right: 12px;
+            spacing: 14px;
+            for thing in WhatsNew.things: VerticalLayout {
+                spacing: 3px;
+                if thing.version != "": Label {
+                    text: "Versi " + thing.version;
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                if thing.title != "": Label {
+                    text: thing.title;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Label {
+                    text: thing.text;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            kind: ButtonKind.ghost;
+            text: "Catatan lengkap";
+            text-color: Theme.blue-text;
+            clicked => { WhatsNew.open-notes(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "Mengerti";
+            kind: ButtonKind.primary;
+            clicked => { root.dismissed(); }
+            init => { self.take-focus(); }
+        }
+    }
+}

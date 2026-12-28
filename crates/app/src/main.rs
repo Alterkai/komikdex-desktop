@@ -13,6 +13,7 @@ mod geometry;
 mod headless;
 mod library;
 mod news;
+mod project;
 #[cfg(feature = "demo")]
 mod shots;
 mod startup;
@@ -21,6 +22,7 @@ mod task;
 mod tour;
 mod view;
 mod viewer;
+mod whats_new;
 mod when;
 
 use std::process::ExitCode;

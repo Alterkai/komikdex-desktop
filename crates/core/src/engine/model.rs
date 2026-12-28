@@ -10,6 +10,7 @@ use crate::engine::{
     SiteId, Thumb,
 };
 use crate::error::PageFailure;
+use crate::project::Inserts;
 use crate::schedule::{Plan, Publish};
 use crate::upload::{UploadRequest, Uploaded};
 
@@ -112,6 +113,10 @@ pub(super) struct DraftItem {
     pub manga: Option<Manga>,
     #[serde(default, skip_serializing)]
     pub group: Option<i64>,
+    // Not in 1.5.0.
+    /// It is a backup, which has its extra pages already.
+    #[serde(default)]
+    pub backup: bool,
     /// `None` until its first page was looked at; read again after a restart.
     #[serde(skip)]
     pub thumb: Option<Option<Thumb>>,
@@ -152,7 +157,7 @@ impl DraftItem {
         })
     }
 
-    pub fn view(&self, checked: Checked, publish: Option<Publish>) -> Draft {
+    pub fn view(&self, checked: Checked, publish: Option<Publish>, extras: usize) -> Draft {
         let targets = self.targets.iter().zip(checked.targets);
         Draft {
             id: self.id,
@@ -163,6 +168,7 @@ impl DraftItem {
             number: self.number.clone(),
             title: self.title.clone(),
             pages: self.pages,
+            extras,
             bytes: self.bytes,
             plan: self.plan,
             publish,
@@ -243,6 +249,10 @@ pub(super) struct QueueItem {
     /// It went to several sites at once, which share its processed pages.
     #[serde(default)]
     pub shared: bool,
+    // Not in 1.5.0.
+    /// As they were when it was started, so that every attempt sends the same.
+    #[serde(default)]
+    pub inserts: Option<Inserts>,
 }
 
 impl QueueItem {
@@ -268,6 +278,7 @@ impl QueueItem {
             title: Some(self.title.clone()).filter(|t| !t.trim().is_empty()),
             publish: self.publish,
             shared: self.shared,
+            inserts: self.inserts.clone(),
         }
     }
 
@@ -290,7 +301,7 @@ impl QueueItem {
             number: self.number.clone(),
             title: self.title.clone(),
             group: self.group.clone(),
-            pages: self.pages,
+            pages: self.pages + self.inserts.as_ref().map_or(0, Inserts::count),
             publish: self.outcome.map_or(self.publish, |o| o.publish),
             late: self.outcome.is_some_and(|o| o.late),
             exists: self.exists,

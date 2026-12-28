@@ -19,10 +19,12 @@ use crate::engine::{TILE, Thumb, ViewPage, ViewTile, ViewWant};
 use crate::error::{Error, Result};
 use crate::library::index;
 use crate::library::preview::{self, Picture};
-use crate::pages::list_pages;
+use crate::pages::{PageFile, list_pages};
 use crate::process;
+use crate::project::Inserts;
 use crate::secret::Secret;
 use crate::site;
+use crate::upload;
 
 /// Wider than this is not worth the memory on any screen.
 const MAX_WIDTH: u32 = 2400;
@@ -42,7 +44,7 @@ const TOO_BIG: &str = "Gambar ini terlalu besar untuk ditampilkan.";
 /// Where the chapter comes from.
 pub(crate) enum Source {
     /// A folder that is (about to be) uploaded.
-    Folder(PathBuf),
+    Folder(PathBuf, Option<Inserts>),
     /// A chapter of a website, with what the backup folder has of it.
     Chapter {
         api: Arc<Api>,
@@ -72,6 +74,8 @@ enum Where {
 
 struct Page {
     name: String,
+    /// The rows used of the picture, when that is not all of it.
+    part: Option<(u32, Option<u32>)>,
     at: Where,
     view: ViewPage,
     /// It may work the next time.
@@ -107,6 +111,10 @@ pub(crate) fn measure(path: &Path) -> Option<(u32, u32)> {
 
 fn local(name: String, path: PathBuf) -> Page {
     let size = measure(&path);
+    known(name, path, size)
+}
+
+fn known(name: String, path: PathBuf, size: Option<(u32, u32)>) -> Page {
     let problem = size.is_none().then(|| UNREADABLE.to_string());
     Page {
         view: ViewPage {
@@ -115,6 +123,7 @@ fn local(name: String, path: PathBuf) -> Page {
             problem,
         },
         name,
+        part: None,
         at: Where::File(path),
         transient: false,
     }
@@ -129,16 +138,23 @@ fn remote(name: String, url: Option<Secret>) -> Page {
             problem,
         },
         name,
+        part: None,
         at: Where::Remote(url),
         transient: false,
     }
 }
 
 /// In the order in which they would be uploaded.
-fn folder_pages(folder: &Path) -> Result<Vec<Page>> {
-    let list = list_pages(folder)?;
-    let pages = list.pages.into_iter();
-    Ok(pages.map(|p| local(p.name, p.path)).collect())
+fn folder_pages(folder: &Path, inserts: Option<&Inserts>) -> Result<Vec<Page>> {
+    let list = upload::sources(folder, inserts)?;
+    let page = |file: PageFile| {
+        let size = measure(&file.path).map(|size| file.used(size));
+        Page {
+            part: file.part,
+            ..known(file.name, file.path, size)
+        }
+    };
+    Ok(list.pages.into_iter().map(page).collect())
 }
 
 fn entry_name(entry: &str) -> String {
@@ -198,9 +214,9 @@ async fn blocking<T: std::marker::Send + 'static>(
 
 async fn resolve(source: &Source) -> Result<Vec<Page>> {
     match source {
-        Source::Folder(folder) => {
-            let folder = folder.clone();
-            blocking(move || folder_pages(&folder)).await?
+        Source::Folder(folder, inserts) => {
+            let (folder, inserts) = (folder.clone(), inserts.clone());
+            blocking(move || folder_pages(&folder, inserts.as_ref())).await?
         }
         Source::Chapter { api, id, backup } => {
             let copy = match backup.clone() {
@@ -242,7 +258,11 @@ pub fn shown_height((width, height): (u32, u32), shown: u32) -> u32 {
 }
 
 /// The whole page at this width.
-fn scaled(data: &[u8], wanted: u32) -> std::result::Result<Picture, &'static str> {
+fn scaled(
+    data: &[u8],
+    part: Option<(u32, Option<u32>)>,
+    wanted: u32,
+) -> std::result::Result<Picture, &'static str> {
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(|_| UNREADABLE)?;
@@ -252,7 +272,13 @@ fn scaled(data: &[u8], wanted: u32) -> std::result::Result<Picture, &'static str
         return Err(TOO_BIG);
     }
     drop(decoder);
-    let picture = preview::decode(data).ok_or(UNREADABLE)?;
+    let mut picture = preview::decode(data).ok_or(UNREADABLE)?;
+    if let Some((from, to)) = part {
+        let to = to.unwrap_or(picture.height).min(picture.height);
+        let from = from.min(to);
+        picture.pixels = picture.rows(from, to - from);
+        picture.height = to - from;
+    }
     let width = shown_width(picture.width, wanted);
     let height = shown_height((picture.width, picture.height), width);
     picture.resized((width, height)).ok_or(UNREADABLE)
@@ -267,19 +293,22 @@ pub(crate) fn thumbnail(folder: &Path) -> Option<Thumb> {
     let _priority = process::LowPriority::new();
     let pages = list_pages(folder).ok()?.pages;
     let mut readable = pages.iter().take(3).filter(|p| p.size <= MAX_FILE);
-    readable.find_map(|page| {
-        let picture = preview::decode(&std::fs::read(&page.path).ok()?)?;
-        let small = picture.covering(THUMB)?;
-        let strip = small.height > THUMB.1 * 2;
-        let at = match strip {
-            true => small.busiest(THUMB),
-            false => ((small.width - THUMB.0) / 2, 0),
-        };
-        Some(Thumb {
-            width: THUMB.0,
-            height: THUMB.1,
-            pixels: Arc::new(small.part(at, THUMB)),
-        })
+    readable.find_map(|page| small(&page.path))
+}
+
+/// A picture as small as a list shows it.
+pub(crate) fn small(path: &Path) -> Option<Thumb> {
+    let picture = preview::decode(&std::fs::read(path).ok()?)?;
+    let small = picture.covering(THUMB)?;
+    let strip = small.height > THUMB.1 * 2;
+    let at = match strip {
+        true => small.busiest(THUMB),
+        false => ((small.width - THUMB.0) / 2, 0),
+    };
+    Some(Thumb {
+        width: THUMB.0,
+        height: THUMB.1,
+        pixels: Arc::new(small.part(at, THUMB)),
     })
 }
 
@@ -421,11 +450,11 @@ impl Viewer {
             Some((_, picture)) => picture.clone(),
             None => {
                 self.kept = None;
-                let (path, wanted) = (path.clone(), self.width);
+                let (path, part, wanted) = (path.clone(), page.part, self.width);
                 let made = blocking(move || {
                     let _priority = process::LowPriority::new();
                     let data = std::fs::read(path).map_err(|_| UNREADABLE)?;
-                    scaled(&data, wanted)
+                    scaled(&data, part, wanted)
                 })
                 .await?;
                 match made {

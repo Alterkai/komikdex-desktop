@@ -65,6 +65,17 @@ fn full_words(at: i64, zone: Zone) -> String {
     )
 }
 
+/// `31 Jan`
+pub fn short_day(wall: WallTime) -> String {
+    format!("{} {}", wall.day, &month(wall)[..3])
+}
+
+/// The end of the day that is written there.
+pub fn day_after(text: &str, clock: Clock) -> Option<i64> {
+    let day = parse_date(text, clock.zone.to_wall(clock.now))?;
+    Some(clock.zone.to_unix(day.plus_days(1)))
+}
+
 pub fn date_text(wall: WallTime) -> String {
     format!("{:02}/{:02}/{}", wall.day, wall.month, wall.year)
 }

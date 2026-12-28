@@ -297,9 +297,12 @@ impl Job<'_> {
         } else {
             (raw_width, raw_height)
         };
+        let span = source.span(height);
+        let (width, height) = source.used((width, height));
         let plan = plan_page(width, height, mime, data.len() as u64, self.rules, true)
             .map_err(Failure::Page)?;
-        let passthrough = plan.passthrough && orientation == Orientation::NoTransforms;
+        let passthrough =
+            plan.passthrough && orientation == Orientation::NoTransforms && source.part.is_none();
 
         let has_alpha = decoder.color_type().has_alpha();
         let mut estimate = decoder.total_bytes().max(pixels * 4);
@@ -326,7 +329,12 @@ impl Job<'_> {
         }
         let original = smaller.then_some(data);
         image.apply_orientation(orientation);
-        let (pixels, layout) = into_pixels(image);
+        let (mut pixels, layout) = into_pixels(image);
+        if source.part.is_some() {
+            let row = width as usize * layout.bytes_per_pixel();
+            pixels.truncate(span.1 as usize * row);
+            pixels.drain(..span.0 as usize * row);
+        }
         let pixels = if (plan.width, plan.height) == (width, height) {
             pixels
         } else {

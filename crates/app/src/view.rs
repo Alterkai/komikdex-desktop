@@ -351,7 +351,11 @@ pub fn drafts(snapshot: &Snapshot, memory: &mut Memory) -> DraftList {
                 ticked: ticked && can_start(draft),
                 can_tick: can_start(draft),
                 folder: folder_name(&draft.folder).into(),
-                meta: format!("{} hlm, {}", draft.pages, size_words(draft.bytes)).into(),
+                meta: match draft.extras {
+                    0 => format!("{} hlm, {}", draft.pages, size_words(draft.bytes)),
+                    extras => format!("{}+{extras} hlm, {}", draft.pages, size_words(draft.bytes)),
+                }
+                .into(),
                 problem: problem_words(snapshot, draft, groupless).into(),
                 bad_number: draft.problems.iter().any(|p| {
                     matches!(

@@ -1,0 +1,1060 @@
+// Manga projects on this computer: what each chapter has, looking through the
+// translations, and the pages that are added to chapters when they are uploaded.
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { MangaRow } from "state.slint";
+import { Button, ButtonKind, Surface, Label, Muted, CheckBox, Choice, TextField } from "components.slint";
+import { Column } from "library.slint";
+import { Dialog } from "dialogs.slint";
+
+export struct ProjectTitle {
+    key: string,
+    name: string,
+    note: string,
+    ready: bool,
+    chosen: bool,
+}
+
+export enum StepState { there, missing, several }
+
+export struct ProjectStep {
+    text: string,
+    label: string,
+    state: StepState,
+}
+
+export struct ProjectChapter {
+    key: string,
+    name: string,
+    raw: ProjectStep,
+    translation: ProjectStep,
+    clean: ProjectStep,
+    done: ProjectStep,
+    // It can be added to the drafts.
+    ready: bool,
+    // Said in place of that button.
+    note: string,
+}
+
+export struct ProjectHit {
+    key: string,
+    file: string,
+    line: string,
+    place: string,
+    can-copy: bool,
+    copied: bool,
+}
+
+export struct PromoRow {
+    key: string,
+    name: string,
+    note: string,
+    on: bool,
+    ended: bool,
+    thumb: image,
+}
+
+export struct SamplePage {
+    text: string,
+    extra: bool,
+}
+
+export struct Sample {
+    name: string,
+    pages: [SamplePage],
+}
+
+export global Projects {
+    // 0 chapters, 1 translations, 2 promotion.
+    in-out property <int> view;
+
+    in property <string> folder;
+    in property <bool> busy;
+    in property <string> error;
+
+    in property <[ProjectTitle]> titles;
+    in property <bool> no-titles;
+    // The chosen title; its key is empty when there is none.
+    in property <string> title-key;
+    in property <string> title-name;
+    in property <string> title-note;
+    in property <int> ready-count;
+    in property <[ProjectChapter]> chapters;
+
+    in property <string> search-title;
+    in property <string> search-caption;
+    in property <[ProjectHit]> hits;
+
+    in property <[PromoRow]> promos;
+    in property <int> inside;
+    in property <bool> before;
+    in property <bool> early;
+    in property <bool> late;
+    in property <bool> after;
+    in property <string> placement-hint;
+    in property <[Sample]> samples;
+
+    // The dialog for one picture, as typed.
+    in-out property <string> edit-name;
+    // 1 is a credit page.
+    in-out property <int> edit-kind;
+    // 1 is only what is ticked.
+    in-out property <int> edit-for;
+    in-out property <string> edit-search;
+    in property <[MangaRow]> edit-titles;
+    in-out property <string> edit-until;
+    in property <string> edit-note;
+    in property <bool> edit-ready;
+    in property <image> edit-picture;
+
+    callback show(view: int);
+    callback choose-folder();
+    callback read-again();
+    callback filter-titles(text: string);
+    callback choose-title(key: string);
+    callback open-title();
+    // `step` counts from the raw pages.
+    callback step-clicked(chapter: string, step: int, x: length, y: length);
+    callback prepare(chapter: string);
+    callback prepare-all();
+
+    callback search(text: string);
+    callback open-title-menu(x: length, y: length);
+    callback copy-text(key: string);
+    callback open-file(key: string);
+
+    callback add-promos();
+    callback toggle-promo(key: string);
+    callback edit-promo(key: string);
+    callback set-inside(count: int);
+    // `spot` counts from the one before the first page.
+    callback toggle-spot(spot: int);
+    callback shuffle();
+
+    callback edited();
+    callback tick-title(key: string);
+    callback save-promo();
+    callback remove-promo();
+    callback promo-closed();
+}
+
+component Line inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+component Head inherits HorizontalLayout {
+    spacing: 8px;
+    vertical-stretch: 0;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Label {
+            text: "Proyek";
+            font-size: 20px;
+            font-weight: 700;
+        }
+        Muted {
+            text: Projects.folder == "" ? "Belum ada folder yang dipilih"
+                : Projects.folder + (Projects.busy ? " (membaca…)" : "");
+            overflow: elide;
+        }
+    }
+    if Projects.folder != "" && Projects.view != 2: VerticalLayout {
+        alignment: center;
+        Button {
+            kind: ButtonKind.ghost;
+            text: "Ganti folder";
+            label: "Ganti folder proyek";
+            clicked => { Projects.choose-folder(); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 4px;
+            for name[i] in ["Chapter", "Cari terjemahan", "Halaman promosi"]: Button {
+                text: name;
+                choice: true;
+                selected: Projects.view == i;
+                clicked => { Projects.show(i); }
+            }
+        }
+    }
+}
+
+component NoFolder inherits Surface {
+    vertical-stretch: 1;
+    VerticalLayout {
+        alignment: center;
+        padding: 32px;
+        spacing: 14px;
+        Label {
+            text: "Pilih folder proyekmu";
+            font-size: 20px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        Label {
+            text: "Satu folder yang berisi semua judul yang kamu kerjakan. Raw, terjemahan, clean, dan hasil jadi tiap chapter dikenali dari nama folder dan filenya. File kamu tidak dipindah atau diubah.";
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Button {
+                text: "Pilih folder";
+                kind: ButtonKind.primary;
+                height: 44px;
+                font-size: 16px;
+                clicked => { Projects.choose-folder(); }
+            }
+        }
+    }
+}
+
+component Trouble inherits Rectangle {
+    background: Theme.warning-tint;
+    border-radius: Theme.radius;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        spacing: 12px;
+        Label {
+            text: Projects.error;
+            color: Theme.warning;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Coba lagi";
+            clicked => { Projects.read-again(); }
+        }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <ProjectStep> step;
+    callback chosen(length, length);
+    property <bool> live: step.state != StepState.missing;
+    property <color> ink: step.state == StepState.there ? Theme.success
+        : step.state == StepState.several ? Theme.warning : Theme.text-muted;
+
+    height: 26px;
+    border-radius: Theme.radius-badge;
+    background: step.state == StepState.there ? Theme.success-tint
+        : step.state == StepState.several ? Theme.warning-tint : transparent;
+    border-width: !root.live || touch.has-hover || scope.has-focus ? 1px : 0px;
+    border-color: root.live ? root.ink : Theme.border-strong;
+    accessible-role: button;
+    accessible-enabled: root.live;
+    accessible-label: root.step.label;
+    accessible-action-default => { root.choose(); }
+
+    function choose() {
+        if root.live {
+            root.chosen(root.absolute-position.x, root.absolute-position.y + root.height + 4px);
+        }
+    }
+
+    Text {
+        width: parent.width - 4px;
+        text: root.step.text;
+        font-size: root.width < 90px ? 11px : 12px;
+        font-weight: 600;
+        color: root.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        enabled: root.live;
+        mouse-cursor: pointer;
+        clicked => { root.choose(); }
+    }
+    scope := FocusScope {
+        width: 0px;
+        enabled: root.live;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.choose();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+component TitleRow inherits Rectangle {
+    in property <ProjectTitle> item;
+    callback focused;
+    height: 54px;
+    accessible-role: button;
+    accessible-label: root.item.name + ", " + root.item.note;
+    accessible-checkable: true;
+    accessible-checked: root.item.chosen;
+    accessible-action-default => { Projects.choose-title(root.item.key); }
+    Rectangle {
+        y: 1px;
+        height: 52px;
+        border-radius: Theme.radius;
+        background: root.item.chosen ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : transparent;
+        border-width: scope.has-focus ? 2px : 0px;
+        border-color: Theme.blue-text;
+        VerticalLayout {
+            alignment: center;
+            padding-left: 10px;
+            padding-right: 10px;
+            Label {
+                text: root.item.name;
+                overflow: elide;
+                font-weight: root.item.chosen ? 700 : 500;
+                accessible-role: none;
+            }
+            Muted {
+                text: root.item.note;
+                color: root.item.ready ? Theme.blue-text : Theme.text-muted;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Projects.choose-title(root.item.key); }
+    }
+    scope := FocusScope {
+        width: 0px;
+        focus-gained => { root.focused(); }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                Projects.choose-title(root.item.key);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+component ChapterLine inherits Rectangle {
+    in property <ProjectChapter> item;
+    in property <bool> tight;
+    callback focused;
+    property <length> chip: root.tight ? 76px : 92px;
+    height: 54px;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 6px;
+        Label {
+            text: root.item.name;
+            horizontal-stretch: 1;
+            min-width: 60px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Chip {
+                width: root.chip;
+                step: root.item.raw;
+                chosen(x, y) => { Projects.step-clicked(root.item.key, 0, x, y); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Chip {
+                width: root.chip;
+                step: root.item.translation;
+                chosen(x, y) => { Projects.step-clicked(root.item.key, 1, x, y); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Chip {
+                width: root.chip;
+                step: root.item.clean;
+                chosen(x, y) => { Projects.step-clicked(root.item.key, 2, x, y); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Chip {
+                width: root.chip;
+                step: root.item.done;
+                chosen(x, y) => { Projects.step-clicked(root.item.key, 3, x, y); }
+            }
+        }
+        Rectangle {
+            width: root.tight ? 112px : 152px;
+            if root.item.ready: Button {
+                width: 100%;
+                kind: ButtonKind.primary;
+                text: root.tight ? "Siapkan" : "Siapkan unggah";
+                label: "Siapkan unggah " + root.item.name;
+                clicked => { Projects.prepare(root.item.key); }
+                focused => { root.focused(); }
+            }
+            if !root.item.ready: Muted {
+                width: 100%;
+                text: root.item.note;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+    Line { y: parent.height - 1px; }
+}
+
+component Chapters inherits HorizontalLayout {
+    spacing: 16px;
+    Surface {
+        width: min(290px, root.width * 0.3);
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            TextField {
+                placeholder: "Cari judul";
+                label: "Cari judul proyek";
+                edited(text) => { Projects.filter-titles(text); }
+            }
+            if Projects.titles.length == 0: Muted {
+                vertical-stretch: 1;
+                text: Projects.no-titles
+                    ? (Projects.busy ? "Membaca folder…" : "Belum ada judul di folder ini.")
+                    : "Tidak ketemu.";
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            if Projects.titles.length != 0: list := ListView {
+                property <int> last-focused;
+                function reveal(index: int) {
+                    self.ensure-row-visible(
+                        clamp(index >= self.last-focused ? index + 1 : index - 1, 0, Projects.titles.length - 1),
+                        ScrollBehavior.instant);
+                    self.last-focused = index;
+                }
+                vertical-stretch: 1;
+                for item[index] in Projects.titles: TitleRow {
+                    item: item;
+                    focused => { list.reveal(index); }
+                }
+            }
+        }
+    }
+    Surface {
+        horizontal-stretch: 1;
+        VerticalLayout {
+            if Projects.title-key == "": Label {
+                vertical-stretch: 1;
+                text: Projects.busy ? "Membaca folder…"
+                    : "Tiap judul punya foldernya sendiri, misalnya “Judul/Chapter 1/Raw” atau “Judul/Raw/Chapter 1”.";
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            if Projects.title-key != "": HorizontalLayout {
+                vertical-stretch: 0;
+                padding: 14px;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Label {
+                        text: Projects.title-name;
+                        font-size: 16px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Muted {
+                        text: Projects.title-note;
+                        overflow: elide;
+                    }
+                }
+                if Projects.ready-count > 1: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Siapkan " + Projects.ready-count + " chapter";
+                        clicked => { Projects.prepare-all(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Buka folder";
+                        clicked => { Projects.open-title(); }
+                    }
+                }
+            }
+            if Projects.title-key != "": Line { }
+            if Projects.title-key != "" && Projects.chapters.length == 0: Muted {
+                vertical-stretch: 1;
+                text: "Belum ada chapter di folder ini.";
+                horizontal-alignment: center;
+            }
+            if Projects.title-key != "" && Projects.chapters.length != 0: rows := ListView {
+                vertical-stretch: 1;
+                for item[index] in Projects.chapters: ChapterLine {
+                    item: item;
+                    tight: rows.width < 700px;
+                    focused => {
+                        rows.ensure-row-visible(index, ScrollBehavior.instant);
+                    }
+                }
+            }
+            if Projects.title-key != "": HorizontalLayout {
+                vertical-stretch: 0;
+                padding: 12px;
+                padding-left: 14px;
+                Muted {
+                    text: "Klik kotaknya untuk membuka. Kosong berarti belum ada, kuning berarti ada beberapa versi dan kamu perlu memilih satu.";
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+component HitLine inherits Rectangle {
+    in property <ProjectHit> item;
+    callback focused;
+    height: item.line == "" ? 66px : 86px;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Label {
+                text: root.item.file;
+                font-weight: 700;
+                overflow: elide;
+            }
+            if root.item.line != "": Label {
+                text: root.item.line;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+            Muted {
+                text: root.item.place;
+                overflow: elide;
+            }
+        }
+        if root.item.can-copy: VerticalLayout {
+            alignment: center;
+            Button {
+                text: root.item.copied ? "Tersalin" : "Salin teks";
+                label: (root.item.copied ? "Tersalin: " : "Salin teks ") + root.item.file;
+                text-color: root.item.copied ? Theme.success : Theme.text;
+                clicked => { Projects.copy-text(root.item.key); }
+                focused => { root.focused(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Buka";
+                label: "Buka " + root.item.file;
+                clicked => { Projects.open-file(root.item.key); }
+                focused => { root.focused(); }
+            }
+        }
+    }
+    Line { y: parent.height - 1px; }
+}
+
+component Translations inherits VerticalLayout {
+    in property <string> typed;
+    callback typing(string);
+    spacing: 10px;
+    HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: 8px;
+        TextField {
+            height: 40px;
+            // Kept while another page is shown.
+            value: root.typed;
+            placeholder: "Kata dalam terjemahan, judul, nomor chapter, atau nama file";
+            label: "Cari terjemahan";
+            edited(text) => {
+                root.typing(text);
+                Projects.search(text);
+            }
+            init => { self.take-focus(); }
+        }
+        Button {
+            height: 40px;
+            max-width: 260px;
+            text: Projects.search-title;
+            label: "Judul: " + Projects.search-title;
+            trailing-icon: @image-url("icons/chevron.svg");
+            clicked => {
+                Projects.open-title-menu(
+                    self.absolute-position.x + self.width - 240px,
+                    self.absolute-position.y + self.height + 4px);
+            }
+        }
+    }
+    Muted {
+        vertical-stretch: 0;
+        text: Projects.search-caption;
+        accessible-role: text;
+        accessible-label: self.text;
+        accessible-live-region: polite;
+    }
+    Surface {
+        vertical-stretch: 1;
+        clip: true;
+        list := ListView {
+            width: 100%;
+            height: 100%;
+            for item[index] in Projects.hits: HitLine {
+                item: item;
+                focused => { list.ensure-row-visible(index, ScrollBehavior.instant); }
+            }
+        }
+    }
+}
+
+component PromoLine inherits Rectangle {
+    in property <PromoRow> item;
+    callback focused;
+    height: 74px;
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            CheckBox {
+                checked: root.item.on;
+                label: "Pakai " + root.item.name;
+                toggled => { Projects.toggle-promo(root.item.key); }
+                focused => { root.focused(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 42px;
+                height: 58px;
+                border-radius: 4px;
+                background: Theme.surface-3;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.item.thumb;
+                    image-fit: cover;
+                    opacity: root.item.on && !root.item.ended ? 1 : 0.45;
+                    accessible-role: none;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Label {
+                text: root.item.name;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Muted {
+                text: root.item.note;
+                color: root.item.ended ? Theme.warning : Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                kind: ButtonKind.ghost;
+                text: "Ubah";
+                label: "Ubah " + root.item.name;
+                clicked => { Projects.edit-promo(root.item.key); }
+                focused => { root.focused(); }
+            }
+        }
+    }
+}
+
+component Page inherits Rectangle {
+    in property <SamplePage> item;
+    height: 84px;
+    border-radius: 4px;
+    background: item.extra ? Theme.blue : Theme.surface-3;
+    accessible-role: text;
+    accessible-label: root.item.extra ? root.item.text : "Halaman " + root.item.text;
+    clip: true;
+    Text {
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        text: root.item.text;
+        color: root.item.extra ? white : Theme.text-muted;
+        font-size: 11px;
+        font-weight: root.item.extra ? 700 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+component Spot inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> on;
+    in property <int> spot;
+    spacing: 2px;
+    CheckBox {
+        checked: root.on;
+        label: root.text;
+        toggled => { Projects.toggle-spot(root.spot); }
+    }
+    Label {
+        text: root.text;
+        horizontal-stretch: 1;
+        overflow: elide;
+        accessible-role: none;
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Projects.toggle-spot(root.spot); }
+        }
+    }
+}
+
+component Promotion inherits HorizontalLayout {
+    spacing: 16px;
+    Surface {
+        width: min(340px, root.width * 0.38);
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            HorizontalLayout {
+                vertical-stretch: 0;
+                Label {
+                    text: "Gambar promosi";
+                    font-size: 16px;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Button {
+                    text: "Tambah";
+                    label: "Tambah gambar promosi atau kredit";
+                    clicked => { Projects.add-promos(); }
+                }
+            }
+            if Projects.promos.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                spacing: 6px;
+                Label {
+                    text: "Belum ada gambar";
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Muted {
+                    text: "Tambah atau seret gambar promosi dan halaman kredit ke sini (JPG, PNG, WebP). Nanti ikut masuk saat chapter diunggah.";
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            if Projects.promos.length != 0: list := ListView {
+                vertical-stretch: 1;
+                for item[index] in Projects.promos: PromoLine {
+                    item: item;
+                    focused => { list.ensure-row-visible(index, ScrollBehavior.instant); }
+                }
+            }
+        }
+    }
+    Surface {
+        horizontal-stretch: 1;
+        clip: true;
+        view := ScrollView {
+            width: 100%;
+            height: 100%;
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: view.visible-width;
+                padding: 16px;
+                spacing: 10px;
+                alignment: start;
+                Label {
+                    text: "Penempatan";
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Label {
+                        text: "Promosi per chapter";
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Choice {
+                        label: "Promosi per chapter";
+                        options: ["Tidak ada", "1", "2"];
+                        selected: Projects.inside;
+                        chosen(i) => { Projects.set-inside(i); }
+                    }
+                }
+                Label {
+                    text: "Tempatnya diacak di antara yang dicentang";
+                    color: Theme.text-secondary;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    VerticalLayout {
+                        width: 50%;
+                        Spot { spot: 0; text: "Sebelum halaman pertama"; on: Projects.before; }
+                        Spot { spot: 1; text: "Setelah halaman 1 atau 2"; on: Projects.early; }
+                    }
+                    VerticalLayout {
+                        Spot { spot: 2; text: "1–2 halaman sebelum akhir"; on: Projects.late; }
+                        Spot { spot: 3; text: "Setelah halaman terakhir"; on: Projects.after; }
+                    }
+                }
+                if Projects.placement-hint != "": Label {
+                    text: Projects.placement-hint;
+                    color: Theme.warning;
+                    wrap: word-wrap;
+                }
+                Line { }
+                HorizontalLayout {
+                    Label {
+                        text: "Contoh hasil";
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Acak lagi";
+                        label: "Acak lagi tempat promosi";
+                        clicked => { Projects.shuffle(); }
+                    }
+                }
+                for sample in Projects.samples: VerticalLayout {
+                    spacing: 6px;
+                    Muted {
+                        text: sample.name;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 5px;
+                        for page in sample.pages: Page {
+                            width: min(58px, (view.visible-width - 32px + 5px) / sample.pages.length - 5px);
+                            item: page;
+                        }
+                    }
+                }
+                Muted {
+                    text: "Berlaku untuk chapter yang mulai diunggah setelah ini. Tempat di chapter yang sama tidak berubah-ubah, dan halaman kredit selalu paling akhir. Di webtoon, promosi hanya masuk di celah kosong antarpanel; kalau tidak ada celah, ditaruh di akhir.";
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+export component ProjectPage inherits Column {
+    in-out property <string> typed;
+    gap: 12px;
+    Head { }
+    if Projects.error != "" && Projects.view != 2: Trouble { }
+    if Projects.view != 2 && Projects.folder == "": NoFolder { }
+    if Projects.view == 0 && Projects.folder != "": Chapters { vertical-stretch: 1; }
+    if Projects.view == 1 && Projects.folder != "": Translations {
+        vertical-stretch: 1;
+        typed: root.typed;
+        typing(text) => { root.typed = text; }
+    }
+    if Projects.view == 2: Promotion { vertical-stretch: 1; }
+}
+
+component TitleTick inherits Rectangle {
+    in property <MangaRow> item;
+    callback focused;
+    height: 34px;
+    background: touch.has-hover ? Theme.surface-2 : transparent;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Projects.tick-title(root.item.key); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 4px;
+        CheckBox {
+            y: 1px;
+            checked: root.item.ticked;
+            label: root.item.title;
+            toggled => { Projects.tick-title(root.item.key); }
+            focused => { root.focused(); }
+        }
+        Label {
+            text: root.item.title;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+export component PromoDialog inherits Dialog {
+    card-width: 520px;
+    name: "Ubah gambar promosi";
+    function save() {
+        if Projects.edit-ready { Projects.save-promo(); }
+    }
+    Label {
+        text: "Ubah gambar promosi";
+        font-size: 18px;
+        font-weight: 700;
+    }
+    HorizontalLayout {
+        spacing: 14px;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: 92px;
+                height: 130px;
+                border-radius: Theme.radius;
+                background: Theme.surface-3;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Projects.edit-picture;
+                    image-fit: contain;
+                    accessible-role: none;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            spacing: 6px;
+            Label { text: "Nama"; font-weight: 600; }
+            TextField {
+                value: Projects.edit-name;
+                label: "Nama gambar";
+                edited(t) => {
+                    Projects.edit-name = t;
+                    Projects.edited();
+                }
+                accepted => { root.save(); }
+                init => { self.take-focus(); }
+            }
+            Rectangle { height: 2px; }
+            Label { text: "Jenis"; font-weight: 600; }
+            Choice {
+                label: "Jenis";
+                options: ["Promosi, diacak", "Kredit, di akhir"];
+                selected: Projects.edit-kind;
+                chosen(i) => { Projects.edit-kind = i; }
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 6px;
+        Label { text: "Dipakai untuk"; font-weight: 600; }
+        HorizontalLayout {
+            height: 34px;
+            spacing: 8px;
+            Choice {
+                label: "Dipakai untuk";
+                options: ["Semua judul", "Judul tertentu"];
+                selected: Projects.edit-for;
+                chosen(i) => {
+                    Projects.edit-for = i;
+                    Projects.edited();
+                }
+            }
+            if Projects.edit-for == 1: TextField {
+                value: Projects.edit-search;
+                placeholder: "Cari judul";
+                label: "Cari judul untuk gambar ini";
+                edited(t) => {
+                    Projects.edit-search = t;
+                    Projects.edited();
+                }
+            }
+            if Projects.edit-for != 1: Rectangle { }
+        }
+        if Projects.edit-for == 1: Rectangle {
+            height: 138px;
+            background: Theme.canvas;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius;
+            clip: true;
+            if Projects.edit-titles.length == 0: Muted {
+                text: Projects.edit-search == "" ? "Belum ada judul. Pilih folder proyek dulu."
+                    : "Tidak ketemu. Coba kata lain.";
+            }
+            list := ListView {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                for item[index] in Projects.edit-titles: TitleTick {
+                    item: item;
+                    focused => { list.ensure-row-visible(index, ScrollBehavior.instant); }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 6px;
+        Label { text: "Hari terakhir dipakai"; font-weight: 600; }
+        HorizontalLayout {
+            spacing: 10px;
+            TextField {
+                width: 130px;
+                horizontal-stretch: 0;
+                value: Projects.edit-until;
+                placeholder: "31/01/2027";
+                label: "Hari terakhir dipakai";
+                edited(t) => {
+                    Projects.edit-until = t;
+                    Projects.edited();
+                }
+                accepted => { root.save(); }
+            }
+            Label {
+                horizontal-stretch: 1;
+                text: Projects.edit-note != "" ? Projects.edit-note : "Kosongkan kalau tanpa batas.";
+                font-size: 13px;
+                color: Projects.edit-note != "" ? Theme.warning : Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 4px;
+        spacing: 8px;
+        Button {
+            kind: ButtonKind.danger;
+            text: "Hapus";
+            label: "Hapus gambar ini dari daftar";
+            clicked => { Projects.remove-promo(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "Batal";
+            clicked => { root.dismissed(); }
+        }
+        Button {
+            text: "Simpan";
+            kind: ButtonKind.primary;
+            enabled: Projects.edit-ready;
+            clicked => { root.save(); }
+        }
+    }
+}

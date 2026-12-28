@@ -17,6 +17,10 @@ use komikdex_core::engine::{
 use komikdex_core::schedule::{self, Gap, Plan, Publish, Schedule, WallTime, Zone};
 use komikdex_core::update::UpdateError;
 
+#[path = "demo/project.rs"]
+mod project;
+pub const FRIEREN_FOLDER: &str = "D:\\Manga\\Proyek\\Frieren: Beyond Journey's End";
+
 const TICK: Duration = Duration::from_millis(120);
 
 const TITLES: &[&str] = &[
@@ -81,6 +85,7 @@ fn draft(id: ChapterId, series: &str, number: &str, pages: usize) -> Draft {
         number: number.into(),
         title: String::new(),
         pages,
+        extras: 0,
         bytes: pages as u64 * 410_000,
         plan: Plan::Now,
         publish: Some(Publish::Now),
@@ -893,6 +898,7 @@ pub fn scene(name: &str) -> Snapshot {
             snapshot.sites.push(blog(rani()));
         }
     }
+    project::fill(&mut snapshot, name);
     snapshot
 }
 
@@ -1459,7 +1465,21 @@ impl Demo {
             Command::RestoreBackup(_) => {}
             Command::RestoreImages(id) => snapshot.library.optimized.retain(|c| c.id != id),
             Command::CheckVersion => snapshot.sites[0].outdated = None,
-            Command::CheckAccount => {}
+            Command::CheckAccount | Command::ReadProject => {}
+            Command::PrepareChapters(chapters) => {
+                self.added
+                    .extend(chapters.into_iter().map(|(folder, key)| folder.join(key)));
+                snapshot.scanning = true;
+                self.scanning = 8;
+            }
+            command @ (Command::SetProjectFolder(_)
+            | Command::HideProject(_)
+            | Command::PickVersion { .. }
+            | Command::SearchTranslations { .. }
+            | Command::AddPromos(_)
+            | Command::SetPromo(_)
+            | Command::RemovePromo(_)
+            | Command::SetPlacement(_)) => project::apply(&mut snapshot.project, command),
             Command::DownloadUpdate => {
                 if let Some(update) = &mut snapshot.update {
                     update.state = UpdateState::Downloading { percent: 0 };

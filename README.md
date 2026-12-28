@@ -43,7 +43,7 @@ Scenes: `signin`, `signin-code`, `empty`, `drafts`, `drafts-many`, `queue`, `bot
 `schedule`, `outdated`, `signin-outdated`, `backup-outdated`, `slim-outdated`, `update`,
 `update-downloading`, `update-failed`, `update-busy`, and with a WordPress site too: `sites`,
 `sites-queue`, `sites-signedout`, `sites-list`, `sites-add`;
-`--shot` also has `search`, `drop`, `menu`, `problems`, `about`, `whats-new`, `signout`, `schedule-menu`,
+`--shot` also has `search`, `drop`, `menu`, `problems`, `about`, `whats-new`, `whats-new-many`, `signout`, `schedule-menu`,
 `schedule-dialog`, `schedule-one`, `sites-menu`, `sites-search`, `sites-remove`, `newer`,
 `add-title`, `add-title-form`, `add-title-manual`, `add-title-existing`, `add-title-denied` and
 `add-title-lost`, `view-as`; and the chapter viewer: `viewer`, `viewer-problem`, `viewer-error`.

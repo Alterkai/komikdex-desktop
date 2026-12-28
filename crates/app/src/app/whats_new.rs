@@ -20,7 +20,7 @@ impl Controller {
         self.offer_news();
     }
 
-    fn fill_news(&self, news: Vec<Entry>) {
+    pub fn fill_news(&self, news: Vec<Entry>) {
         let several = news.iter().filter(|e| e.version.is_some()).count() > 1;
         let things: Vec<NewThing> = news
             .into_iter()

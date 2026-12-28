@@ -1,0 +1,294 @@
+// Example only: fixed texts, nothing here works yet.
+import { Theme } from "theme.slint";
+import { Button, ButtonKind, Surface, Label, Muted, CheckBox, Choice, TextField } from "components.slint";
+import { Column } from "library.slint";
+
+export global Project {
+    // 0 chapters, 1 translations, 2 promotion.
+    in-out property <int> view;
+}
+
+component Head inherits HorizontalLayout {
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Label { text: "Proyek"; font-size: 20px; font-weight: 700; }
+        Muted { text: "D:\\Manga\\Proyek, 6 judul"; }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 4px;
+            for name[i] in ["Chapter", "Cari terjemahan", "Halaman promosi"]: Button {
+                text: name;
+                selected: Project.view == i;
+                clicked => { Project.view = i; }
+            }
+        }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    // 0 there, 1 missing, 2 worth a look.
+    in property <int> state;
+    height: 24px;
+    width: 92px;
+    border-radius: Theme.radius-badge;
+    background: state == 0 ? Theme.success-tint : state == 2 ? Theme.warning-tint : transparent;
+    border-width: state == 1 ? 1px : 0px;
+    border-color: Theme.border-strong;
+    Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.state == 0 ? Theme.success : root.state == 2 ? Theme.warning : Theme.text-muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Line inherits Rectangle { height: 1px; background: Theme.border; }
+
+component Chapters inherits HorizontalLayout {
+    spacing: 16px;
+    Surface {
+        width: 290px;
+        VerticalLayout {
+            alignment: start;
+            padding: 8px;
+            spacing: 2px;
+            TextField { placeholder: "Cari judul"; label: "Cari judul"; }
+            Rectangle { height: 4px; }
+            for title[i] in [
+                { name: "Frieren: Beyond Journey's End", note: "3 belum lengkap" },
+                { name: "Dungeon Meshi", note: "1 siap diunggah" },
+                { name: "Yotsuba&!", note: "Lengkap" },
+                { name: "Vinland Saga", note: "2 belum lengkap" },
+                { name: "Witch Hat Atelier", note: "Lengkap" },
+                { name: "Blue Period", note: "Belum ada terjemahan" },
+            ]: Rectangle {
+                height: 52px;
+                border-radius: Theme.radius;
+                background: i == 0 ? Theme.surface-3 : transparent;
+                VerticalLayout {
+                    alignment: center;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Label { text: title.name; overflow: elide; font-weight: i == 0 ? 700 : 500; }
+                    Muted { text: title.note; }
+                }
+            }
+        }
+    }
+    Surface {
+        horizontal-stretch: 1;
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 14px;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Label { text: "Frieren: Beyond Journey's End"; font-size: 16px; font-weight: 700; overflow: elide; }
+                    Muted { text: "6 chapter di folder ini"; }
+                }
+                VerticalLayout { alignment: center; Button { text: "Buka folder"; } }
+            }
+            Line { }
+            for row in [
+                { n: "Chapter 146", raw: 0, tl: 1, clean: 1, done: 1, act: "" },
+                { n: "Chapter 145", raw: 0, tl: 0, clean: 1, done: 1, act: "" },
+                { n: "Chapter 144", raw: 0, tl: 2, clean: 0, done: 1, act: "" },
+                { n: "Chapter 143", raw: 0, tl: 0, clean: 0, done: 0, act: "Siapkan unggah" },
+                { n: "Chapter 142", raw: 0, tl: 0, clean: 0, done: 0, act: "Sudah tayang" },
+                { n: "Chapter 141", raw: 0, tl: 0, clean: 0, done: 0, act: "Sudah tayang" },
+            ]: Rectangle {
+                height: 54px;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 6px;
+                    Label { text: row.n; horizontal-stretch: 1; min-width: 90px; font-weight: 600; }
+                    VerticalLayout { alignment: center; Chip { text: "Raw"; state: row.raw; } }
+                    VerticalLayout { alignment: center; Chip { text: row.tl == 2 ? "2 terjemahan" : "Terjemahan"; state: row.tl; } }
+                    VerticalLayout { alignment: center; Chip { text: "Clean"; state: row.clean; } }
+                    VerticalLayout { alignment: center; Chip { text: "Hasil jadi"; state: row.done; } }
+                    Rectangle {
+                        width: 152px;
+                        if row.act == "Siapkan unggah": Button { kind: ButtonKind.primary; text: row.act; width: 100%; }
+                        if row.act != "Siapkan unggah": Muted { text: row.act; width: 100%; horizontal-alignment: center; }
+                    }
+                }
+                Line { y: parent.height - 1px; }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                padding: 14px;
+                Muted {
+                    text: "Kotak kosong berarti filenya belum ada. Kuning berarti ada beberapa versi, pilih satu.";
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+component Translations inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        spacing: 8px;
+        TextField { height: 40px; value: "himmel janji"; label: "Cari terjemahan"; }
+        Button { height: 40px; text: "Semua judul"; trailing-icon: @image-url("icons/chevron.svg"); }
+    }
+    Muted { text: "4 file, dicari di nama file dan isi teksnya (TXT, DOCX)"; }
+    Surface {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            for hit in [
+                { t: "Frieren: Beyond Journey's End", c: "Chapter 145", f: "TL ch145 final.docx", q: "Himmel: Itu janji kita, kan? Lima puluh tahun lagi.", d: "Diubah 2 hari lalu" },
+                { t: "Frieren: Beyond Journey's End", c: "Chapter 144", f: "144 - terjemahan v2.docx", q: "Aku masih ingat janji Himmel di desa itu.", d: "Diubah 6 hari lalu" },
+                { t: "Frieren: Beyond Journey's End", c: "Chapter 144", f: "144 - terjemahan.docx", q: "Aku ingat Himmel pernah berjanji di desa itu.", d: "Versi lama" },
+                { t: "Frieren: Beyond Journey's End", c: "Chapter 121", f: "frieren_121.txt", q: "Himmel menepati janjinya sampai akhir.", d: "Diubah 3 bulan lalu" },
+            ]: Rectangle {
+                height: 88px;
+                HorizontalLayout {
+                    padding: 14px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Label { text: hit.f; font-weight: 700; overflow: elide; }
+                        Label { text: "“" + hit.q + "”"; color: Theme.text-secondary; overflow: elide; }
+                        Muted { text: hit.t + ", " + hit.c + ". " + hit.d; overflow: elide; }
+                    }
+                    VerticalLayout { alignment: center; Button { text: "Salin teks"; } }
+                    VerticalLayout { alignment: center; Button { text: "Buka"; } }
+                }
+                Line { y: parent.height - 1px; }
+            }
+        }
+    }
+}
+
+component Page inherits Rectangle {
+    in property <string> text;
+    in property <bool> promo;
+    width: 58px;
+    height: 84px;
+    border-radius: 4px;
+    background: promo ? Theme.blue : Theme.surface-3;
+    Text {
+        text: root.text;
+        color: root.promo ? white : Theme.text-muted;
+        font-size: 12px;
+        font-weight: root.promo ? 700 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Tick inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> on;
+    spacing: 2px;
+    CheckBox { checked: root.on; label: root.text; }
+    Label { text: root.text; horizontal-stretch: 1; overflow: elide; }
+}
+
+component Promotion inherits HorizontalLayout {
+    spacing: 16px;
+    Surface {
+        width: 330px;
+        VerticalLayout {
+            alignment: start;
+            padding: 14px;
+            spacing: 10px;
+            HorizontalLayout {
+                Label { text: "Gambar promosi"; font-size: 16px; font-weight: 700; horizontal-stretch: 1; }
+                Button { text: "Tambah"; }
+            }
+            for item in [
+                { n: "Gabung Discord", d: "Semua judul" },
+                { n: "Kredit staf", d: "Semua judul, selalu di akhir" },
+                { n: "Lowongan typesetter", d: "Hanya Frieren, sampai 31 Jan" },
+            ]: HorizontalLayout {
+                spacing: 8px;
+                height: 66px;
+                VerticalLayout { alignment: center; CheckBox { checked: true; label: item.n; } }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 40px;
+                        height: 56px;
+                        border-radius: 4px;
+                        background: Theme.blue-tint;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Label { text: item.n; font-weight: 600; overflow: elide; }
+                    Muted { text: item.d; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+    Surface {
+        horizontal-stretch: 1;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            alignment: start;
+            Label { text: "Penempatan"; font-size: 16px; font-weight: 700; }
+            HorizontalLayout {
+                spacing: 12px;
+                Label { text: "Sisipan di dalam chapter"; horizontal-stretch: 1; }
+                Choice { label: "Sisipan di dalam chapter"; options: ["0", "1", "2"]; selected: 1; }
+            }
+            Label { text: "Boleh ditaruh di"; color: Theme.text-secondary; }
+            HorizontalLayout {
+                VerticalLayout {
+                    Tick { text: "Sebelum halaman pertama"; on: false; }
+                    Tick { text: "Setelah halaman 1 atau 2"; on: true; }
+                }
+                VerticalLayout {
+                    Tick { text: "1–2 halaman sebelum akhir"; on: true; }
+                    Tick { text: "Setelah halaman terakhir"; on: true; }
+                }
+            }
+            Line { }
+            HorizontalLayout {
+                Label { text: "Contoh hasil"; font-weight: 700; horizontal-stretch: 1; }
+                Button { text: "Acak lagi"; }
+            }
+            for sample in [
+                { n: "Chapter 143", p: ["1", "Discord", "2", "3", "…", "18", "19", "Kredit"], promo: [false, true, false, false, false, false, false, true] },
+                { n: "Chapter 144", p: ["1", "2", "3", "…", "20", "Loker", "21", "Kredit"], promo: [false, false, false, false, false, true, false, true] },
+            ]: VerticalLayout {
+                spacing: 6px;
+                Muted { text: sample.n; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    for text[i] in sample.p: Page { text: text; promo: sample.promo[i]; }
+                }
+            }
+            Muted {
+                text: "Posisi acak tetap sama untuk chapter yang sama. Pada webtoon, sisipan hanya masuk di celah antarpanel.";
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component ProjectPage inherits Column {
+    gap: 14px;
+    Head { vertical-stretch: 0; }
+    if Project.view == 0: Chapters { vertical-stretch: 1; }
+    if Project.view == 1: Translations { vertical-stretch: 1; }
+    if Project.view == 2: Promotion { vertical-stretch: 1; }
+}

@@ -16,10 +16,11 @@ import { NewTitleDialog } from "titles.slint";
 import { Auto, AutoDialog } from "auto.slint";
 import { Viewer, ViewerScreen, ChaptersDialog, ViewItem, ViewPicture, GridItem, ChapterRow } from "viewer.slint";
 import { SitesDialog } from "sites.slint";
+import { Project, ProjectPage } from "project.slint";
 import { WhatsNew, NewThing, WhatsNewDialog } from "whats-new.slint";
 import { Tour, TourSpot, TourCard, Spot } from "tour.slint";
 
-export { WhatsNew, NewThing, Viewer, ViewItem, ViewPicture, GridItem, ChapterRow, Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
+export { Project, WhatsNew, NewThing, Viewer, ViewItem, ViewPicture, GridItem, ChapterRow, Auto, Tour, State, Actions, Screen, SiteItem, DraftItem, QueueItem, SearchItem, TitleItem, TitleStep, MangaState, Tone, LibraryState, MangaRow, RecentRow, PresetRow, JobView }
 
 component EmptyDrop inherits Surface {
     VerticalLayout {
@@ -344,6 +345,7 @@ export component AppWindow inherits Window {
                                 spot: Spot.slim;
                                 badge: State.slim-badge;
                             }
+                            PageTab { page: 3; name: "Proyek"; }
                         }
                         Rectangle { horizontal-stretch: 1; }
                         Button {
@@ -400,6 +402,10 @@ export component AppWindow inherits Window {
                         narrow: root.width < 1000px;
                     }
                     if State.page == 1: BackupPage {
+                        width: 100%;
+                        height: 100%;
+                    }
+                    if State.page == 3: ProjectPage {
                         width: 100%;
                         height: 100%;
                     }

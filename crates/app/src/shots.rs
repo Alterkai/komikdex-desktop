@@ -38,7 +38,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "drop" | "problems" | "undo" => "drafts",
         "undo-queue" => "sites-queue",
         "slim-large" => "slim-analysis",
-        "about" | "menu" | "signout" | "whats-new" => "both",
+        "about" | "menu" | "signout" | "whats-new" | "whats-new-many" => "both",
+        "project" | "project-search" | "project-promo" => "slim-list",
         "tour" | "tour-backup" | "tour-slim" | "tour-end" => "empty",
         "tour-drafts" => "drafts",
         "sites-menu" => "sites",
@@ -277,6 +278,20 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "problems" => actions.invoke_jump_to_problem(),
         "drop" => state.set_drop_hover(true),
         "about" => window.invoke_open_about(),
+        "project" | "project-search" | "project-promo" => {
+            state.set_page(3);
+            window
+                .global::<crate::Project>()
+                .set_view(match name.as_str() {
+                    "project" => 0,
+                    "project-search" => 1,
+                    _ => 2,
+                });
+        }
+        "whats-new-many" => {
+            controller.fill_news(crate::whats_new::since(Some("1.2.0")));
+            window.invoke_open_whats_new();
+        }
         "whats-new" => {
             actions.invoke_open_account_menu(820.0, 50.0);
             actions.invoke_menu_chosen(2);

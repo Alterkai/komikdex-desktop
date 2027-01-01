@@ -1,5 +1,14 @@
 //! Same cases as the backend `image-rules.spec.ts` and frontend `image-rules.test.ts`.
 use super::*;
+use serde::Deserialize;
+use serde_json::Value;
+
+/// Copied unchanged between the KomikDex repositories.
+const SHARED: &str = include_str!("../../../../shared/rules.json");
+
+fn shared(key: &str) -> Value {
+    serde_json::from_str::<Value>(SHARED).unwrap()[key].take()
+}
 
 fn rules() -> ImageRules {
     ImageRules::default()
@@ -253,5 +262,92 @@ fn every_planned_output_passes_check_page() {
                 assert!(found.is_empty(), "{w}x{h} -> {r:?}: {found:?}");
             }
         }
+    }
+}
+
+#[test]
+fn defaults_match_the_shared_file() {
+    let mut expected = shared("imageRules");
+    // Names the defaults themselves; not a rule.
+    expected["version"] = "default".into();
+    let expected: ImageRules = serde_json::from_value(expected).unwrap();
+    assert_eq!(
+        rules(),
+        expected,
+        "ImageRules::default() vs shared/rules.json"
+    );
+}
+
+#[test]
+fn shared_slice_cases() {
+    #[derive(Deserialize)]
+    struct Case {
+        width: u32,
+        height: u32,
+        expected: Vec<Rect>,
+    }
+    #[derive(Deserialize)]
+    struct Rect {
+        top: u32,
+        height: u32,
+    }
+    let cases: Vec<Case> = serde_json::from_value(shared("sliceCases")).unwrap();
+    assert!(!cases.is_empty());
+    let failed: Vec<String> = cases
+        .iter()
+        .filter_map(|case| {
+            let got = compute_slice_rects(case.width, case.height, &rules());
+            let want: Vec<SliceRect> = case
+                .expected
+                .iter()
+                .map(|r| rect(r.top, r.height))
+                .collect();
+            (got != want)
+                .then(|| format!("{}x{}: got {got:?}, want {want:?}", case.width, case.height))
+        })
+        .collect();
+    assert!(failed.is_empty(), "sliceCases:\n{}", failed.join("\n"));
+}
+
+#[test]
+fn shared_page_cases() {
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        bytes: u64,
+        format: Option<String>,
+        width: u32,
+        height: u32,
+        compressed: bool,
+        expected: Vec<String>,
+    }
+    let cases: Vec<Case> = serde_json::from_value(shared("pageCases")).unwrap();
+    assert!(!cases.is_empty());
+    let failed: Vec<String> = cases
+        .iter()
+        .filter_map(|case| {
+            let meta = page(case.bytes, case.format.as_deref(), case.width, case.height);
+            let got: Vec<&str> = codes(meta, case.compressed)
+                .into_iter()
+                .map(shared_code)
+                .collect();
+            (got != case.expected)
+                .then(|| format!("{:?}: got {got:?}, want {:?}", case.name, case.expected))
+        })
+        .collect();
+    assert!(failed.is_empty(), "pageCases:\n{}", failed.join("\n"));
+}
+
+/// How the shared file spells a code.
+fn shared_code(code: ViolationCode) -> &'static str {
+    match code {
+        ViolationCode::Empty => "EMPTY",
+        ViolationCode::TooLarge => "TOO_LARGE",
+        ViolationCode::BadFormat => "BAD_FORMAT",
+        ViolationCode::InvalidDimensions => "INVALID_DIMENSIONS",
+        ViolationCode::TooNarrow => "TOO_NARROW",
+        ViolationCode::TooWide => "TOO_WIDE",
+        ViolationCode::RatioExceeded => "RATIO_EXCEEDED",
+        ViolationCode::TooManyPixels => "TOO_MANY_PIXELS",
     }
 }

@@ -133,3 +133,8 @@ crates/cli    kdx
 
 `crates/core/src/rules.rs` mirrors the image rules of the backend and the web app;
 change them together.
+
+Aturan gambar, batas jumlah halaman per batch unggah, dan pembacaan nama folder punya berkas
+acuan di `shared/` (`rules.json` dan `folder-names.json`), yang diperiksa oleh `cargo test`.
+Kalau mengubah salah satu aturan itu, perbarui berkas acuannya lalu salin tanpa diubah ke
+repo lain.

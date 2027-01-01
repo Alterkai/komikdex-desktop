@@ -793,3 +793,18 @@ fn job_failed(job: &Job, pages: &[PageRow]) -> Error {
         pages: failures,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_matches_the_shared_file() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("../../../shared/rules.json")).unwrap();
+        assert_eq!(
+            shared["uploadLimits"]["maxFilesPerBatch"], BATCH,
+            "uploadLimits.maxFilesPerBatch in shared/rules.json"
+        );
+    }
+}

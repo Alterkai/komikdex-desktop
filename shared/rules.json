@@ -1,0 +1,520 @@
+{
+  "about": "These rules are copied by hand into the backend, frontend and desktop repositories: to change one, edit the code and this file together, then copy this file unchanged to the other two.",
+  "imageRules": {
+    "formats": {
+      "compressed": ["image/webp"],
+      "uncompressed": ["image/jpeg", "image/png", "image/webp"]
+    },
+    "maxBytes": {
+      "compressed": 3000000,
+      "uncompressed": 8000000
+    },
+    "maxAspectRatio": 2,
+    "sliceHeightRatio": 1.3333333333333333,
+    "minWidth": 300,
+    "maxWidth": 2500,
+    "maxPixels": 12500000,
+    "webpQuality": 82,
+    "commentImages": {
+      "formats": ["image/webp", "image/jpeg", "image/png", "image/gif"],
+      "maxBytes": 1000000,
+      "targetWidth": 1280,
+      "maxWidth": 2000,
+      "maxPixels": 4000000
+    }
+  },
+  "sliceCases": [
+    {
+      "width": 1000,
+      "height": 1500,
+      "expected": [
+        {
+          "top": 0,
+          "height": 1500
+        }
+      ]
+    },
+    {
+      "width": 1000,
+      "height": 2000,
+      "expected": [
+        {
+          "top": 0,
+          "height": 2000
+        }
+      ]
+    },
+    {
+      "width": 1000,
+      "height": 2001,
+      "expected": [
+        {
+          "top": 0,
+          "height": 1333
+        },
+        {
+          "top": 1333,
+          "height": 668
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 5000,
+      "expected": [
+        {
+          "top": 0,
+          "height": 1066
+        },
+        {
+          "top": 1066,
+          "height": 1066
+        },
+        {
+          "top": 2132,
+          "height": 1066
+        },
+        {
+          "top": 3198,
+          "height": 1066
+        },
+        {
+          "top": 4264,
+          "height": 736
+        }
+      ]
+    },
+    {
+      "width": 900,
+      "height": 3600,
+      "expected": [
+        {
+          "top": 0,
+          "height": 1200
+        },
+        {
+          "top": 1200,
+          "height": 1200
+        },
+        {
+          "top": 2400,
+          "height": 1200
+        }
+      ]
+    },
+    {
+      "width": 1080,
+      "height": 2161,
+      "expected": [
+        {
+          "top": 0,
+          "height": 1440
+        },
+        {
+          "top": 1440,
+          "height": 721
+        }
+      ]
+    },
+    {
+      "width": 1,
+      "height": 3,
+      "expected": [
+        {
+          "top": 0,
+          "height": 1
+        },
+        {
+          "top": 1,
+          "height": 1
+        },
+        {
+          "top": 2,
+          "height": 1
+        }
+      ]
+    },
+    {
+      "width": 0,
+      "height": 500,
+      "expected": [
+        {
+          "top": 0,
+          "height": 500
+        }
+      ]
+    }
+  ],
+  "pageCases": [
+    {
+      "name": "valid compressed page",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 1000,
+      "height": 1500,
+      "compressed": true,
+      "expected": []
+    },
+    {
+      "name": "exactly at the aspect ratio limit",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 1000,
+      "height": 2000,
+      "compressed": true,
+      "expected": []
+    },
+    {
+      "name": "one pixel over the aspect ratio limit",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 1000,
+      "height": 2001,
+      "compressed": true,
+      "expected": ["RATIO_EXCEEDED"]
+    },
+    {
+      "name": "jpeg with compression on",
+      "bytes": 500000,
+      "format": "image/jpeg",
+      "width": 1000,
+      "height": 1500,
+      "compressed": true,
+      "expected": ["BAD_FORMAT"]
+    },
+    {
+      "name": "jpeg with compression off",
+      "bytes": 500000,
+      "format": "image/jpeg",
+      "width": 1000,
+      "height": 1500,
+      "compressed": false,
+      "expected": []
+    },
+    {
+      "name": "unknown format",
+      "bytes": 500000,
+      "format": null,
+      "width": 1000,
+      "height": 1500,
+      "compressed": true,
+      "expected": ["BAD_FORMAT"]
+    },
+    {
+      "name": "gif with compression off",
+      "bytes": 500000,
+      "format": "image/gif",
+      "width": 1000,
+      "height": 1500,
+      "compressed": false,
+      "expected": ["BAD_FORMAT"]
+    },
+    {
+      "name": "exactly at the compressed byte limit",
+      "bytes": 3000000,
+      "format": "image/webp",
+      "width": 1000,
+      "height": 1500,
+      "compressed": true,
+      "expected": []
+    },
+    {
+      "name": "one byte over the compressed limit",
+      "bytes": 3000001,
+      "format": "image/webp",
+      "width": 1000,
+      "height": 1500,
+      "compressed": true,
+      "expected": ["TOO_LARGE"]
+    },
+    {
+      "name": "same size is fine uncompressed",
+      "bytes": 3000001,
+      "format": "image/png",
+      "width": 1000,
+      "height": 1500,
+      "compressed": false,
+      "expected": []
+    },
+    {
+      "name": "exactly at the uncompressed byte limit",
+      "bytes": 8000000,
+      "format": "image/png",
+      "width": 1000,
+      "height": 1500,
+      "compressed": false,
+      "expected": []
+    },
+    {
+      "name": "one byte over the uncompressed limit",
+      "bytes": 8000001,
+      "format": "image/png",
+      "width": 1000,
+      "height": 1500,
+      "compressed": false,
+      "expected": ["TOO_LARGE"]
+    },
+    {
+      "name": "empty file",
+      "bytes": 0,
+      "format": "image/webp",
+      "width": 1000,
+      "height": 1500,
+      "compressed": true,
+      "expected": ["EMPTY"]
+    },
+    {
+      "name": "zero width",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 0,
+      "height": 1500,
+      "compressed": true,
+      "expected": ["INVALID_DIMENSIONS"]
+    },
+    {
+      "name": "zero height",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 1000,
+      "height": 0,
+      "compressed": true,
+      "expected": ["INVALID_DIMENSIONS"]
+    },
+    {
+      "name": "exactly the minimum width",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 300,
+      "height": 400,
+      "compressed": true,
+      "expected": []
+    },
+    {
+      "name": "one pixel narrower than the minimum",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 299,
+      "height": 400,
+      "compressed": true,
+      "expected": ["TOO_NARROW"]
+    },
+    {
+      "name": "exactly the maximum width",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 2500,
+      "height": 2500,
+      "compressed": true,
+      "expected": []
+    },
+    {
+      "name": "one pixel wider than the maximum",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 2501,
+      "height": 2500,
+      "compressed": true,
+      "expected": ["TOO_WIDE"]
+    },
+    {
+      "name": "exactly the pixel budget",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 2500,
+      "height": 5000,
+      "compressed": true,
+      "expected": []
+    },
+    {
+      "name": "over the pixel budget",
+      "bytes": 500000,
+      "format": "image/webp",
+      "width": 2500,
+      "height": 5001,
+      "compressed": true,
+      "expected": ["RATIO_EXCEEDED", "TOO_MANY_PIXELS"]
+    },
+    {
+      "name": "several violations at once",
+      "bytes": 50000000,
+      "format": "image/png",
+      "width": 100,
+      "height": 900,
+      "compressed": true,
+      "expected": ["TOO_LARGE", "BAD_FORMAT", "TOO_NARROW", "RATIO_EXCEEDED"]
+    }
+  ],
+  "forum": {
+    "icons": [
+      "messages-square",
+      "megaphone",
+      "book-open",
+      "graduation-cap",
+      "circle-help",
+      "lightbulb",
+      "coffee",
+      "palette",
+      "languages",
+      "brush",
+      "wrench",
+      "bug",
+      "heart",
+      "star",
+      "sparkles",
+      "flame",
+      "trophy",
+      "gamepad-2",
+      "music",
+      "film",
+      "shield",
+      "lock",
+      "users",
+      "newspaper"
+    ],
+    "readAccess": ["ALL", "MEMBERS", "STAFF", "ROLES"],
+    "writeAccess": ["MEMBERS", "STAFF", "ROLES"]
+  },
+  "genreStyles": {
+    "icons": [
+      "heart",
+      "flame",
+      "star",
+      "sparkles",
+      "crown",
+      "flower-2",
+      "skull",
+      "ghost",
+      "zap",
+      "swords",
+      "moon",
+      "music",
+      "leaf",
+      "snowflake",
+      "gem",
+      "trophy"
+    ],
+    "effects": ["NONE", "GLOW", "SHIMMER", "FLOW"]
+  },
+  "ageRules": [
+    {
+      "rating": 17,
+      "blurCover": false,
+      "showOnHome": true,
+      "warn": true,
+      "requireLogin": false,
+      "requireEmail": false,
+      "requireAge": false
+    },
+    {
+      "rating": 21,
+      "blurCover": true,
+      "showOnHome": true,
+      "warn": true,
+      "requireLogin": true,
+      "requireEmail": true,
+      "requireAge": true
+    }
+  ],
+  "leaderBadge": {
+    "name": "Group Leader",
+    "color": "#d97706"
+  },
+  "uploadLimits": {
+    "maxFilesPerBatch": 50,
+    "cover": {
+      "formats": ["image/jpeg", "image/png", "image/webp", "image/avif"],
+      "maxBytes": 15728640,
+      "maxPixels": 40000000,
+      "maxPerTitle": 50
+    },
+    "userAvatar": {
+      "formats": ["image/jpeg", "image/png", "image/webp", "image/gif"],
+      "maxBytes": 4194304,
+      "maxWidth": 1024,
+      "maxHeight": 1024
+    },
+    "userBanner": {
+      "formats": ["image/jpeg", "image/png", "image/webp", "image/gif"],
+      "maxBytes": 8388608,
+      "maxWidth": 2400,
+      "maxHeight": 1200
+    },
+    "groupAvatar": {
+      "formats": ["image/jpeg", "image/png", "image/webp"],
+      "maxBytes": 2097152,
+      "maxWidth": 1024,
+      "maxHeight": 1024
+    },
+    "groupBanner": {
+      "formats": ["image/jpeg", "image/png", "image/webp"],
+      "maxBytes": 4194304,
+      "maxWidth": 2400,
+      "maxHeight": 1200
+    },
+    "announcementImage": {
+      "formats": ["image/jpeg", "image/png", "image/webp"],
+      "maxBytes": 2097152,
+      "maxWidth": 1024,
+      "maxHeight": 1024
+    },
+    "maxImagesPerAnnouncement": 20
+  },
+  "chapterTitleCases": [
+    {
+      "title": "  Awal  ",
+      "number": 1,
+      "expected": "Awal"
+    },
+    {
+      "title": "",
+      "number": 7,
+      "expected": "Ch. 7"
+    },
+    {
+      "title": "   ",
+      "number": 7,
+      "expected": "Ch. 7"
+    },
+    {
+      "title": null,
+      "number": 12.5,
+      "expected": "Ch. 12.5"
+    },
+    {
+      "title": null,
+      "number": 0,
+      "expected": "Ch. 0"
+    }
+  ],
+  "redirectPathCases": [
+    {
+      "input": "/Manga/Foo-Bar/?s=x#top",
+      "expected": "/manga/foo-bar"
+    },
+    {
+      "input": "manga//foo///",
+      "expected": "/manga/foo"
+    },
+    {
+      "input": "/manga/caf%C3%A9",
+      "expected": "/manga/café"
+    },
+    {
+      "input": "/manga/%E0%A4%A",
+      "expected": "/manga/%e0%a4%a"
+    },
+    {
+      "input": "https://example.com/manga/x/",
+      "expected": "/manga/x"
+    },
+    {
+      "input": "/",
+      "expected": "/"
+    },
+    {
+      "input": "",
+      "expected": "/"
+    }
+  ]
+}

@@ -187,3 +187,47 @@ fn normalised_titles_ignore_case_punctuation_and_accents() {
     assert_ne!(normalise("Judul 2"), normalise("Judul"));
     assert_eq!(normalise("!!!"), "");
 }
+
+/// Copied unchanged between the KomikDex repositories.
+const SHARED: &str = include_str!("../../../../../shared/folder-names.json");
+
+#[test]
+fn shared_folder_name_cases() {
+    #[derive(serde::Deserialize)]
+    struct File {
+        cases: Vec<Case>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Case {
+        folder: String,
+        parents: Vec<String>,
+        series: String,
+        number: String,
+        title: String,
+    }
+    let File { cases } = serde_json::from_str(SHARED).unwrap();
+    assert!(!cases.is_empty());
+    let failed: Vec<String> = cases
+        .into_iter()
+        .filter_map(|case| {
+            let parents: Vec<&str> = case.parents.iter().map(String::as_str).collect();
+            let got = parse(&case.folder, &parents);
+            let want = Parsed {
+                series: case.series,
+                number: case.number,
+                title: case.title,
+            };
+            (got != want).then(|| {
+                format!(
+                    "folder {:?} in {parents:?}: got {got:?}, want {want:?}",
+                    case.folder
+                )
+            })
+        })
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "folder-names.json:\n{}",
+        failed.join("\n")
+    );
+}
